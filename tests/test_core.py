@@ -1405,6 +1405,23 @@ def test_auto_solve_image_captcha_completes():
     assert s.posts[0][1]["captcha"] == "10"  # 真实识别结果进了提交表单
 
 
+def test_auto_solve_does_not_retry_non_captcha_login_error(monkeypatch):
+    flow = cas.LoginFlow(_AutoSolveSession([], []), "2023001", "wrong-password")
+    flow.stage = "captcha"
+    flow.captcha_image = lambda: (b"captcha", "image/png")
+    monkeypatch.setattr(cas, "solve_image_captcha", lambda _img: "1234")
+    calls = []
+
+    def reject(_code):
+        calls.append(_code)
+        raise cas.CasError("用户名或密码错误")
+
+    flow.submit = reject
+    with pytest.raises(cas.CasError, match="密码错误"):
+        flow.auto_solve()
+    assert calls == ["1234"]
+
+
 def test_auto_solve_slider_completes():
     row0 = [0, 0, 0, 0, 180, 0, 60, 0, 0, 0, 0, 0]
     row1 = [0, 0, 0, 0, 0, 90, 0, 0, 0, 0, 0, 0]

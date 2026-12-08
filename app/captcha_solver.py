@@ -55,7 +55,8 @@ def _decode_png(data):
     if ct != 3 and bd != 8:
         raise ValueError("不支持的 PNG 位深")
     samples = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]  # 每像素分量数
-    stride = (w * samples + 7) // 8 if bd != 8 else w * samples
+    bpp = max(1, samples * bd // 8)  # PNG 滤波按字节步长；低位深 packed 像素也是 1
+    stride = (w * samples * bd + 7) // 8 if bd != 8 else w * samples
     raw = zlib.decompress(bytes(idat))
     lines, prev, i = [], bytearray(stride), 0
     for _ in range(h):
@@ -65,9 +66,9 @@ def _decode_png(data):
         i += stride
         if f:
             for x in range(stride):
-                a = line[x - samples] if (bd == 8 and x >= samples) else 0
+                a = line[x - bpp] if x >= bpp else 0
                 b_ = prev[x]
-                c_ = prev[x - samples] if (bd == 8 and x >= samples) else 0
+                c_ = prev[x - bpp] if x >= bpp else 0
                 if f == 1:
                     line[x] = (line[x] + a) & 0xFF
                 elif f == 2:
@@ -117,12 +118,12 @@ _N0 = math.sqrt(0.5)
 
 def _idct(block):
     tmp = [0.0] * 64
-    for v in range(8):
+    for y in range(8):
         for x in range(8):
             s = 0.0
             for u in range(8):
-                s += (_N0 if u == 0 else 1.0) * block[u * 8 + v] * _COS[u][x]
-            tmp[v * 8 + x] = s * 0.25
+                s += (_N0 if u == 0 else 1.0) * block[y * 8 + u] * _COS[u][x]
+            tmp[y * 8 + x] = s * 0.25
     out = [0.0] * 64
     for y in range(8):
         for x in range(8):
@@ -177,11 +178,10 @@ def _signed(v, size):
 def _decode_block(br, comp, qt):
     block = [0.0] * 64
     qtab = qt[comp["q"]]
-    t = _huff_val(br, comp["dc"])
-    size, nv = t, t  # DC 霍夫曼值直接就是附加位数
-    if size:
-        nv = br.bits(size)
-    block[0] = _signed(nv, size) * qtab[0]
+    size = _huff_val(br, comp["dc"])
+    diff = _signed(br.bits(size), size) if size else 0
+    comp["pred"] = comp.get("pred", 0) + diff
+    block[0] = comp["pred"] * qtab[0]
     k, ac = 1, comp["ac"]
     while k < 64:
         t = _huff_val(br, ac)
@@ -306,12 +306,17 @@ def _jpeg_scan(data, pos, n, w, h, comps, qt, ridx):
                         x0 = bx + c * sh
                         if x0 >= w:
                             break
-                        val = block[r * 8 + c]
+                        val = block[r * 8 + c] + 128.0
                         val = 255.0 if val > 255 else (0.0 if val < 0 else val)
                         for dy in range(sv):
-                            if y0 + dy < h:
-                                plane[(y0 + dy) * w + x0] = val
+                            if y0 + dy >= h:
+                                continue
+                            for dx in range(sh):
+                                if x0 + dx < w:
+                                    plane[(y0 + dy) * w + x0 + dx] = val
         if ridx and (mi + 1) % ridx == 0:
+            for comp in comps:
+                comp["pred"] = 0
             while br.i < n and data[br.i] != 0xFF:
                 br.i += 1
             if br.i + 1 < n and 0xD0 <= data[br.i + 1] <= 0xD7:

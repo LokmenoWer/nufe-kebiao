@@ -5,7 +5,7 @@
 学校用哪种人机验证由登录页的 captchaSwitch 决定（1=图形验证码，2=滑块）。
 图形码用内置点阵模板识别，滑块用 NCC 模板匹配求缺口位移（见 captcha_solver.py）；
 非交互登录先走自动识别（LoginFlow.auto_solve），识别不出时再回退给真人填写。
-后台刷新没有真人在场，遇到这些步骤分别抛 CaptchaRequired / MfaRequired。
+后台刷新只有自动求解仍失败时才抛 CaptchaRequired；二次认证仍需真人时抛 MfaRequired。
 """
 from __future__ import annotations
 
@@ -47,6 +47,10 @@ _AES_CHARS = "ABCDEFGHJKMNPQRSTWXYZabcdefhijkmnprstwxyz2345678"
 
 class CasError(Exception):
     """登录失败（密码错误、账号锁定、验证码错误等）。"""
+
+
+class CaptchaError(CasError):
+    """仅表示人机验证失败，可换图重试；密码错误不属于此类。"""
 
 
 class CaptchaRequired(CasError):
@@ -531,7 +535,7 @@ class LoginFlow:
         except (ValueError, AttributeError):
             ok = False
         if not ok:
-            raise CasError("拼图没有对齐，请再试一次")
+            raise CaptchaError("拼图没有对齐，请再试一次")
         return self.submit("")
 
     def submit(self, captcha: str) -> str:
@@ -555,7 +559,7 @@ class LoginFlow:
                 self.fields = parse_login_form(r.text)
                 self.captcha_kind = "slider" if parse_captcha_switch(r.text) == "2" else self.captcha_kind
                 self.stage = self._captcha_stage()
-                raise CasError(tip)
+                raise CaptchaError(tip)
             raise CasError(tip)
         return self._after_login_post(r)
 
@@ -676,26 +680,23 @@ class LoginFlow:
         """
         err: CasError | None = None
         for _ in range(max_rounds):
-            if self.stage == "captcha":
-                try:
+            try:
+                if self.stage == "captcha":
                     img, _ctype = self.captcha_image()
-                except CasError as e:
-                    err = e
-                    break
-                code = solve_image_captcha(img)
-                if not code:
-                    break
-                try:
+                    code = solve_image_captcha(img)
+                    if not code:
+                        break
                     self.stage = self.submit(code)
-                except CasError as e:
-                    err = e
-            elif self.stage == "slider":
-                try:
+                elif self.stage == "slider":
                     challenge = self.slider_challenge()
                     self.stage = self.submit_slider(*solve_slider(challenge))
-                except (CasError, ValueError) as e:
-                    err = e
-            else:
+                else:
+                    break
+            except CaptchaError as e:
+                err = e
+            except (CasError, ValueError) as e:
+                # 密码错误、账号锁定、网络错误等不能靠换验证码解决，绝不重复提交同一凭据。
+                err = e
                 break
         if err is not None and self.stage != "done":
             raise err
@@ -789,7 +790,7 @@ def login(session: requests.Session, username: str, password: str, device_id: st
     flow = LoginFlow(session, username, password, device_id=device_id or new_device_id())
     stage = flow.start()
     if stage in ("captcha", "slider"):
-        with contextlib.suppress(CasError):  # 自动识别失败时保持当前阶段，交给真人
+        with contextlib.suppress(CaptchaError):  # 多次识别失败时保持当前阶段，交给真人
             stage = flow.auto_solve()
     if flow.course_html:
         session.kebiao_course_html = flow.course_html

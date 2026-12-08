@@ -169,7 +169,7 @@ def login_start(student_id: str, password: str, remember_password: bool, keep_lo
             stage = p.flow.start()
             if stage in ("captcha", "slider"):
                 # 先试自动识别，失败则保留当前阶段给真人重做
-                with contextlib.suppress(cas.CasError):
+                with contextlib.suppress(cas.CaptchaError):
                     stage = p.flow.auto_solve()
             return stage
 

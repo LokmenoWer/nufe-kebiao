@@ -30,6 +30,20 @@ def test_png_gray_and_rgba():
     assert g2[0][0] == (9, 8, 7, 128) and g2[0][1][3] == 0
 
 
+def test_png_packed_palette_sub_filter_uses_one_byte_stride():
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+
+    # 8 个 2-bit 像素占两字节；第二字节 Sub 滤波时仍以前一个字节为左邻居。
+    ihdr = struct.pack(">IIBBBBB", 8, 1, 2, 3, 0, 0, 0)
+    palette = bytes([0, 0, 0, 85, 85, 85, 170, 170, 170, 255, 255, 255])
+    data = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"PLTE", palette)
+            + chunk(b"IDAT", zlib.compress(bytes([1, 0x1B, 0x51]))) + chunk(b"IEND", b""))
+    w, h, grid = cs._decode_png(data)
+    assert (w, h) == (8, 1)
+    assert [px[0] for px in grid[0]] == [0, 85, 170, 255, 85, 170, 255, 0]
+
+
 def test_png_paeth_filter():
     # 第 2 行用 Paeth 过滤（filter=4），验证滤波还原
     def chunk(t, d):
@@ -46,8 +60,9 @@ def test_png_paeth_filter():
     assert [grid[1][k][0] for k in range(3)] == [20, 30, 40]
 
 
-def test_jpeg_baseline_dc_only():
-    # 16x16、单分量、DC-only：4 个块的值 1/2/3/0（手工编码，规范码表）
+def test_jpeg_baseline_dc_prediction_and_level_shift():
+    # 16x16、单分量、DC-only：4 个块的 DC 差分为 1/2/3/0（手工编码，规范码表）。
+    # 解码器逐块累加差分，得到 DC 1/3/6/6，再按 JPEG 规范加 128 电平偏移。
     dqt = bytes([0x00]) + bytes([8] + [16] * 63)
     sof = bytes([8, 0, 16, 0, 16, 1, 1, 0x11, 0])
     dht_dc = bytes([0x00]) + bytes([1, 1, 1] + [0] * 13) + bytes([0, 1, 2])
@@ -59,7 +74,18 @@ def test_jpeg_baseline_dc_only():
     w, h, plane = cs._decode_jpeg(jpg)
     assert (w, h) == (16, 16)
     got = [plane[y * w + x] for y, x in [(0, 0), (0, 9), (8, 0), (8, 9)]]
-    assert got == [pytest.approx(v) for v in (1.0, 2.0, 3.0, 0.0)]
+    assert got == [pytest.approx(v) for v in (129.0, 131.0, 134.0, 134.0)]
+
+
+def test_jpeg_real_encoder_matches_reference_pixels():
+    fixtures = Path(__file__).parent / "fixtures"
+    encoded = (fixtures / "captcha-gray.jpg").read_bytes()
+    expected = zlib.decompress((fixtures / "captcha-gray.gray.zlib").read_bytes())
+    w, h, actual = cs._decode_jpeg(encoded)
+    assert (w, h) == (64, 64)
+    errors = [abs(a - b) for a, b in zip(actual, expected, strict=True)]
+    assert sum(errors) / len(errors) < 0.25
+    assert max(errors) < 0.75
 
 
 def test_idct_matches_orthogonal_reference():
@@ -68,7 +94,7 @@ def test_idct_matches_orthogonal_reference():
     cosf = lambda n, k: math.cos((2 * n + 1) * k * math.pi / 16)  # noqa: E731
     f = [[float((x * 3 + y * 5) % 11 + 1) for x in range(8)] for y in range(8)]
     F = [[sum(c(u) * c(v) * f[y][x] * cosf(x, u) * cosf(y, v) for x in range(8) for y in range(8))
-          for v in range(8)] for u in range(8)]
+          for u in range(8)] for v in range(8)]
     block = [F[u][v] for u in range(8) for v in range(8)]
     out = cs._idct(block)
     err = max(abs(out[y * 8 + x] - f[y][x]) for y in range(8) for x in range(8))
