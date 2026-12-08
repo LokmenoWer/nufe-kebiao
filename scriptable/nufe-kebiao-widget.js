@@ -10,6 +10,7 @@
  *   2. 桌面长按 → 添加小组件 → Scriptable → 选尺寸 → 编辑小组件：Script 选这个脚本。
  *   3. Parameter 填 today（今天，默认）/ tomorrow（明天）/ week（本周，建议用大号或中号）/
  *      full（铺满：本周课表按时长铺满整块，信息更全，建议大号）。
+ *      小号要用课程卡片列表时填 today list 或 tomorrow list（list 也可写成“列表”）。
  *      再加一个数字是提前几分钟上课提醒：today 15；today 0 关闭。不写则提前 10 分钟。
  *      提醒是在 Scriptable 里运行脚本时排的（那时拿不到 Parameter），所以小组件刷新时会把这个数字记在本机，
  *      运行脚本时照它排；数字和已经排好的提醒不一样时标题栏提示“点按更新提醒”。
@@ -85,17 +86,20 @@ function parseMode(param, family) {
 
 /**
  * Parameter：`today` / `tomorrow` / `week` / `full`，可选再跟提前分钟数（`today 15`，`0` 关闭提醒）。
+ * 小号加 `list` / `列表` 可改用课程卡片列表（`today list` / `tomorrow list`）。
  * 没写数字时 remindMinutes 为 null，由 remindLead 按本机记下的设置补上。
  */
 function parseParam(param, family) {
   const parts = String(param || "").trim().split(/[\s,，]+/).filter(Boolean);
   let modeWord = "";
   let remind = null;
+  let smallList = false;
   for (const part of parts) {
     if (/^\d{1,3}$/.test(part)) remind = Math.min(MAX_REMIND_MINUTES, Number(part));
+    else if (["list", "cards", "列表", "卡片"].includes(part.toLowerCase())) smallList = true;
     else if (!modeWord) modeWord = part;
   }
-  return { mode: parseMode(modeWord, family), remindMinutes: remind };
+  return { mode: parseMode(modeWord, family), remindMinutes: remind, smallList };
 }
 
 function validLead(n) {
@@ -1059,7 +1063,7 @@ function lessonMeta(lesson, showTeacher) {
   return [`${lesson.start}–${lesson.end}`, roomText(lesson), showTeacher ? lesson.teachers : ""].filter(Boolean).join(" · ");
 }
 
-function lessonRow(widget, C, lesson, { compact = false, showTeacher = false, day, url } = {}) {
+function lessonRow(widget, C, lesson, { compact = false, showTeacher = false, showState = true, day, url } = {}) {
   const row = hstack(widget);
   if (url) row.url = url;
   const bar = row.addStack();
@@ -1073,7 +1077,7 @@ function lessonRow(widget, C, lesson, { compact = false, showTeacher = false, da
   if (lesson.changed) addText(title, " 调", { size: compact ? 10 : 11, weight: "bold", color: C.warn });
   addText(body, lessonMeta(lesson, showTeacher), { size: compact ? 10 : 11, color: lesson.changed ? C.warn : C.sub });
   row.addSpacer();
-  if (lesson.state === "live" || lesson.state === "next") {
+  if (showState && (lesson.state === "live" || lesson.state === "next")) {
     const side = vstack(row);
     const tagRow = hstack(side);
     tagRow.addSpacer();
@@ -1099,8 +1103,9 @@ function centered(widget, C, text, size = 13) {
 
 function renderList(widget, C, plan, family, payload) {
   const large = family === "large" || family === "extraLarge";
-  const max = large ? 7 : 3;
-  const compact = family === "medium";
+  const small = family === "small";
+  const max = large ? 7 : small ? 2 : 3;
+  const compact = family === "medium" || small;
   const base = siteUrl();
   const cancelled = plan.cancelled || [];
   if (plan.lessons.length) {
@@ -1109,7 +1114,7 @@ function renderList(widget, C, plan, family, payload) {
     widget.addSpacer(8);
     plan.lessons.slice(0, shown).forEach((lesson, i) => {
       if (i) widget.addSpacer(compact ? 5 : 8);
-      lessonRow(widget, C, lesson, { compact, showTeacher: !compact, day: plan.day, url: siteLink(base, payload, plan.day) });
+      lessonRow(widget, C, lesson, { compact, showTeacher: !compact, showState: !small, day: plan.day, url: siteLink(base, payload, plan.day) });
     });
     widget.addSpacer();
     if (cancelled.length) addText(widget, cancelledText(cancelled), { size: 10, weight: "medium", color: C.warn });
@@ -1408,7 +1413,7 @@ function runScriptUrl() {
 }
 
 /** opts.resync：课表变了而本机提醒还是旧的——提示，并让点按直接回到 Scriptable 重排。 */
-function buildWidget(payload, { family, mode, offline, resync = false, nowMs = Date.now() }) {
+function buildWidget(payload, { family, mode, offline, resync = false, smallList = false, nowMs = Date.now() }) {
   const C = palette();
   const now = shanghaiNow(nowMs);
   const widget = new ListWidget();
@@ -1440,7 +1445,7 @@ function buildWidget(payload, { family, mode, offline, resync = false, nowMs = D
   }
   header(widget, C, plan.title, daySubtitle(plan.day),
     headerNote(payload, offline, plan.day, family, { changed: planHasChanges(plan), resync: Boolean(rerun), nowMs }), family);
-  if (family === "small") renderSmall(widget, C, plan);
+  if (family === "small" && !smallList) renderSmall(widget, C, plan);
   else renderList(widget, C, plan, family, payload);
   return widget;
 }
@@ -1818,7 +1823,7 @@ async function chooseLead(result, current, fromParam) {
   await say("已设置", remindSummary(lead, synced));
 }
 
-async function inAppMenu(result, mode, remindNote, lead, fromParam) {
+async function inAppMenu(result, mode, remindNote, lead, fromParam, smallList) {
   const alert = new Alert();
   alert.title = "南财课表小组件";
   const latest = result.data && result.data.script_version;
@@ -1826,7 +1831,7 @@ async function inAppMenu(result, mode, remindNote, lead, fromParam) {
   const keyNote = result.data && needsFetchKey(result.data)
     ? "这个脚本不能用手机直接向学校获取课表，现在由服务器拉取。要恢复，请到网站设置重新复制脚本并替换。" : "";
   alert.message = [versionNote, keyNote, remindNote].filter(Boolean).join("\n");
-  const preview = (family, m) => buildWidget(result.data, { family, mode: m, offline: result.offline });
+  const preview = (family, m) => buildWidget(result.data, { family, mode: m, offline: result.offline, smallList });
   const actions = [
     ["预览今天（中号）", () => preview("medium", "today").presentMedium()],
     ["预览明天（中号）", () => preview("medium", "tomorrow").presentMedium()],
@@ -1871,7 +1876,7 @@ async function main() {
     }
     const resync = needsReminderResync(result.data, state, lead);
     Script.setWidget(result.error ? errorWidget(result.error)
-      : buildWidget(result.data, { family, mode: param.mode, offline: result.offline, resync }));
+      : buildWidget(result.data, { family, mode: param.mode, offline: result.offline, resync, smallList: param.smallList }));
     return;
   }
   let remindNote = "";
@@ -1884,7 +1889,7 @@ async function main() {
     }
   }
   try {
-    await inAppMenu(result, param.mode, remindNote, lead, validLead(param.remindMinutes));
+    await inAppMenu(result, param.mode, remindNote, lead, validLead(param.remindMinutes), param.smallList);
   } catch (e) {
     await say("出错了", String(e && e.message ? e.message : e));
   }

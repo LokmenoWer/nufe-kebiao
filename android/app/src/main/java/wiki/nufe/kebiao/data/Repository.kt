@@ -100,6 +100,10 @@ class Repository(context: Context) {
         }
         set(value) = prefs.edit().putBoolean("widget_punctual", value).apply()
 
+    var widgetSmallList: Boolean
+        get() = prefs.getBoolean("widget_small_list", false)
+        set(value) = prefs.edit().putBoolean("widget_small_list", value).apply()
+
     private fun stored(): JSONObject? = synchronized(cacheLock) {
         val file = timetableFile.baseFile
         if (!file.exists()) {

@@ -256,6 +256,21 @@ test("小号与锁屏也有倒计时", async () => {
   assert.deepEqual(circ.widget.texts(), ["下课", "12:15"]);
 });
 
+test("小号 list 参数切换为预览同款课程卡片列表", async () => {
+  const { widget } = await runWidgetScript({ payload: PAYLOAD, family: "small", parameter: "today list", url: URL_OK, nowMs: NOW });
+  const t = widget.texts();
+  assert.ok(t.includes("概率论") && t.includes("大学英语"));
+  assert.ok(t.includes("10:00–12:15 · B202"));
+  assert.ok(!t.includes("上课中") && !t.includes("还剩 "));
+  assert.ok(!t.includes("微观经济学"));
+  assert.ok(t.includes("还有 1 节"));
+});
+
+test("明天小号也能使用课程卡片列表", async () => {
+  const { widget } = await runWidgetScript({ payload: PAYLOAD, family: "small", parameter: "tomorrow list", url: URL_OK, nowMs: NOW });
+  assert.ok(widget.texts().includes("明天") && widget.texts().includes("宏观经济学"));
+});
+
 test("铺满（大号）：每天一列，卡片写起止时间、课名、教室和教师", async () => {
   assert.equal(W.parseMode("铺满", "large"), "full");
   assert.equal(W.parseMode("full", "small"), "today");
@@ -573,13 +588,15 @@ test("标题栏提示的优先级：登录失效 > 数据过旧 > 离线 > 更�
 
 test("参数里的提醒分钟：默认 10，0 关闭，过大则封顶", () => {
   const param = (raw, family) => ({ ...W.parseParam(raw, family) });
-  assert.deepEqual(param("", "medium"), { mode: "today", remindMinutes: null });
-  assert.deepEqual(param("today 15", "medium"), { mode: "today", remindMinutes: 15 });
-  assert.deepEqual(param("明天", "large"), { mode: "tomorrow", remindMinutes: null });
-  assert.deepEqual(param("week 0", "small"), { mode: "today", remindMinutes: 0 });
-  assert.deepEqual(param("week 999", "large"), { mode: "week", remindMinutes: 180 });
-  assert.deepEqual(param("full 20", "large"), { mode: "full", remindMinutes: 20 });
-  assert.deepEqual(param("铺满，5", "large"), { mode: "full", remindMinutes: 5 });
+  assert.deepEqual(param("", "medium"), { mode: "today", remindMinutes: null, smallList: false });
+  assert.deepEqual(param("today 15", "medium"), { mode: "today", remindMinutes: 15, smallList: false });
+  assert.deepEqual(param("明天", "large"), { mode: "tomorrow", remindMinutes: null, smallList: false });
+  assert.deepEqual(param("week 0", "small"), { mode: "today", remindMinutes: 0, smallList: false });
+  assert.deepEqual(param("week 999", "large"), { mode: "week", remindMinutes: 180, smallList: false });
+  assert.deepEqual(param("full 20", "large"), { mode: "full", remindMinutes: 20, smallList: false });
+  assert.deepEqual(param("铺满，5", "large"), { mode: "full", remindMinutes: 5, smallList: false });
+  assert.deepEqual(param("today list 15", "small"), { mode: "today", remindMinutes: 15, smallList: true });
+  assert.deepEqual(param("明天 列表", "small"), { mode: "tomorrow", remindMinutes: null, smallList: true });
   // 没写数字：用本机记下的，再没有就默认 10；写了数字以 Parameter 为准
   assert.equal(W.remindLead(null, null), 10);
   assert.equal(W.remindLead(null, { want: 25 }), 25);

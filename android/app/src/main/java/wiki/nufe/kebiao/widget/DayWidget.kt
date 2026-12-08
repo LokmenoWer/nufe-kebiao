@@ -30,6 +30,7 @@ import wiki.nufe.kebiao.data.Now
 import wiki.nufe.kebiao.data.Note
 import wiki.nufe.kebiao.data.Tone
 import wiki.nufe.kebiao.data.Payload
+import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.data.Slot
 import wiki.nufe.kebiao.data.State
 import wiki.nufe.kebiao.data.WEEKDAY
@@ -113,6 +114,7 @@ private fun DayContent(context: Context, data: WidgetData) {
     val tablet = context.resources.configuration.smallestScreenWidthDp >= 600
     // 平板只把 1×1 当小号；1×2 / 2×2 用列表。手机沿用原来的宽度判断，避免改坏手机上正常的版面。
     val small = if (tablet) size.width < 220.dp && size.height < 220.dp else size.width < 200.dp
+    val smallList = small && Repository(context).widgetSmallList
     val changed = plan.slots.any { it.lesson.changed } || plan.cancelled.isNotEmpty()
     val note = if (data.needsLogin) {
         Note(if (small) "App 内登录" else "在 App 重新登录", Tone.WARN)
@@ -131,7 +133,8 @@ private fun DayContent(context: Context, data: WidgetData) {
             Header(plan.title, if (data.needsLogin) "" else subtitle, if (small && !data.needsLogin) null else note, compact = small)
             Spacer(GlanceModifier.height(4.dp))
             when {
-                plan.slots.isEmpty() -> EmptyState(context, plan, small)
+                plan.slots.isEmpty() -> EmptyState(context, plan, small && !smallList)
+                smallList -> LessonList(context, plan.slots, plan.cancelled, null, size.height.value - PADDING.value * 2 - HEADER_H)
                 small -> Focus(context, plan)
                 else -> LessonList(context, plan.slots, plan.cancelled, plan.day?.date, size.height.value - PADDING.value * 2 - HEADER_H)
             }

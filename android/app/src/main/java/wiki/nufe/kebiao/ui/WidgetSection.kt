@@ -58,6 +58,13 @@ internal fun WidgetSection() {
     var showGuide by remember { mutableStateOf(false) }
     val repo = remember { Repository(context) }
     var punctual by remember { mutableStateOf(repo.widgetPunctual) }
+    var smallList by remember { mutableStateOf(repo.widgetSmallList) }
+
+    fun setSmallList(value: Boolean) {
+        smallList = value
+        repo.widgetSmallList = value
+        scope.launch { Sync.redraw(context) }
+    }
 
     fun setPunctual(value: Boolean) {
         punctual = value
@@ -108,6 +115,18 @@ internal fun WidgetSection() {
             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
         )
         Hint("点按小组件会打开 App 内的日课表或周课表，无网络也能查看已保存的课程。")
+        HorizontalDivider(
+            modifier = Modifier.padding(vertical = 14.dp),
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+        )
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("小号显示课程列表", fontSize = 14.sp)
+                Spacer(Modifier.height(2.dp))
+                Hint("最小号“今天”小组件使用选择器预览中的课程卡片列表；关闭则只显示当前或下一节课。")
+            }
+            Switch(checked = smallList, onCheckedChange = ::setSmallList)
+        }
         // 只有普通精确闹钟可能被延后的 ROM 才需要选；其他手机不用为它多显示一个闹钟
         if (Reminders.needsAlarmClock()) {
             HorizontalDivider(
