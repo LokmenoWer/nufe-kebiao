@@ -27,6 +27,7 @@ from . import (
     android_releases,
     assist,
     cas,
+    course_selection,
     crypto,
     db,
     ics,
@@ -193,6 +194,7 @@ def _widget_post(request: Request) -> bool:
     return (request.method == "POST" and not request.headers.get("origin")
             and ((path.startswith("/widget/") and path.endswith(("/upload", "/calendar")))
                  or (path.startswith("/mobile/") and path.endswith(("/pair", "/upload", "/leave", "/push", "/forget-session")))
+                 or (path.startswith("/mobile/") and "/course-selection/" in path)
                  or path in _APP_POSTS))
 
 
@@ -639,6 +641,58 @@ def refresh_log(sess=Depends(current_session)):
         "SELECT at, trigger, ok, message FROM refresh_log WHERE user_id=? ORDER BY at DESC LIMIT 20",
         (sess["id"],)).fetchall()
     return [dict(r) for r in rows]
+
+
+# ---------- 抢课 ----------
+
+class SelectionPlanIn(BaseModel):
+    student_id: int = Field(ge=1)
+    turn_id: int = Field(ge=1)
+    lesson_ids: list[int] = Field(min_length=1, max_length=10)
+
+
+def _selection_result(fn):
+    try:
+        return fn()
+    except course_selection.SelectionError as e:
+        raise HTTPException(e.status, str(e)) from None
+
+
+@app.get("/api/course-selection/turns")
+async def selection_turns(sess=Depends(current_session)):
+    return await _upstream_call(lambda: _selection_result(lambda: course_selection.turns(sess["id"])))
+
+
+@app.get("/api/course-selection/turns/{turn_id}/lessons")
+async def selection_lessons(turn_id: int, student_id: int = Query(ge=1), sess=Depends(current_session)):
+    return await _upstream_call(lambda: _selection_result(
+        lambda: course_selection.lessons(sess["id"], student_id, turn_id)))
+
+
+@app.get("/api/course-selection/plans")
+def selection_plan_list(sess=Depends(current_session)):
+    return {"plans": course_selection.plans(sess["id"]), "server_time": db.now()}
+
+
+@app.put("/api/course-selection/plans")
+async def selection_plan_save(body: SelectionPlanIn, sess=Depends(csrf_protected)):
+    if any(x < 1 for x in body.lesson_ids):
+        raise HTTPException(422, "课程参数不正确")
+    return await _upstream_call(lambda: _selection_result(lambda: course_selection.save_plan(
+        sess["id"], body.student_id, body.turn_id, body.lesson_ids)))
+
+
+@app.post("/api/course-selection/plans/{plan_id}/cancel")
+def selection_plan_cancel(plan_id: int, sess=Depends(csrf_protected)):
+    return _selection_result(lambda: (course_selection.cancel_plan(sess["id"], plan_id), {"ok": True})[1])
+
+
+@app.post("/api/course-selection/plans/{plan_id}/run")
+def selection_plan_run(plan_id: int, sess=Depends(csrf_protected)):
+    result = _selection_result(lambda: course_selection.enqueue(plan_id, sess["id"], manual=True))
+    if not result:
+        raise HTTPException(409, "计划正在执行或当前状态不可执行")
+    return result
 
 
 # ---------- 凭据 / 账号 ----------
@@ -1396,6 +1450,91 @@ def mobile_timetable(token: str, request: Request):
     presence.mark_user(user["id"], "mobile")
     _record_use(user["id"])
     return JSONResponse(service.app_timetable(user["id"]), headers={"Cache-Control": "no-store", **_WIDGET_HEADERS})
+
+
+def _mobile_selection_json(data):
+    return JSONResponse(data, headers={"Cache-Control": "no-store", **_WIDGET_HEADERS})
+
+
+@app.get("/mobile/{token}/course-selection/turns")
+async def mobile_selection_turns(token: str, request: Request):
+    user, denied = _signed_device(token, request)
+    if denied:
+        return denied
+    result = await _upstream_call(lambda: _selection_result(lambda: course_selection.turns(user["id"])))
+    return _mobile_selection_json(result)
+
+
+@app.get("/mobile/{token}/course-selection/turns/{turn_id}/lessons")
+async def mobile_selection_lessons(token: str, turn_id: int, request: Request, student_id: int = Query(ge=1)):
+    user, denied = _signed_device(token, request)
+    if denied:
+        return denied
+    result = await _upstream_call(lambda: _selection_result(
+        lambda: course_selection.lessons(user["id"], student_id, turn_id)))
+    return _mobile_selection_json(result)
+
+
+@app.get("/mobile/{token}/course-selection/plans")
+def mobile_selection_plans(token: str, request: Request):
+    user, denied = _signed_device(token, request)
+    if denied:
+        return denied
+    return _mobile_selection_json({"plans": course_selection.plans(user["id"]), "server_time": db.now()})
+
+
+async def _mobile_selection_write(token: str, request: Request):
+    raw = await request.body()
+    user, denied = _signed_device(token, request, hashlib.sha256(raw).hexdigest())
+    if denied:
+        return None, denied
+    if not raw:
+        return user, None
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        raise HTTPException(400, "格式不正确") from None
+    if not isinstance(body, dict):
+        raise HTTPException(400, "格式不正确")
+    return user, body
+
+
+@app.post("/mobile/{token}/course-selection/plans")
+async def mobile_selection_save(token: str, request: Request):
+    user, body = await _mobile_selection_write(token, request)
+    if isinstance(body, JSONResponse):
+        return body
+    if body is None:
+        raise HTTPException(422, "请求参数不正确")
+    try:
+        data = SelectionPlanIn(**body)
+    except ValueError:
+        raise HTTPException(422, "请求参数不正确") from None
+    if any(x < 1 for x in data.lesson_ids):
+        raise HTTPException(422, "课程参数不正确")
+    result = await _upstream_call(lambda: _selection_result(lambda: course_selection.save_plan(
+        user["id"], data.student_id, data.turn_id, data.lesson_ids)))
+    return _mobile_selection_json(result)
+
+
+@app.post("/mobile/{token}/course-selection/plans/{plan_id}/cancel")
+async def mobile_selection_cancel(token: str, plan_id: int, request: Request):
+    user, body = await _mobile_selection_write(token, request)
+    if isinstance(body, JSONResponse):
+        return body
+    _selection_result(lambda: course_selection.cancel_plan(user["id"], plan_id))
+    return _mobile_selection_json({"ok": True})
+
+
+@app.post("/mobile/{token}/course-selection/plans/{plan_id}/run")
+async def mobile_selection_run(token: str, plan_id: int, request: Request):
+    user, body = await _mobile_selection_write(token, request)
+    if isinstance(body, JSONResponse):
+        return body
+    result = _selection_result(lambda: course_selection.enqueue(plan_id, user["id"], manual=True))
+    if not result:
+        raise HTTPException(409, "计划正在执行或当前状态不可执行")
+    return _mobile_selection_json(result)
 
 
 DEVICE_PUSH_MAX = 1024 * 1024

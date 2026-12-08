@@ -215,7 +215,7 @@ object Hosting {
     }
 
     /** 和服务器 mobile_devices.signed_message_v2 同一格式：绑定 method、path、body 摘要与防重放 nonce。 */
-    private fun signed(context: Context, builder: Request.Builder): Request.Builder {
+    internal fun signed(context: Context, builder: Request.Builder): Request.Builder {
         val p = prefs(context)
         val token = p.getString(KEY_TOKEN, null).orEmpty()
         val device = p.getString(KEY_DEVICE, null).orEmpty()

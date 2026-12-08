@@ -187,6 +187,37 @@ def _install_demo_patches():
     cas.LoginFlow = DemoFlow
     cas.login = lambda *a, **k: None
     jwxt.fetch_timetable = demo_fetch
+    from app import course_selection as cs
+    cs._session = lambda uid: None
+    cs._token = lambda uid, session: (session, "demo-token")
+    cs._save_session = lambda uid, session: None
+    cs._api = demo_selection_api
+
+
+def demo_selection_api(_session, token, method, path, *, payload=None, params=None):
+    assert token == "demo-token"
+    start = time.time() + 86400
+    if path == "/students":
+        return [{"id": 122385, "code": "demo"}]
+    if path.startswith("/open-turns/"):
+        return [{"id": 1321, "name": "2026-2027-2 体育2选课（演示）",
+                 "selectDateTimeRange": {"startDateTime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(start)),
+                                         "endDateTime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(start + 86400))},
+                 "selectDateTimeText": "明天 12:30 开始（演示）", "allowEnter": True, "limitCount": 1,
+                 "addRulesText": ["不允许时间冲突", "批次限选门数: 1"], "turnMode": {"enableVirtualWallet": False}}]
+    if path.endswith("/select"):
+        return {"semester": {"id": 181, "nameZh": "2026-2027-2"}}
+    if path.startswith("/selected-lessons/"):
+        return []
+    if path.startswith("/query-lesson/"):
+        names = [("瑜伽2", "马老师"), ("网球2", "李老师"), ("篮球2", "王老师")]
+        return {"lessons": [{"id": 118785 + i, "nameZh": "体育2-4", "code": f"62A1640.0{14 + i}",
+                             "teachers": [{"nameZh": teacher}], "course": {"nameZh": "体育2", "credits": 1.0},
+                             "minorCourse": {"nameZh": name}, "campus": {"nameZh": "仙林校区"}, "limitCount": 34,
+                             "dateTimePlace": {"textZh": "1~17周 星期三 3~4节"}, "coursePackAssoc": None,
+                             "scheduleGroups": [{"id": 120267 + i, "default": True}]}
+                            for i, (name, teacher) in enumerate(names)], "pageInfo": {"totalRows": 3}}
+    raise ValueError(f"演示模式未实现的选课接口：{method} {path}")
 
 
 _install_demo_patches()

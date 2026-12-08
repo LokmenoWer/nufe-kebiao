@@ -158,7 +158,9 @@ def _qr_loop() -> None:
 
 
 def start(refresh: bool = True) -> None:
-    """扫码轮询总是启动（否则扫码登录无法完成）；refresh=False 时不跑后台定时刷新。"""
+    """扫码轮询与抢课调度总是启动；refresh=False 时不跑课表定时刷新。"""
+    from . import course_selection
+    course_selection.start()
     global _refresh_wanted
     with _thread_lock:
         _stop.clear()
@@ -183,6 +185,8 @@ def alive() -> dict:
 
 
 def stop() -> None:
+    from . import course_selection
+    course_selection.stop()
     _stop.set()
     with _thread_lock:
         threads = list(_threads)

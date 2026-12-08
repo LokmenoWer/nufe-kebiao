@@ -14,6 +14,7 @@ import {
 } from "../store.js";
 import { getResolvedTheme, toggleTheme } from "../theme.js";
 import { openSettings } from "./settings.js";
+import { openCourseSelection } from "./course-selection.js";
 
 const STATUS_TEXT = {
   ok: { label: "正常", tone: "ok" },
@@ -177,6 +178,8 @@ class TimetableController {
       onClick: () => this.selectWeek(this.state.week + 1),
     }, icon("chevron-right"));
 
+    this.selectionBtn = actionButton("抢课", "sparkles", () => openCourseSelection());
+    this.selectionBtn.classList.add("selection-btn");
     this.todayBtn = actionButton("今天", "calendar", () => this.jumpToday());
     this.todayBtn.classList.add("today-btn");
     this.todayBtn.setAttribute("aria-label", "回到本周");
@@ -215,6 +218,7 @@ class TimetableController {
     const toolbar = h("div", { class: "timetable-toolbar" },
       h("div", { class: "week-nav" }, this.prevBtn, this.weekLabel, this.nextBtn),
       h("div", { class: "toolbar-actions" },
+        this.selectionBtn,
         this.todayBtn,
         this.weekTabs,
         this.semWrap,

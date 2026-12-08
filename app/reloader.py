@@ -62,6 +62,7 @@ _RELOAD_ORDER = (
     "app.android_releases",
     "app.notify",
     "app.service",
+    "app.course_selection",
     "app.scheduler",
     "app.assist",
     "app.admin",

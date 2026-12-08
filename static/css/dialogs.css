@@ -299,3 +299,59 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
   background: var(--surface-2);
   font-size: 12px;
 }
+
+
+/* ---------- 抢课 ---------- */
+.selection-dialog { width: min(1040px, calc(100vw - 32px)); }
+.selection-body { padding: 20px 22px 24px; }
+.selection-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.selection-head h2 { font-size: 22px; }
+.selection-head .hint { margin-top: 4px; }
+.selection-turn-row { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+.selection-turn-select { max-width: min(560px, 100%); flex: 1; }
+.selection-turn-meta { margin-top: 8px; }
+.selection-plans { display: grid; gap: 10px; }
+.selection-plans:not(:empty) { margin-bottom: 14px; }
+.selection-plan { padding: 13px 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2); }
+.selection-plan-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.selection-plan-top strong { min-width: 0; }
+.selection-plan .pill { flex: none; }
+.selection-plan.is-success { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.selection-plan.is-running { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.selection-plan-lessons { display: flex; flex-wrap: wrap; gap: 3px 18px; margin: 8px 0; padding-left: 22px; color: var(--text-2); font-size: 12px; }
+.selection-plan-lessons .is-selected { color: var(--ok); font-weight: 650; }
+.selection-result { margin: 6px 0; color: var(--ok); font-size: 13px; font-weight: 600; }
+.selection-plan .button-row { margin-top: 8px; }
+.selection-editor { margin-top: 14px; }
+.selection-search input { width: 100%; height: 42px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 11px; background: var(--surface); }
+.selection-columns { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr); gap: 14px; margin-top: 12px; }
+.selection-browser, .selection-priority { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2); }
+.selection-browser h3, .selection-priority h3 { margin-bottom: 8px; font-size: 14px; }
+.selection-lessons { display: grid; gap: 8px; max-height: 480px; margin-top: 10px; padding-right: 3px; overflow-y: auto; }
+.selection-lesson { display: flex; align-items: center; gap: 10px; padding: 11px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
+.selection-lesson-main { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.selection-lesson-main strong { font-size: 13.5px; }
+.selection-code { color: var(--text-3); font-size: 11px; overflow-wrap: anywhere; }
+.selection-lesson .btn { flex: none; }
+.selection-chosen { display: grid; gap: 7px; margin: 10px 0 14px; }
+.selection-choice { display: flex; align-items: center; gap: 7px; padding: 7px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.selection-rank { display: grid; place-items: center; flex: none; width: 25px; height: 25px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 700; }
+.selection-choice-name { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.selection-choice-name strong { font-size: 12.5px; }
+.selection-choice-name .hint { font-size: 10.5px; }
+.selection-choice-actions { display: flex; flex: none; }
+.selection-choice-actions .btn { width: 27px; min-height: 27px; padding: 0; }
+.selection-priority > .btn { width: 100%; }
+.selection-empty { padding: 16px 4px; text-align: center; }
+.selection-btn { color: var(--accent); }
+
+@media (max-width: 760px) {
+  .selection-dialog { width: 100vw; }
+  .selection-body { padding: 18px 16px 24px; }
+  .selection-columns { grid-template-columns: 1fr; }
+  .selection-lessons { max-height: 360px; }
+  .selection-turn-row { align-items: stretch; flex-direction: column; }
+  .selection-turn-select { max-width: 100%; }
+  .selection-turn-row .btn { align-self: flex-start; }
+  .selection-lesson { align-items: flex-start; }
+}

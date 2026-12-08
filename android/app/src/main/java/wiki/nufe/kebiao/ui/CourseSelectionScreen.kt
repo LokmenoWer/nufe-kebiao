@@ -1,0 +1,426 @@
+package wiki.nufe.kebiao.ui
+
+import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import wiki.nufe.kebiao.data.CourseSelectionClient
+import wiki.nufe.kebiao.data.Hosting
+import wiki.nufe.kebiao.data.SelectionCatalog
+import wiki.nufe.kebiao.data.SelectionLesson
+import wiki.nufe.kebiao.data.SelectionPlan
+import wiki.nufe.kebiao.data.SelectionTurn
+
+@Composable
+internal fun CourseSelectionScreen(onNeedHosting: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val hosted = Hosting.state(context).hosted
+    var turns by remember { mutableStateOf<List<SelectionTurn>>(emptyList()) }
+    var plans by remember { mutableStateOf<List<SelectionPlan>>(emptyList()) }
+    var selectedTurn by remember { mutableStateOf<SelectionTurn?>(null) }
+    var catalog by remember { mutableStateOf<SelectionCatalog?>(null) }
+    var chosen by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var query by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var refreshPulse by remember { mutableIntStateOf(0) }
+    var confirmRun by remember { mutableStateOf<SelectionPlan?>(null) }
+    var confirmCancel by remember { mutableStateOf<SelectionPlan?>(null) }
+
+    fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+
+    suspend fun loadPlans() {
+        runCatching {
+            val fresh = withContext(Dispatchers.IO) { CourseSelectionClient.plans(context) }
+            plans = fresh
+        }
+    }
+
+    suspend fun loadOverview() {
+        if (loading) return
+        loading = true
+        error = null
+        try {
+            val result = withContext(Dispatchers.IO) { CourseSelectionClient.overview(context) }
+            turns = result.turns
+            plans = result.plans
+            if (selectedTurn != null && result.turns.none { it.id == selectedTurn?.id }) {
+                selectedTurn = null
+                catalog = null
+            }
+        } catch (e: Exception) {
+            error = e.message ?: "读取选课批次失败"
+        } finally {
+            loading = false
+        }
+    }
+
+    fun select(turn: SelectionTurn) {
+        selectedTurn = turn
+        catalog = null
+        error = null
+        chosen = plans.firstOrNull { it.turnId == turn.id && it.status in setOf("scheduled", "failed", "running") }
+            ?.lessons?.map { it.id }.orEmpty()
+        scope.launch {
+            loading = true
+            try {
+                catalog = withContext(Dispatchers.IO) { CourseSelectionClient.lessons(context, turn) }
+            } catch (e: Exception) {
+                error = e.message ?: "读取教学班失败"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    fun moveChoice(index: Int, delta: Int) {
+        val target = index + delta
+        if (target !in chosen.indices) return
+        chosen = chosen.toMutableList().apply {
+            val item = removeAt(index)
+            add(target, item)
+        }
+    }
+
+    fun save() {
+        val turn = selectedTurn ?: return
+        if (chosen.isEmpty() || saving) return
+        saving = true
+        scope.launch {
+            try {
+                val plan = withContext(Dispatchers.IO) { CourseSelectionClient.save(context, turn, chosen) }
+                plans = plans.filterNot { it.id == plan.id } + plan
+                toast("抢课计划已启用，服务器会到点自动执行")
+            } catch (e: Exception) {
+                toast(e.message ?: "保存失败")
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    LaunchedEffect(hosted, refreshPulse) {
+        if (hosted) loadOverview()
+    }
+    LaunchedEffect(hosted) {
+        if (!hosted) return@LaunchedEffect
+        while (true) {
+            delay(3000)
+            if (plans.any { it.status == "running" }) loadPlans()
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 24.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("抢课", fontSize = 34.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                Spacer(Modifier.height(4.dp))
+                Text("预设志愿，服务器到点直发选课请求。", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (hosted) {
+                TextButton(onClick = { refreshPulse++ }, enabled = !loading) { Text("刷新") }
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        if (!hosted) {
+            SectionCard {
+                Text("需要开启服务器托管", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                Hint("抢课由服务器在后台执行，需要有效的学校登录态。课表本机优先的使用方式不受影响。")
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = onNeedHosting, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                    Text("前往“我的 → 互助与同步”")
+                }
+            }
+            Spacer(Modifier.height(110.dp))
+            return@Column
+        }
+        error?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+            Spacer(Modifier.height(12.dp))
+        }
+        plans.filterNot { it.status == "cancelled" }.forEach { plan ->
+            SelectionPlanCard(
+                plan = plan,
+                onRun = { confirmRun = plan },
+                onCancel = { confirmCancel = plan },
+            )
+            Spacer(Modifier.height(12.dp))
+        }
+        if (turns.isEmpty() && !loading) {
+            SectionCard { Hint("当前没有可见选课批次。学校发布新批次后，点右上角“刷新”即可设置志愿。") }
+            Spacer(Modifier.height(12.dp))
+        }
+        turns.forEach { turn ->
+            val active = selectedTurn?.id == turn.id
+            Surface(
+                modifier = Modifier.fillMaxWidth().clickable { select(turn) },
+                shape = RoundedCornerShape(22.dp),
+                color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
+                ),
+            ) {
+                Column(Modifier.padding(18.dp)) {
+                    Text(turn.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(5.dp))
+                    Hint(if (turn.startText.isNotEmpty()) turn.startText else selectionTime(turn.startAt))
+                    if (turn.rules.isNotEmpty()) {
+                        Spacer(Modifier.height(3.dp))
+                        Hint(turn.rules.joinToString("；"))
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        if (loading) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                CircularProgressIndicator()
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+        catalog?.let { data ->
+            Spacer(Modifier.height(8.dp))
+            SectionCard {
+                Text("设置志愿顺序", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(4.dp))
+                Hint("从第一志愿开始直接提交；未选中才尝试下一项，最多 10 项。")
+                Spacer(Modifier.height(12.dp))
+                chosen.forEachIndexed { index, id ->
+                    val lesson = data.lessons.firstOrNull { it.id == id }
+                        ?: plans.flatMap { it.lessons }.firstOrNull { it.id == id }
+                    if (lesson != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                contentColor = MaterialTheme.colorScheme.primary,
+                                shape = RoundedCornerShape(50),
+                            ) {
+                                Text("${index + 1}", fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(lesson.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(lesson.time, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            TextButton(onClick = { moveChoice(index, -1) }, enabled = index > 0) { Text("↑") }
+                            TextButton(onClick = { moveChoice(index, 1) }, enabled = index < chosen.lastIndex) { Text("↓") }
+                            TextButton(onClick = { chosen = chosen.filterNot { it == id } }) { Text("移除") }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+                val existing = plans.firstOrNull { it.turnId == data.turn.id && it.status in setOf("running", "success") }
+                Button(
+                    onClick = ::save,
+                    enabled = chosen.isNotEmpty() && !saving && existing == null,
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                    shape = RoundedCornerShape(16.dp),
+                ) { Text(if (saving) "正在验证并保存…" else "保存并启用抢课") }
+            }
+            Spacer(Modifier.height(14.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("搜索课程、教师、上课时间") },
+                shape = RoundedCornerShape(16.dp),
+            )
+            Spacer(Modifier.height(12.dp))
+            val filtered = data.lessons.filter { lesson ->
+                query.isBlank() || listOf(lesson.name, lesson.courseName, lesson.code, lesson.time, lesson.teachers.joinToString(" "))
+                    .joinToString(" ").contains(query.trim(), ignoreCase = true)
+            }
+            if (filtered.isEmpty()) Hint("没有匹配的教学班")
+            filtered.forEach { lesson ->
+                SelectionLessonRow(
+                    lesson = lesson,
+                    rank = chosen.indexOf(lesson.id).let { if (it < 0) null else it + 1 },
+                    canAdd = chosen.size < 10,
+                    onAdd = { if (!chosen.contains(lesson.id) && chosen.size < 10) chosen = chosen + lesson.id },
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            if (data.truncated) Hint("课程较多，目前只显示前 500 个教学班，请使用搜索缩小范围。")
+        }
+        Spacer(Modifier.height(110.dp))
+    }
+
+    confirmRun?.let { plan ->
+        AlertDialog(
+            onDismissRequest = { confirmRun = null },
+            title = { Text("立即提交选课请求？") },
+            text = { Text("将从第一志愿“${plan.lessons.firstOrNull()?.name ?: "未设置"}”开始直接提交；未选中时按顺序尝试后续志愿。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRun = null
+                    scope.launch {
+                        try {
+                            val result = withContext(Dispatchers.IO) { CourseSelectionClient.run(context, plan) }
+                            plans = plans.filterNot { it.id == result.id } + result
+                            toast("已开始提交选课请求")
+                        } catch (e: Exception) {
+                            toast(e.message ?: "执行失败")
+                        }
+                    }
+                }) { Text("立即抢课") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRun = null }) { Text("取消") } },
+        )
+    }
+    confirmCancel?.let { plan ->
+        AlertDialog(
+            onDismissRequest = { confirmCancel = null },
+            title = { Text("取消这个抢课计划？") },
+            text = { Text(plan.turnName) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmCancel = null
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { CourseSelectionClient.cancel(context, plan) }
+                            plans = plans.filterNot { it.id == plan.id }
+                            if (selectedTurn?.id == plan.turnId) chosen = emptyList()
+                        } catch (e: Exception) {
+                            toast(e.message ?: "取消失败")
+                        }
+                    }
+                }) { Text("取消计划") }
+            },
+            dismissButton = { TextButton(onClick = { confirmCancel = null }) { Text("保留") } },
+        )
+    }
+}
+
+@Composable
+private fun SelectionPlanCard(plan: SelectionPlan, onRun: () -> Unit, onCancel: () -> Unit) {
+    val now = System.currentTimeMillis() / 1000.0
+    val canRun = plan.status in setOf("scheduled", "failed") && plan.startAt <= now && now <= plan.endAt
+    SectionCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(plan.turnName, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Tag(selectionStatus(plan.status), if (plan.status == "failed") WarmOrange else MaterialTheme.colorScheme.primary)
+        }
+        Spacer(Modifier.height(5.dp))
+        Hint("${selectionTime(plan.startAt)} 开始 · 第 ${plan.attempts} 次执行")
+        Spacer(Modifier.height(7.dp))
+        plan.lessons.forEachIndexed { index, lesson ->
+            Text(
+                "${index + 1}. ${lesson.name}" + if (lesson.id == plan.selectedLessonId) "（已选中）" else "",
+                fontSize = 12.sp,
+                color = if (lesson.id == plan.selectedLessonId) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (plan.resultText.isNotEmpty()) {
+            Spacer(Modifier.height(5.dp))
+            Text(plan.resultText, color = SuccessGreen, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
+        if (plan.lastError.isNotEmpty()) {
+            Spacer(Modifier.height(5.dp))
+            Text(plan.lastError, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+        }
+        if (plan.status in setOf("scheduled", "failed")) {
+            Spacer(Modifier.height(8.dp))
+            Row {
+                TextButton(onClick = onRun, enabled = canRun) { Text(if (plan.status == "failed") "重试" else "立即抢课") }
+                Spacer(Modifier.width(8.dp))
+                TextButton(onClick = onCancel) { Text("取消计划") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionLessonRow(lesson: SelectionLesson, rank: Int?, canAdd: Boolean, onAdd: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+    ) {
+        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(lesson.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text("${lesson.code} · ${lesson.courseName}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "${lesson.teachers.joinToString("、").ifEmpty { "教师待定" }} · ${lesson.time.ifEmpty { "时间待定" }}",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    lesson.campus + (lesson.limitCount?.let { " · 容量 $it" } ?: ""),
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            TextButton(onClick = onAdd, enabled = !lesson.selected && rank == null && canAdd) {
+                Text(when {
+                    lesson.selected -> "教务已选"
+                    rank != null -> "第 $rank 志愿"
+                    else -> "加入志愿"
+                }, fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+private fun selectionStatus(status: String) = when (status) {
+    "scheduled" -> "待到点执行"
+    "running" -> "正在抢课"
+    "success" -> "选课成功"
+    "failed" -> "未选中"
+    "cancelled" -> "已取消"
+    else -> status
+}
+
+private fun selectionTime(timestamp: Double): String =
+    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date((timestamp * 1000).toLong()))

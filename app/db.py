@@ -124,6 +124,28 @@ CREATE TABLE IF NOT EXISTS widget_tasks (
     semester_id INTEGER NOT NULL,
     expires_at  REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS selection_plans (
+    id           INTEGER PRIMARY KEY,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    student_assoc INTEGER NOT NULL,
+    turn_id      INTEGER NOT NULL,
+    semester_id  INTEGER NOT NULL,
+    start_at     REAL NOT NULL,
+    end_at       REAL NOT NULL,
+    payload_json BLOB NOT NULL,        -- AES-GCM(志愿与最终提交参数)
+    status       TEXT NOT NULL DEFAULT 'scheduled', -- scheduled | running | success | failed | cancelled
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    selected_lesson_id INTEGER,
+    result_text  TEXT,
+    last_error   TEXT,
+    created_at   REAL NOT NULL,
+    updated_at   REAL NOT NULL,
+    started_at   REAL,
+    finished_at  REAL,
+    UNIQUE (user_id, turn_id)
+);
+CREATE INDEX IF NOT EXISTS idx_selection_plans_due ON selection_plans(status, start_at);
+CREATE INDEX IF NOT EXISTS idx_selection_plans_user ON selection_plans(user_id, updated_at);
 CREATE TABLE IF NOT EXISTS admin_sessions (
     token_hash  TEXT PRIMARY KEY,
     csrf        TEXT NOT NULL,

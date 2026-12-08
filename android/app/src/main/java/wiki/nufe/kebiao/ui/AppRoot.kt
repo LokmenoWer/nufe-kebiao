@@ -356,6 +356,9 @@ internal fun AppRoot(
                             onViewConsumed = { widgetPulse = 0 },
                             rhythmClock12h = rhythmClock12h,
                         )
+                        Tab.CourseSelection -> EnterUp {
+                            CourseSelectionScreen(onNeedHosting = { tab = Tab.Mine })
+                        }
                         Tab.Mine -> EnterUp {
                             MineScreen(
                                 repo = repo,
