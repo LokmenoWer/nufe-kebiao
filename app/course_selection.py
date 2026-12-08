@@ -211,7 +211,7 @@ def _lessons(session: PoliteSession, token: str, student_id: int, turn_id: int) 
     selected_data = _api(session, token, "GET", f"/selected-lessons/{turn_id}/{student_id}") or []
     selected = {x.get("id") for x in selected_data if isinstance(x, dict) and isinstance(x.get("id"), int)}
     payload = {"turnId": turn_id, "studentId": student_id, "semesterId": semester_id,
-               "pageNo": 1, "pageSize": MAX_LESSONS}
+               "pageNo": 1, "pageSize": MAX_LESSONS, "canSelect": True}
     data = _api(session, token, "POST", f"/query-lesson/{student_id}/{turn_id}", payload=payload) or {}
     raw_lessons = data.get("lessons") or []
     lessons = [item for raw in raw_lessons if isinstance(raw, dict) if (item := _lesson(raw, selected))]

@@ -71,6 +71,7 @@ def _mock_catalog(monkeypatch, selected=None):
         if path.startswith("/selected-lessons/"):
             return [{"id": x} for x in selected or []]
         if path.startswith("/query-lesson/"):
+            assert payload["canSelect"] is True
             return {"lessons": [_lesson_raw(), _lesson_raw(118784, 120266, minorCourse={"nameZh": "网球2"})],
                     "pageInfo": {"totalRows": 2}}
         raise AssertionError(path)
