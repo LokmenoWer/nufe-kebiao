@@ -7,6 +7,11 @@
 # 首次部署（创建服务用户、建 APP_DIR 并交给部署账号）请由管理员手工完成：
 #   useradd --system --home-dir /opt/nufe-kebiao --shell /usr/sbin/nologin kebiao
 #   install -d -o deployer -g deployer -m 755 /opt/nufe-kebiao
+#
+# 旧版用 root 部署过的服务器，先以 root 做一次属主迁移，再改用 deployer 运行 deploy.sh；
+# 否则 rsync 会在执行远端 sudo 逻辑之前就因 root:root 目录不可写而失败：
+#   find /opt/nufe-kebiao -path /opt/nufe-kebiao/data -prune -o -exec chown deployer:deployer {} +
+#   chown -R kebiao:kebiao /opt/nufe-kebiao/data && chmod 700 /opt/nufe-kebiao/data
 
 # 以服务用户身份：删 / 读热重载状态文件、通过 UNIX 套接字做健康检查
 deployer ALL=(kebiao) NOPASSWD: /usr/bin/rm -f /opt/nufe-kebiao/data/reload-status.json, \

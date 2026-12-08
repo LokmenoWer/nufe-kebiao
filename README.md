@@ -118,7 +118,7 @@ deploy/deploy.sh
 ```
 
 - 代码同步至 `/opt/nufe-kebiao`，由 systemd 服务 `kebiao` 托管（运行用户 `kebiao`，仅监听 UNIX 套接字 `/run/kebiao/kebiao.sock`，单 worker 进程）。
-- **部署账号**：默认拒绝 `root@` 直连（确需时设 `ALLOW_ROOT_DEPLOY=1`），请使用普通部署账号并按 `deploy/sudoers-kebiao.example` 授权。首次部署前由管理员创建服务用户并把 `/opt/nufe-kebiao` 交给部署账号（步骤见该文件）。这不是沙箱——部署账号本来就能改服务运行的代码——作用是关掉 root SSH 并收窄日常部署的权限。
+- **部署账号**：默认拒绝 `root@` 直连（确需时设 `ALLOW_ROOT_DEPLOY=1`），请使用普通部署账号并按 `deploy/sudoers-kebiao.example` 授权。首次部署前由管理员创建服务用户并把 `/opt/nufe-kebiao` 交给部署账号（步骤见该文件）。旧版已经用 root 部署的服务器必须先按该文件的“属主迁移”命令，以 root 将代码目录转交部署账号并保持 `data/` 归服务用户，否则首次 `rsync` 会在进入远端 sudo 逻辑前失败。这不是沙箱——部署账号本来就能改服务运行的代码——作用是关掉 root SSH 并收窄日常部署的权限。
 - **依赖**：生产环境只安装 `deploy/requirements-frozen.txt`（由 `uv.lock` 导出，带 SHA-256 哈希，`--require-hashes --no-deps`）。改了依赖后先 `uv lock`，再按该文件头部的命令重新导出。
 - **升级注意（不可直接回滚）**：首次启动会把库里明文的学生姓名、课表与调课记录就地加密，旧版代码读不了加密后的数据。升级前请先备份 `data/kebiao.db`，需要回滚时连同数据库一起恢复。
 - **旧版 App 兼容**：2.2.0 及更早的安卓 App 使用 v1 设备签名，服务端默认继续接受（`MOBILE_LEGACY_SIGNATURE=true`）。待新版铺开后再设为 `false`，否则旧版会收到 401 并清掉本机托管记录。
