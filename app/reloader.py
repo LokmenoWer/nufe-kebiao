@@ -8,11 +8,11 @@
 安全保障：
 - 改动线上模块前先做两道预检：`compile()` 查语法，再开子进程真正 `import app.main`（能拦住导入期异常）；
   任何一道失败，线上实例原样不动；
-- 预检之后仍然失败（如重载钩子抛错）时模块可能新旧混杂，状态里 `needs_restart` 会置位，直到下一次成功或重启；
+- 预检之后仍然失败（如重载钩子抛错）时按快照回滚模块内容，状态里 `needs_restart` 会置位，直到下一次成功或重启；
 - 按模块依赖拓扑顺序依次 `importlib.reload`，内存态（待完成登录流、学校 1 RPS 限流器、实时日志缓冲、在线人数）
   原地保留，最后切换 `app.main:app` 网关内部的 FastAPI 实例。
 
-重载不是原子的：模块字典是原地更新的，重载那几十毫秒内的并发请求可能跨新旧两版函数。
+模块交换前会暂停新请求并短暂等待已进入的请求完成；回滚时先恢复旧值、再删除新增名称，避免其他线程读到空模块字典。
 
 下面这些改动热重载不会生效，要走重启（deploy.sh 可用 FORCE_RESTART=1）：
 - 本文件：检测到变更会直接拒绝重载，部署脚本随之退回重启；
@@ -240,8 +240,10 @@ def _swap_modules() -> None:
             for mod_name, saved_dict in snapshots.items():
                 mod = sys.modules.get(mod_name)
                 if mod is not None:
-                    mod.__dict__.clear()
+                    # 先写回旧值再删多出来的名字：不能先 clear()，否则别的线程正在跑的函数会在空窗里遇到 NameError
                     mod.__dict__.update(saved_dict)
+                    for k in [k for k in mod.__dict__ if k not in saved_dict]:
+                        del mod.__dict__[k]
             raise
 
         from . import admin, db, mailer, scheduler
