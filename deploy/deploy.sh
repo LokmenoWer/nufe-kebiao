@@ -36,7 +36,7 @@ if [ -n "${ADMIN_PASSWORD_HASH:-}" ] && [[ ! "$ADMIN_PASSWORD_HASH" =~ ^pbkdf2_s
   echo "ADMIN_PASSWORD_HASH 格式不合法" >&2
   exit 1
 fi
-echo "部署 $(git rev-parse --short HEAD) → $HOST:$APP_DIR（服务 $SERVICE，端口 $PORT）"
+echo "部署 $(git rev-parse --short HEAD) → $HOST:${APP_DIR}（服务 ${SERVICE}，端口 ${PORT}）"
 SSH_OPTS=(-o IdentitiesOnly=yes)
 [ -n "${SSH_KEY:-}" ] && SSH_OPTS+=(-i "$SSH_KEY")
 SSH=(ssh "${SSH_OPTS[@]}" "$HOST")
