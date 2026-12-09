@@ -147,16 +147,14 @@ def _get_pending(flow_id: str) -> PendingLogin:
     return p
 
 
-def login_start(student_id: str, password: str, remember_password: bool, keep_login: bool = False,
-                hint_uid: int | None = None) -> dict:
+def login_start(student_id: str, password: str, remember_password: bool, keep_login: bool = False) -> dict:
     """返回 {"uid": ...}（完成）或 {"need": "captcha"|"mfa", "flow_id": ..., ...}（需要用户继续）。
 
-    只有这个浏览器的 kb_dev 指向同一用户时才复用已信任的设备指纹。
-    否则学校会把这次登录当成新设备（密码对了也仍可能要短信）。
-    只要学号在本站成功登录过，就先跳过验证码预检并直接提交；学校退回验证码时再回退。
+    老账号始终复用本服务器已受信的设备指纹，换浏览器也不会被学校当成新设备而要求短信验证。
+    同时跳过人机验证码预检并直接提交；学校退回验证码时再回退。
     """
     _purge_pending()
-    device_id, known_account = _device_for_login(student_id, hint_uid)
+    device_id, known_account = _device_for_login(student_id)
     p = PendingLogin(
         flow_id=secrets.token_urlsafe(24),
         flow=cas.LoginFlow(PoliteSession(), student_id, password, device_id=device_id, skip_captcha_check=known_account),
@@ -417,13 +415,13 @@ def qr_waiting() -> bool:
         return any(p.flow.stage == "qr" and p.flow.qr_status != "expired" for p in _pending.values())
 
 
-def _device_for_login(student_id: str, hint_uid: int | None) -> tuple[str, bool]:
-    """返回设备指纹和账号是否登录过；设备仍只在同浏览器同学号时复用，验证码预检则对所有老账号跳过。"""
+def _device_for_login(student_id: str) -> tuple[str, bool]:
+    """老账号跨浏览器复用本服务器的受信设备指纹，避免重复短信二次认证。"""
     row = db.connect().execute(
         "SELECT id, enc_device_id FROM users WHERE student_id=?", (student_id,)).fetchone()
-    if row and hint_uid is not None and row["id"] == hint_uid:
+    if row:
         return _stored_device_id(row), True
-    return cas.new_device_id(), bool(row)
+    return cas.new_device_id(), False
 
 
 def _device_id_for_uid(uid: int | None) -> str:

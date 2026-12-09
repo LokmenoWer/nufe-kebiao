@@ -297,10 +297,8 @@ async def login(body: LoginIn, request: Request, response: Response):
     ip = _client_ip(request)
     if not login_by_ip.hit(ip) or not login_by_student.hit(body.student_id):
         raise HTTPException(429, "尝试过于频繁，请 15 分钟后再试（避免触发学校账号锁定）")
-    hint = device_hint_uid(request)
     return await _upstream_call(lambda: _login_result(
-        lambda: service.login_start(body.student_id, body.password, body.remember_password, body.keep_login, hint),
-        response))
+        lambda: service.login_start(body.student_id, body.password, body.remember_password, body.keep_login), response))
 
 
 def _login_result(step, response: Response) -> dict:

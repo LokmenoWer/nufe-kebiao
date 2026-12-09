@@ -47,6 +47,7 @@ class FakeUpstream:
         self.slider_submissions = []
         self.sms_sent = 0
         self.devices = []
+        self.trusted_devices = {}  # 学号 -> 已完成二次认证并选择信任的设备
         self.skip_captcha_checks = []
         self.qr = "waiting"       # waiting | scanned | expired | <学号>（= 该学号已在手机上确认）
         self.qr_mfa = False
@@ -203,7 +204,7 @@ class FakeFlow:
         if self.username in self.up.flow_mfa_unsupported:
             self.stage = "failed"
             raise cas.MfaUnsupported("学校要求用「密保问题」完成二次认证，本站暂不能转发")
-        if self.username in self.up.flow_mfa:
+        if self.username in self.up.flow_mfa and self.up.trusted_devices.get(self.username) != self.device_id:
             self.reauth["method"] = "otp" if self.username in self.up.flow_otp else "sms"
             self.stage = "mfa"
             return self.stage
@@ -721,8 +722,19 @@ def test_known_account_skips_captcha_check_on_any_browser(up):
     _login(first, "2023001")
     _login(TestClient(app), "2023001")
     assert up.skip_captcha_checks == [False, True, True]
-    assert up.devices[1] == up.devices[0]  # 同浏览器继续复用设备
-    assert up.devices[2] != up.devices[0]  # 换浏览器也跳过验证码预检，但不串用设备
+    assert up.devices[1] == up.devices[0]
+    assert up.devices[2] == up.devices[0]
+
+
+def test_trusted_device_avoids_sms_on_any_browser(up):
+    _login(TestClient(app), "2023001")
+    up.trusted_devices["2023001"] = up.devices[-1]
+    up.flow_mfa.add("2023001")
+
+    result = _login(TestClient(app), "2023001").json()
+    assert result["ok"] is True
+    assert up.devices[-1] == up.trusted_devices["2023001"]
+    assert up.sms_sent == 0
 
 
 def test_known_account_captcha_fallback_still_auto_solves(up, monkeypatch):
@@ -950,13 +962,13 @@ def test_sessions_on_multiple_devices_and_logout_all(up):
     assert all(c.get("/api/me").status_code == 401 for c in extra)
 
 
-def test_password_login_without_device_hint_is_new_device(up):
+def test_password_login_without_device_hint_reuses_account_device(up):
     c = TestClient(app)
     _login(c, "2023001")
     trusted = up.devices[-1]
     other = TestClient(app)
     _login(other, "2023001")
-    assert up.devices[-1] != trusted
+    assert up.devices[-1] == trusted
 
 
 def test_qr_refresh_capped_without_extending_ttl(up):
