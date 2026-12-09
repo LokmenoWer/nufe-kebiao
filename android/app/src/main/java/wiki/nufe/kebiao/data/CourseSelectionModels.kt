@@ -2,6 +2,8 @@ package wiki.nufe.kebiao.data
 
 import org.json.JSONObject
 
+private fun JSONObject.optText(key: String): String = if (isNull(key)) "" else optString(key)
+
 data class SelectionTurn(
     val id: Int,
     val studentId: Int,
@@ -15,10 +17,10 @@ data class SelectionTurn(
         fun parse(raw: JSONObject) = SelectionTurn(
             id = raw.getInt("id"),
             studentId = raw.getInt("student_id"),
-            name = raw.optString("name"),
+            name = raw.optText("name"),
             startAt = raw.optDouble("start_at"),
             endAt = raw.optDouble("end_at"),
-            startText = raw.optString("start_text"),
+            startText = raw.optText("start_text"),
             rules = raw.optJSONArray("rules")?.let { array -> List(array.length()) { array.optString(it) } }.orEmpty(),
         )
     }
@@ -38,12 +40,12 @@ data class SelectionLesson(
     companion object {
         fun parse(raw: JSONObject) = SelectionLesson(
             id = raw.getInt("id"),
-            code = raw.optString("code"),
-            name = raw.optString("name"),
-            courseName = raw.optString("course_name"),
+            code = raw.optText("code"),
+            name = raw.optText("name"),
+            courseName = raw.optText("course_name"),
             teachers = raw.optJSONArray("teachers")?.let { array -> List(array.length()) { array.optString(it) } }.orEmpty(),
-            time = raw.optString("time"),
-            campus = raw.optString("campus"),
+            time = raw.optText("time"),
+            campus = raw.optText("campus"),
             limitCount = if (raw.has("limit_count") && !raw.isNull("limit_count")) raw.optInt("limit_count") else null,
             selected = raw.optBoolean("selected"),
         )
@@ -71,14 +73,14 @@ data class SelectionPlan(
             return SelectionPlan(
                 id = raw.getInt("id"),
                 turnId = raw.getInt("turn_id"),
-                turnName = raw.optString("turn_name"),
+                turnName = raw.optText("turn_name"),
                 startAt = raw.optDouble("start_at"),
                 endAt = raw.optDouble("end_at"),
-                status = raw.optString("status"),
+                status = raw.optText("status"),
                 attempts = raw.optInt("attempts"),
                 selectedLessonId = if (raw.isNull("selected_lesson_id")) null else raw.optInt("selected_lesson_id"),
-                resultText = raw.optString("result_text"),
-                lastError = raw.optString("last_error"),
+                resultText = raw.optText("result_text"),
+                lastError = raw.optText("last_error"),
                 lessons = lessons,
             )
         }

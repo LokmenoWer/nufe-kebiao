@@ -159,7 +159,8 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("抢课", fontSize = 34.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                Text("抢课", fontSize = 34.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp,
+                    color = MaterialTheme.colorScheme.onBackground)
                 Spacer(Modifier.height(4.dp))
                 Text("预设志愿，服务器到点直发选课请求。", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -209,7 +210,8 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit) {
                 ),
             ) {
                 Column(Modifier.padding(18.dp)) {
-                    Text(turn.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text(turn.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface)
                     Spacer(Modifier.height(5.dp))
                     Hint(if (turn.startText.isNotEmpty()) turn.startText else selectionTime(turn.startAt))
                     if (turn.rules.isNotEmpty()) {
