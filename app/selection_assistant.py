@@ -14,6 +14,7 @@ from .config import PUBLIC_BASE_URL, ROOT
 
 TOKEN_PREFIX = "nsa_"
 TOKEN_RE = re.compile(r"nsa_[A-Za-z0-9_-]{40,50}")
+PLAN_FEATURES = {"multiple", "monitor_first"}
 PLATFORMS = {
     "windows-amd64": ("selection-helper-windows-amd64.exe", "selection-helper.exe"),
     "macos-arm64": ("selection-helper-macos-arm64", "selection-helper"),
@@ -27,7 +28,7 @@ README = """南财课表本地抢课助手
 2. 保持 selection-helper.json 与程序在同一目录。
 3. Windows 双击 selection-helper.exe；macOS/Linux 可运行“启动助手.command”，或在终端进入本目录后执行 ./selection-helper。
 4. 程序运行期间会持续领取并执行你的抢课计划，关闭窗口即可停止。
-5. 停止后服务器会在短时间内恢复执行；选课成功或批次结束后可删除本目录。
+5. 普通计划停止后由服务器接管；第一志愿监控需重新运行本助手。全部目标完成或批次结束后可删除本目录。
 
 注意：配置包含个人访问令牌，不要分享或上传。每次下载新配对包都会作废旧令牌。
 本助手使用本机网络直连学校；如果学校仅允许内网访问，请连接学校 VPN 后再运行。
@@ -53,20 +54,29 @@ def authenticate(token: str) -> int:
     return row["id"]
 
 
+def assistant_features(value) -> set[str]:
+    try:
+        features = json.loads(value or "[]")
+    except (TypeError, ValueError):
+        return set()
+    return {feature for feature in features if feature in PLAN_FEATURES} if isinstance(features, list) else set()
+
+
 def status(uid: int) -> dict:
-    row = db.connect().execute("""SELECT selection_assistant_at,selection_assistant_last_seen
+    row = db.connect().execute("""SELECT selection_assistant_at,selection_assistant_last_seen,selection_assistant_features
                                FROM users WHERE id=?""", (uid,)).fetchone()
     return {
         "enabled": bool(row and row["selection_assistant_at"]),
         "paired_at": row["selection_assistant_at"] if row else None,
         "last_seen_at": row["selection_assistant_last_seen"] if row else None,
+        "features": sorted(assistant_features(row["selection_assistant_features"])) if row else [],
     }
 
 
 def revoke(uid: int) -> None:
     with db.tx() as c:
         c.execute("""UPDATE users SET selection_assistant_hash=NULL,selection_assistant_at=NULL,
-                     selection_assistant_last_seen=NULL WHERE id=?""", (uid,))
+                     selection_assistant_last_seen=NULL,selection_assistant_features='[]' WHERE id=?""", (uid,))
 
 
 def package(uid: int, platform: str) -> bytes:
@@ -113,18 +123,27 @@ def _running_plan(uid: int, plan_id: int):
     return row
 
 
-def claim(uid: int) -> dict:
+def claim(uid: int, features: list[str] | None = None) -> dict:
     now = db.now()
-    rows = db.connect().execute("""SELECT id FROM selection_plans WHERE user_id=? AND status='scheduled'
+    supported = assistant_features(json.dumps(features or []))
+    with db.tx() as c:
+        c.execute("UPDATE users SET selection_assistant_features=? WHERE id=?", (json.dumps(sorted(supported)), uid))
+    rows = db.connect().execute("""SELECT * FROM selection_plans WHERE user_id=? AND status IN ('scheduled','monitoring')
                                 AND start_at<=? AND end_at>=? AND (next_attempt_at IS NULL OR next_attempt_at<=?)
-                                ORDER BY start_at,id LIMIT 1""", (uid, now + cs.PREPARE_SECONDS, now, now)).fetchall()
-    if not rows:
-        return {"plan": None, "server_time": now}
-    row = cs._claim(rows[0]["id"], uid, manual=False)
+                                ORDER BY start_at,id LIMIT 20""", (uid, now + cs.PREPARE_SECONDS, now, now)).fetchall()
+    row = None
+    payload = None
+    for candidate in rows:
+        candidate_payload = cs._payload(candidate)
+        if cs._required_features(candidate_payload) - supported:
+            continue
+        row = cs._claim(candidate["id"], uid, manual=False, assistant=True)
+        if row:
+            payload = candidate_payload
+            break
     if not row:
         return {"plan": None, "server_time": now}
     try:
-        payload = cs._payload(row)
         cookies = service._stored_cookies(uid)
         if not cookies:
             raise cs.SelectionError("学校登录态已失效，请重新登录", 401)
@@ -136,7 +155,10 @@ def claim(uid: int) -> dict:
             "id": row["id"], "student_id": row["student_assoc"], "turn_id": row["turn_id"],
             "semester_id": row["semester_id"], "start_at": row["start_at"], "end_at": row["end_at"],
             "attempts": row["attempts"], "pending_lesson_id": row["pending_lesson_id"],
-            "pending_request_id": row["pending_request_id"], "lessons": payload.get("lessons") or [],
+            "pending_request_id": row["pending_request_id"],
+            "selected_lesson_ids": sorted(cs._selected_ids(row)),
+            "mode": cs._mode(payload), "monitor_first": bool(payload.get("monitor_first")),
+            "lessons": payload.get("lessons") or [],
         },
         "cookies": cookies,
         "entry_url": cs.ENTRY_URL,
@@ -173,7 +195,7 @@ def event(uid: int, plan_id: int, lesson_id: int | None, stage: str, outcome: st
 
 
 def finish(uid: int, plan_id: int, outcome: str, lesson_id: int | None, message: str,
-           request_id: str | None) -> None:
+           request_id: str | None) -> dict:
     row = _running_plan(uid, plan_id)
     if outcome == "retry":
         cs._retry(plan_id, message or "本地助手将持续自动重试")
@@ -183,9 +205,11 @@ def finish(uid: int, plan_id: int, outcome: str, lesson_id: int | None, message:
     elif outcome == "success":
         lesson = next((item for item in cs._payload(row).get("lessons") or [] if item["id"] == lesson_id), None)
         if not lesson:
-            raise cs.SelectionError("成功志愿不属于当前计划", 422)
-        cs._record_event(plan_id, "result", "success", lesson_id=lesson_id, message="选课成功", request_id=request_id)
-        cs._finish(plan_id, "success", lesson_id=lesson_id, message=message or f"已选中 {lesson['name']}")
-        service.request_refresh(uid, "本地助手抢课成功")
+            raise cs.SelectionError("成功课程不属于当前计划", 422)
+        status = cs._record_success(row, lesson, request_id)
+        if status != "running":
+            service.request_refresh(uid, "本地助手抢课成功")
+        return {"ok": True, "continue": status == "running"}
     else:
         raise cs.SelectionError("完成状态不正确", 422)
+    return {"ok": True, "continue": False}

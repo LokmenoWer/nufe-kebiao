@@ -110,6 +110,22 @@ def test_save_plan_rejects_unknown_duplicate_and_already_selected(uid, monkeypat
         cs.save_plan(uid, 122385, 1321, [118784, 118784])
 
 
+def test_save_multiple_courses_validates_turn_limit(uid, monkeypatch):
+    _mock_catalog(monkeypatch)
+    with pytest.raises(cs.SelectionError, match="最多可选 1 门"):
+        cs.save_plan(uid, 122385, 1321, [118785, 118784], mode="multiple")
+    turn = {
+        "id": 1321, "name": "多门选课", "start_at": NOW + 3600, "end_at": NOW + 7200,
+        "virtual_wallet": False, "limit_count": 2,
+    }
+    monkeypatch.setattr(cs, "_turn", lambda *args: turn)
+    plan = cs.save_plan(uid, 122385, 1321, [118785, 118784], mode="multiple")
+    assert plan["mode"] == "multiple"
+    assert plan["monitor_first"] is False
+    with pytest.raises(cs.SelectionError, match="不包含备选"):
+        cs.save_plan(uid, 122385, 1321, [118785], mode="multiple", monitor_first=True)
+
+
 def test_save_plan_rejects_other_student_id(uid, monkeypatch):
     _mock_catalog(monkeypatch)
     with pytest.raises(cs.SelectionError, match="不在当前学校账号") as error:
@@ -148,8 +164,8 @@ def test_submit_uses_final_add_request_without_predicate(monkeypatch):
     }
 
 
-def _running_plan(uid, monkeypatch):
-    payload = {"turn_name": "体育2选课", "lessons": [
+def _running_plan(uid, monkeypatch, mode="single", monitor_first=False):
+    payload = {"turn_name": "体育2选课", "mode": mode, "monitor_first": monitor_first, "lessons": [
         {"id": 1, "name": "瑜伽2", "request": {"lessonAssoc": 1, "virtualCost": None, "scheduleGroupAssoc": 11}},
         {"id": 2, "name": "网球2", "request": {"lessonAssoc": 2, "virtualCost": None, "scheduleGroupAssoc": 22}},
     ]}
@@ -162,7 +178,7 @@ def _running_plan(uid, monkeypatch):
     monkeypatch.setattr(cs, "_session", lambda uid: object())
     monkeypatch.setattr(cs, "_token", lambda uid, session: (session, "token"))
     monkeypatch.setattr(cs, "_save_session", lambda uid, session: None)
-    monkeypatch.setattr(cs, "_selected_lesson", lambda *args: None)
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: set())
     monkeypatch.setattr(cs.service, "refresh_user", lambda *args, **kwargs: {"ok": True})
     monkeypatch.setattr(cs.service, "request_refresh", lambda uid, reason: None)
     return db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
@@ -184,6 +200,91 @@ def test_execute_falls_back_to_next_priority(uid, monkeypatch):
     assert submissions == [1, 2]
 
 
+def test_multiple_courses_resume_only_unselected(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch, mode="multiple")
+    submissions = []
+    results = iter([
+        {"success": False, "errorMessage": "教学班人数已满"},
+        {"success": True},
+        {"success": True},
+    ])
+    monkeypatch.setattr(cs, "_submit", lambda *args: submissions.append(args[4]["lessonAssoc"]) or f"req-{len(submissions)}")
+    monkeypatch.setattr(cs, "_wait_result", lambda *args: next(results))
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "scheduled"
+    assert cs._selected_ids(fresh) == {2}
+    assert "网球2" in fresh["result_text"]
+    assert submissions == [1, 2]
+
+    monkeypatch.setattr(cs.db, "now", lambda: fresh["next_attempt_at"])
+    claimed = cs._claim(row["id"], None, manual=False)
+    cs._execute(claimed)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "success"
+    assert cs._selected_ids(fresh) == {1, 2}
+    assert cs._plan(fresh)["selected_lesson_ids"] == [1, 2]
+    assert submissions == [1, 2, 1]
+
+
+def test_multiple_reconcile_preserves_other_pending_request(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch, mode="multiple")
+    payload = cs._payload(row)
+    assert cs._record_success(row, payload["lessons"][1], "request-2") == "running"
+    cs._set_pending(row["id"], 1, "saved-request")
+    row = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    monkeypatch.setattr(cs, "_submit", lambda *args: pytest.fail("已有请求编号不应重复提交"))
+    monkeypatch.setattr(cs, "_wait_result", lambda *args: args[-1] == "saved-request" and {"success": True})
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "success"
+    assert cs._selected_ids(fresh) == {1, 2}
+    assert fresh["pending_request_id"] is None
+
+
+def test_fallback_success_moves_first_choice_monitor_to_assistant_only(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch, monitor_first=True)
+    submissions = []
+    results = iter([
+        {"success": False, "errorMessage": "教学班人数已满"},
+        {"success": True},
+        {"success": False, "errorMessage": "教学班人数已满"},
+        {"success": True},
+    ])
+    monkeypatch.setattr(cs, "_submit", lambda *args: submissions.append(args[4]["lessonAssoc"]) or f"req-{len(submissions)}")
+    monkeypatch.setattr(cs, "_wait_result", lambda *args: next(results))
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "monitoring"
+    assert cs._selected_ids(fresh) == {2}
+    assert cs._claim(row["id"], None, manual=False) is None
+
+    monitor = cs._claim(row["id"], uid, manual=False, assistant=True)
+    assert monitor["status"] == "running"
+    cs._execute(monitor)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "monitoring"
+    assert submissions == [1, 2, 1]
+
+    monkeypatch.setattr(cs.db, "now", lambda: fresh["next_attempt_at"])
+    monitor = cs._claim(row["id"], uid, manual=False, assistant=True)
+    cs._execute(monitor)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "success"
+    assert cs._selected_ids(fresh) == {1, 2}
+    assert submissions == [1, 2, 1, 1]
+
+
+def test_failed_first_choice_monitor_cannot_run_on_server(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch, monitor_first=True)
+    payload = cs._payload(row)
+    assert cs._record_success(row, payload["lessons"][1]) == "monitoring"
+    with db.tx() as c:
+        c.execute("UPDATE selection_plans SET status='failed' WHERE id=?", (row["id"],))
+    with pytest.raises(cs.SelectionError, match="仅可由本地助手"):
+        cs._claim(row["id"], uid, manual=True)
+
+
 def test_network_uncertainty_reconciles_before_retry(uid, monkeypatch):
     row = _running_plan(uid, monkeypatch)
     calls = []
@@ -193,8 +294,8 @@ def test_network_uncertainty_reconciles_before_retry(uid, monkeypatch):
         raise requests.ConnectionError("connection lost")
 
     monkeypatch.setattr(cs, "_submit", unavailable)
-    selected = iter([None, 1])
-    monkeypatch.setattr(cs, "_selected_lesson", lambda *args: next(selected) and args[-1][0])
+    selected = iter([set(), {1}])
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: next(selected))
     monkeypatch.setattr(cs, "_wait_result", lambda *args: pytest.fail("不应查询不存在的请求编号"))
     cs._execute(row)
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
@@ -279,7 +380,7 @@ def test_session_renewal_polls_same_request_instead_of_resubmitting(uid, monkeyp
 
 def test_existing_selection_is_reconciled_before_any_submission(uid, monkeypatch):
     row = _running_plan(uid, monkeypatch)
-    monkeypatch.setattr(cs, "_selected_lesson", lambda *args: args[-1][1])
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: {2})
     monkeypatch.setattr(cs, "_submit", lambda *args: pytest.fail("已选课程不应重复提交"))
     cs._execute(row)
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
@@ -382,7 +483,7 @@ def _web_client(uid):
 def test_web_plan_api_uses_session_and_csrf(uid, monkeypatch):
     client, csrf = _web_client(uid)
     assert client.get("/api/course-selection/plans").json()["plans"] == []
-    monkeypatch.setattr(cs, "save_plan", lambda uid, student, turn, ids: {
+    monkeypatch.setattr(cs, "save_plan", lambda uid, student, turn, ids, mode, monitor: {
         "id": 9, "student_id": student, "turn_id": turn, "lessons": [], "status": "scheduled",
     })
     headers = {"Origin": "http://testserver", "X-CSRF-Token": csrf}

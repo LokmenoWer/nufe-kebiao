@@ -211,8 +211,8 @@ def demo_selection_api(_session, token, method, path, *, payload=None, params=No
         return [{"id": 1321, "name": "2026-2027-2 体育2选课（演示）",
                  "selectDateTimeRange": {"startDateTime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(start)),
                                          "endDateTime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(start + 86400))},
-                 "selectDateTimeText": "明天 12:30 开始（演示）", "allowEnter": True, "limitCount": 1,
-                 "addRulesText": ["不允许时间冲突", "批次限选门数: 1"], "turnMode": {"enableVirtualWallet": False}}]
+                 "selectDateTimeText": "明天 12:30 开始（演示）", "allowEnter": True, "limitCount": 2,
+                 "addRulesText": ["不允许时间冲突", "批次限选门数: 2"], "turnMode": {"enableVirtualWallet": False}}]
     if path.endswith("/select"):
         return {"semester": {"id": 181, "nameZh": "2026-2027-2"}}
     if path.startswith("/selected-lessons/"):

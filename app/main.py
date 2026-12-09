@@ -716,6 +716,8 @@ class SelectionPlanIn(BaseModel):
     student_id: int = Field(ge=1)
     turn_id: int = Field(ge=1)
     lesson_ids: list[int] = Field(min_length=1, max_length=10)
+    mode: str = Field(default="single", max_length=20)
+    monitor_first: bool = False
 
 
 def _selection_result(fn):
@@ -748,7 +750,7 @@ async def selection_plan_save(body: SelectionPlanIn, sess=Depends(csrf_protected
     if any(x < 1 for x in body.lesson_ids):
         raise HTTPException(422, "课程参数不正确")
     return await _upstream_call(lambda: _selection_result(lambda: course_selection.save_plan(
-        sess["id"], body.student_id, body.turn_id, body.lesson_ids)))
+        sess["id"], body.student_id, body.turn_id, body.lesson_ids, body.mode, body.monitor_first)))
 
 
 @app.post("/api/course-selection/plans/{plan_id}/cancel")
@@ -765,6 +767,10 @@ def selection_plan_run(plan_id: int, sess=Depends(csrf_protected)):
 
 
 # ---------- 本地抢课助手 ----------
+
+class AssistantClaimIn(BaseModel):
+    features: list[str] = Field(default_factory=list, max_length=8)
+
 
 class AssistantPlanIn(BaseModel):
     plan_id: int = Field(ge=1)
@@ -824,9 +830,11 @@ def assistant_ping(request: Request):
 
 
 @app.post("/assistant/claim")
-def assistant_claim(request: Request):
+def assistant_claim(body: AssistantClaimIn, request: Request):
     uid = _selection_result(lambda: _assistant_user(request))
-    return _selection_result(lambda: selection_assistant.claim(uid))
+    if any(len(feature) > 30 for feature in body.features):
+        raise HTTPException(422, "助手能力参数不正确")
+    return _selection_result(lambda: selection_assistant.claim(uid, body.features))
 
 
 @app.post("/assistant/heartbeat")
@@ -1776,7 +1784,7 @@ async def mobile_selection_save(token: str, request: Request):
     if any(x < 1 for x in data.lesson_ids):
         raise HTTPException(422, "课程参数不正确")
     result = await _upstream_call(lambda: _selection_result(lambda: course_selection.save_plan(
-        user["id"], data.student_id, data.turn_id, data.lesson_ids)))
+        user["id"], data.student_id, data.turn_id, data.lesson_ids, data.mode, data.monitor_first)))
     return _mobile_json(result)
 
 

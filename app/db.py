@@ -65,7 +65,8 @@ CREATE TABLE IF NOT EXISTS users (
     webvpn_updated_at REAL,
     selection_assistant_hash TEXT UNIQUE,
     selection_assistant_at REAL,
-    selection_assistant_last_seen REAL
+    selection_assistant_last_seen REAL,
+    selection_assistant_features TEXT NOT NULL DEFAULT '[]'
 );
 -- 谁上同一节课：一个人发现调课，同班其他人立刻排到队首
 CREATE TABLE IF NOT EXISTS lesson_slots (
@@ -140,9 +141,10 @@ CREATE TABLE IF NOT EXISTS selection_plans (
     start_at     REAL NOT NULL,
     end_at       REAL NOT NULL,
     payload_json BLOB NOT NULL,        -- AES-GCM(志愿与最终提交参数)
-    status       TEXT NOT NULL DEFAULT 'scheduled', -- scheduled | running | success | failed | cancelled
+    status       TEXT NOT NULL DEFAULT 'scheduled', -- scheduled | running | monitoring | success | failed | cancelled
     attempts     INTEGER NOT NULL DEFAULT 0,
     selected_lesson_id INTEGER,
+    selected_lesson_ids TEXT NOT NULL DEFAULT '[]',
     result_text  TEXT,
     last_error   TEXT,
     created_at   REAL NOT NULL,
@@ -278,7 +280,8 @@ def init() -> None:
                      ("sso_touched_at", "REAL"), ("sso_lost_at", "REAL"),
                      ("webvpn_enabled", "INTEGER NOT NULL DEFAULT 0"), ("enc_webvpn_cookies", "BLOB"),
                      ("webvpn_updated_at", "REAL"), ("selection_assistant_hash", "TEXT"),
-                     ("selection_assistant_at", "REAL"), ("selection_assistant_last_seen", "REAL")):
+                     ("selection_assistant_at", "REAL"), ("selection_assistant_last_seen", "REAL"),
+                     ("selection_assistant_features", "TEXT NOT NULL DEFAULT '[]'")):
         if col not in cols:
             conn.execute(f"ALTER TABLE users ADD COLUMN {col} {typ}")
     if "course_key" not in {r["name"] for r in conn.execute("PRAGMA table_info(lesson_slots)")}:
@@ -289,7 +292,7 @@ def init() -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_slots_course ON lesson_slots(semester_id, course_key)")
     selection_cols = {r["name"] for r in conn.execute("PRAGMA table_info(selection_plans)")}
     for col, typ in (("next_attempt_at", "REAL"), ("pending_lesson_id", "INTEGER"),
-                     ("pending_request_id", "TEXT")):
+                     ("pending_request_id", "TEXT"), ("selected_lesson_ids", "TEXT NOT NULL DEFAULT '[]'")):
         if col not in selection_cols:
             conn.execute(f"ALTER TABLE selection_plans ADD COLUMN {col} {typ}")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_selection_assistant ON users(selection_assistant_hash)")

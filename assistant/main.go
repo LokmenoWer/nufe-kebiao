@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const version = "1.0.0"
+const version = "1.1.0"
 
 var errAuthentication = errors.New("学校登录态已失效，请在网页重新登录后下载新配对包")
 
@@ -52,16 +52,19 @@ type Lesson struct {
 }
 
 type Plan struct {
-	ID               int      `json:"id"`
-	StudentID        int      `json:"student_id"`
-	TurnID           int      `json:"turn_id"`
-	SemesterID       int      `json:"semester_id"`
-	StartAt          float64  `json:"start_at"`
-	EndAt            float64  `json:"end_at"`
-	Attempts         int      `json:"attempts"`
-	PendingLessonID  *int     `json:"pending_lesson_id"`
-	PendingRequestID string   `json:"pending_request_id"`
-	Lessons          []Lesson `json:"lessons"`
+	ID                int      `json:"id"`
+	StudentID         int      `json:"student_id"`
+	TurnID            int      `json:"turn_id"`
+	SemesterID        int      `json:"semester_id"`
+	StartAt           float64  `json:"start_at"`
+	EndAt             float64  `json:"end_at"`
+	Attempts          int      `json:"attempts"`
+	PendingLessonID   *int     `json:"pending_lesson_id"`
+	PendingRequestID  string   `json:"pending_request_id"`
+	SelectedLessonIDs []int    `json:"selected_lesson_ids"`
+	Mode              string   `json:"mode"`
+	MonitorFirst      bool     `json:"monitor_first"`
+	Lessons           []Lesson `json:"lessons"`
 }
 
 type Claim struct {
@@ -185,7 +188,7 @@ func (w *Worker) run(ctx context.Context) {
 	for {
 		for active < w.config.Workers && ctx.Err() == nil {
 			var claim Claim
-			err := w.rpc("claim", map[string]any{}, &claim)
+			err := w.rpc("claim", map[string]any{"features": []string{"multiple", "monitor_first"}}, &claim)
 			if err != nil {
 				w.log.Printf("领取计划失败：%v", err)
 				time.Sleep(time.Second)
@@ -272,7 +275,7 @@ func responseMessage(body []byte) string {
 	return shortText(string(body), 300)
 }
 
-func (w *Worker) finish(planID int, outcome string, lessonID *int, message, requestID string) {
+func (w *Worker) finish(planID int, outcome string, lessonID *int, message, requestID string) bool {
 	input := map[string]any{"plan_id": planID, "outcome": outcome, "message": message}
 	if lessonID != nil {
 		input["lesson_id"] = *lessonID
@@ -281,14 +284,17 @@ func (w *Worker) finish(planID int, outcome string, lessonID *int, message, requ
 		input["request_id"] = requestID
 	}
 	for attempt := 0; ; attempt++ {
-		if err := w.rpc("finish", input, nil); err == nil {
-			return
+		var result struct {
+			Continue bool `json:"continue"`
+		}
+		if err := w.rpc("finish", input, &result); err == nil {
+			return result.Continue
 		} else {
 			w.log.Printf("计划 %d 状态上报失败，将重试：%v", planID, err)
 		}
 		time.Sleep(time.Second)
 		if attempt >= 30 {
-			return
+			return false
 		}
 	}
 }
@@ -473,17 +479,81 @@ func (s *School) selected() (map[int]bool, error) {
 	return selected, nil
 }
 
-func (s *School) reconciled() (*Lesson, error) {
-	selected, err := s.selected()
-	if err != nil {
-		return nil, err
+func (s *School) knownSelected() map[int]bool {
+	selected := make(map[int]bool, len(s.plan.SelectedLessonIDs))
+	for _, id := range s.plan.SelectedLessonIDs {
+		selected[id] = true
 	}
-	for i := range s.plan.Lessons {
-		if selected[s.plan.Lessons[i].ID] {
-			return &s.plan.Lessons[i], nil
+	return selected
+}
+
+func (s *School) monitoring() bool {
+	return s.plan.Mode != "multiple" && s.plan.MonitorFirst && len(s.plan.Lessons) > 0 &&
+		len(s.plan.SelectedLessonIDs) > 0 && !s.knownSelected()[s.plan.Lessons[0].ID]
+}
+
+func (s *School) activeLessons(selected map[int]bool) []Lesson {
+	if s.monitoring() {
+		return s.plan.Lessons[:1]
+	}
+	lessons := make([]Lesson, 0, len(s.plan.Lessons))
+	for _, lesson := range s.plan.Lessons {
+		if s.plan.Mode != "multiple" || !selected[lesson.ID] {
+			lessons = append(lessons, lesson)
 		}
 	}
-	return nil, nil
+	return lessons
+}
+
+func (s *School) markSelected(lessonID int) {
+	if !s.knownSelected()[lessonID] {
+		s.plan.SelectedLessonIDs = append(s.plan.SelectedLessonIDs, lessonID)
+	}
+	if s.plan.PendingLessonID != nil && *s.plan.PendingLessonID == lessonID {
+		s.plan.PendingLessonID = nil
+		s.plan.PendingRequestID = ""
+	}
+}
+
+func (s *School) reportSelected(selected map[int]bool, requestID string) (bool, error) {
+	known := s.knownSelected()
+	reported := false
+	for i := range s.plan.Lessons {
+		lesson := &s.plan.Lessons[i]
+		if !selected[lesson.ID] || known[lesson.ID] {
+			continue
+		}
+		s.worker.log.Printf("计划 %d 已核对选中 %s", s.plan.ID, lesson.Name)
+		s.markSelected(lesson.ID)
+		known[lesson.ID] = true
+		reported = true
+		if !s.worker.finish(s.plan.ID, "success", &lesson.ID, "已选中 "+lesson.Name, requestID) {
+			return true, nil
+		}
+	}
+	complete := len(s.plan.Lessons) > 0
+	for _, lesson := range s.plan.Lessons {
+		if s.plan.Mode == "multiple" && !selected[lesson.ID] {
+			complete = false
+		}
+	}
+	if s.plan.Mode != "multiple" {
+		complete = false
+		for _, lesson := range s.plan.Lessons {
+			if selected[lesson.ID] && (lesson.ID == s.plan.Lessons[0].ID || !s.plan.MonitorFirst) {
+				complete = true
+			}
+		}
+	}
+	if complete && !reported && len(s.plan.Lessons) > 0 {
+		for i := range s.plan.Lessons {
+			lesson := &s.plan.Lessons[i]
+			if selected[lesson.ID] && !s.worker.finish(s.plan.ID, "success", &lesson.ID, "已选中 "+lesson.Name, requestID) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func (s *School) submit(lesson *Lesson) (string, error) {
@@ -565,11 +635,11 @@ func (s *School) run(ctx context.Context) {
 	plan := s.plan
 	for {
 		if float64(time.Now().Unix()) >= plan.EndAt {
-			s.worker.finish(plan.ID, "failed", nil, "选课批次已结束，未能选中", "")
+			s.worker.finish(plan.ID, "failed", nil, "选课批次已结束，未能选中全部目标", "")
 			return
 		}
 		if ctx.Err() != nil {
-			s.worker.finish(plan.ID, "retry", nil, "本地助手已暂停，服务器将接管重试", "")
+			s.worker.finish(plan.ID, "retry", nil, "本地助手已暂停，将等待继续执行", "")
 			return
 		}
 		if s.authToken == "" {
@@ -588,11 +658,17 @@ func (s *School) run(ctx context.Context) {
 			continue
 		}
 		s.heartbeat()
-		lesson, reconcileErr := s.reconciled()
-		if reconcileErr == nil && lesson != nil {
-			s.worker.log.Printf("计划 %d 已核对选中 %s", plan.ID, lesson.Name)
-			s.worker.finish(plan.ID, "success", &lesson.ID, "已选中 "+lesson.Name, plan.PendingRequestID)
-			return
+		selected, reconcileErr := s.selected()
+		if reconcileErr == nil {
+			for id := range s.knownSelected() {
+				selected[id] = true
+			}
+			stop, err := s.reportSelected(selected, plan.PendingRequestID)
+			if err != nil {
+				reconcileErr = err
+			} else if stop {
+				return
+			}
 		}
 		if reconcileErr != nil {
 			if errors.Is(reconcileErr, errAuthentication) {
@@ -602,13 +678,14 @@ func (s *School) run(ctx context.Context) {
 			time.Sleep(time.Duration(s.worker.config.RetryMilliseconds) * time.Millisecond)
 			continue
 		}
-		lessons := append([]Lesson(nil), plan.Lessons...)
+		lessons := s.activeLessons(selected)
 		requestID := plan.PendingRequestID
 		if plan.PendingLessonID != nil && requestID != "" {
 			for index := range lessons {
 				if lessons[index].ID == *plan.PendingLessonID {
+					pendingLesson := lessons[index]
 					lessons = append(lessons[:index], lessons[index+1:]...)
-					lessons = append([]Lesson{plan.Lessons[index]}, lessons...)
+					lessons = append([]Lesson{pendingLesson}, lessons...)
 					break
 				}
 			}
@@ -620,6 +697,9 @@ func (s *School) run(ctx context.Context) {
 		messages := make([]string, 0)
 		for index := range lessons {
 			lesson := &lessons[index]
+			if plan.Mode == "multiple" && s.knownSelected()[lesson.ID] {
+				continue
+			}
 			currentID := ""
 			if plan.PendingLessonID != nil && *plan.PendingLessonID == lesson.ID {
 				currentID = requestID
@@ -627,7 +707,7 @@ func (s *School) run(ctx context.Context) {
 			definite := false
 			for attempt := 0; attempt < 3 && !definite; attempt++ {
 				if ctx.Err() != nil {
-					s.worker.finish(plan.ID, "retry", nil, "本地助手已暂停，服务器将接管重试", currentID)
+					s.worker.finish(plan.ID, "retry", nil, "本地助手已暂停，将等待继续执行", currentID)
 					return
 				}
 				s.heartbeat()
@@ -652,8 +732,14 @@ func (s *School) run(ctx context.Context) {
 				if err == nil && result != nil {
 					if successValue(result["success"]) {
 						s.worker.log.Printf("计划 %d 选课成功：%s", plan.ID, lesson.Name)
-						s.worker.finish(plan.ID, "success", &lesson.ID, "已选中 "+lesson.Name, currentID)
-						return
+						s.markSelected(lesson.ID)
+						selected[lesson.ID] = true
+						if !s.worker.finish(plan.ID, "success", &lesson.ID, "已选中 "+lesson.Name, currentID) {
+							return
+						}
+						currentID = ""
+						definite = true
+						break
 					}
 					message := messageValue(result)
 					if message == "" {
@@ -676,12 +762,23 @@ func (s *School) run(ctx context.Context) {
 						}
 					}
 				}
-				if selected, _ := s.reconciled(); selected != nil {
-					s.worker.finish(plan.ID, "success", &selected.ID, "已选中 "+selected.Name, currentID)
-					return
+				reconciled, selectedErr := s.selected()
+				if selectedErr == nil {
+					for id := range s.knownSelected() {
+						reconciled[id] = true
+					}
+					stop, reportErr := s.reportSelected(reconciled, currentID)
+					if reportErr == nil && stop {
+						return
+					}
+					if reconciled[lesson.ID] {
+						currentID = ""
+						definite = true
+						break
+					}
 				}
 				if attempt == 2 {
-					s.worker.log.Printf("计划 %d 志愿 %s 结果待确认：%v", plan.ID, lesson.Name, err)
+					s.worker.log.Printf("计划 %d 课程 %s 结果待确认：%v", plan.ID, lesson.Name, err)
 					uncertain = true
 				}
 				time.Sleep(time.Duration(s.worker.config.RetryMilliseconds) * time.Millisecond)
@@ -695,7 +792,7 @@ func (s *School) run(ctx context.Context) {
 			message = "学校网络或处理结果待确认，将持续续查"
 		}
 		if message == "" {
-			message = "所有志愿均未选中"
+			message = "目标课程暂未选中"
 		}
 		message += "；本地助手将持续重试"
 		s.worker.finish(plan.ID, "retry", nil, shortText(message, 500), requestID)

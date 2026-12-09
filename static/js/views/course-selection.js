@@ -9,6 +9,7 @@ import * as T from "../time.js";
 const STATUS = {
   scheduled: ["待到点执行", "scheduled"],
   running: ["正在抢课", "running"],
+  monitoring: ["监控第一志愿", "running"],
   success: ["选课成功", "success"],
   failed: ["需要处理", "failed"],
   cancelled: ["已取消", "cancelled"],
@@ -20,6 +21,7 @@ const EVENT_STATUS = {
 };
 
 function planStatus(plan) {
+  if (plan.status === "failed" && plan.selected_lesson_ids?.length) return ["部分选中", "partial"];
   if (plan.status === "scheduled" && plan.next_attempt_at) return ["持续重试中", "retrying"];
   return STATUS[plan.status] || [plan.status, "scheduled"];
 }
@@ -37,6 +39,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
   let currentTurn = null;
   let catalog = null;
   let chosen = [];
+  let mode = "single";
   let loading = false;
   let saving = false;
 
@@ -59,6 +62,9 @@ export function openCourseSelection({ onOpenSettings } = {}) {
     icon("refresh"), "刷新");
   const turnMeta = h("div", { class: "selection-turn-meta", hidden: true });
   const setupTitle = h("h3", {}, "添加志愿");
+  const singleMode = h("button", { type: "button", class: "is-active", "aria-pressed": "true" }, "单门");
+  const multipleMode = h("button", { type: "button", "aria-pressed": "false" }, "多门");
+  const modeSwitch = h("div", { class: "selection-mode", role: "group", "aria-label": "选课模式" }, singleMode, multipleMode);
   const search = h("input", {
     type: "search", placeholder: "搜索课程、教师或时间",
     "aria-label": "搜索可选教学班", onInput: () => renderLessons(),
@@ -66,7 +72,12 @@ export function openCourseSelection({ onOpenSettings } = {}) {
   const lessonCount = h("span", { class: "selection-section-count" });
   const lessonHost = h("div", { class: "selection-lessons" });
   const chosenCount = h("span", { class: "selection-section-count" }, "0 / 10");
+  const chosenTitle = h("h3", {}, "志愿顺序");
   const chosenHost = h("div", { class: "selection-chosen" });
+  const monitorFirst = h("input", { type: "checkbox" });
+  const monitorOption = h("label", { class: "selection-monitor" }, monitorFirst,
+    h("span", {}, "备选成功后继续抢第一志愿"), h("small", {}, "仅本地"));
+  monitorFirst.title = "由本地助手持续尝试，不会退掉已选课程";
   const saveBtn = h("button", { type: "button", class: "btn btn-primary", onClick: () => save() }, "保存并抢课");
   const saveBar = h("div", { class: "selection-save-bar" }, saveBtn);
   const editor = h("div", { class: "selection-editor", hidden: true },
@@ -76,11 +87,12 @@ export function openCourseSelection({ onOpenSettings } = {}) {
         h("div", { class: "selection-section-head" }, h("h3", {}, "可选课程"), lessonCount),
         lessonHost),
       h("section", { class: "selection-priority" },
-        h("div", { class: "selection-section-head" }, h("h3", {}, "志愿顺序"), chosenCount),
+        h("div", { class: "selection-section-head" }, chosenTitle, chosenCount),
+        monitorOption,
         chosenHost,
         saveBar)));
   const setup = h("section", { class: "selection-setup" },
-    h("div", { class: "selection-setup-head" }, setupTitle),
+    h("div", { class: "selection-setup-head" }, setupTitle, modeSwitch),
     h("div", { class: "selection-turn-row" },
       h("div", { class: "selection-turn-field" }, h("label", { for: turnSelect.id }, "选课批次"), turnSelect),
       refreshBtn),
@@ -143,6 +155,25 @@ export function openCourseSelection({ onOpenSettings } = {}) {
   planTab.addEventListener("click", () => setView("plans"));
   assistantTab.addEventListener("click", () => setView("assistant"));
 
+  function choiceLimit() {
+    return mode === "multiple" && currentTurn?.limit_count > 0 ? Math.min(10, currentTurn.limit_count) : 10;
+  }
+
+  function setMode(next) {
+    mode = next === "multiple" ? "multiple" : "single";
+    for (const [button, value] of [[singleMode, "single"], [multipleMode, "multiple"]]) {
+      button.classList.toggle("is-active", mode === value);
+      button.setAttribute("aria-pressed", String(mode === value));
+    }
+    monitorOption.hidden = mode !== "single";
+    if (mode === "multiple") monitorFirst.checked = false;
+    chosenTitle.textContent = mode === "multiple" ? "课程清单" : "志愿顺序";
+    renderLessons();
+    renderChosen();
+  }
+  singleMode.addEventListener("click", () => setMode("single"));
+  multipleMode.addEventListener("click", () => setMode("multiple"));
+
   const agent = navigator.userAgent.toLowerCase();
   if (agent.includes("windows")) assistantPlatform.value = "windows-amd64";
   else if (agent.includes("mac")) assistantPlatform.value = "macos-arm64";
@@ -153,10 +184,11 @@ export function openCourseSelection({ onOpenSettings } = {}) {
       const data = await api.get("api/course-selection/assistant");
       if (destroyed) return;
       const online = Boolean(data.last_seen_at && Date.now() / 1000 - data.last_seen_at < 45);
+      const outdated = online && !["multiple", "monitor_first"].every((feature) => (data.features || []).includes(feature));
       assistantRevoke.hidden = !data.enabled;
-      assistantTabDot.classList.toggle("is-online", online);
-      assistantStatus.className = `selection-assistant-status ${online ? "is-online" : ""}`;
-      assistantStatus.textContent = online ? "运行中" : data.enabled ? "已配对" : "未配对";
+      assistantTabDot.classList.toggle("is-online", online && !outdated);
+      assistantStatus.className = `selection-assistant-status ${online && !outdated ? "is-online" : ""}`;
+      assistantStatus.textContent = outdated ? "需更新" : online ? "运行中" : data.enabled ? "已配对" : "未配对";
       assistantStatus.title = data.last_seen_at ? `最近在线 ${T.formatDateTime(data.last_seen_at)}` : "";
     } catch (error) {
       if (!destroyed) assistantStatus.textContent = error.message;
@@ -209,7 +241,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
   function schedulePoll() {
     window.clearTimeout(pollTimer);
     const now = Date.now() / 1000;
-    if (plans.some((p) => p.status === "running" ||
+    if (plans.some((p) => ["running", "monitoring"].includes(p.status) ||
       (p.status === "scheduled" && p.next_attempt_at && p.end_at >= now))) {
       pollTimer = window.setTimeout(() => loadPlans(), 1500);
     }
@@ -231,7 +263,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
     return async () => {
       const ok = await confirmDialog({
         title: "开始抢课？",
-        message: "将按志愿顺序尝试，直到选课成功或批次结束。",
+        message: plan.mode === "multiple" ? "将持续尝试所有未选中的课程，直到全部选中或批次结束。" : "将按志愿顺序尝试，直到选课成功或批次结束。",
         confirmText: "开始",
       });
       if (!ok) return;
@@ -250,7 +282,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
   function renderPlans() {
     const openEvents = new Set([...planHost.querySelectorAll("details[open]")].map((node) => node.dataset.planId));
     const visible = plans.filter((p) => p.status !== "cancelled");
-    const active = visible.filter((p) => ["scheduled", "running"].includes(p.status)).length;
+    const active = visible.filter((p) => ["scheduled", "running", "monitoring"].includes(p.status)).length;
     planTabCount.hidden = !active;
     planTabCount.textContent = active ? String(active) : "";
     setupTitle.textContent = visible.length ? "调整志愿" : "添加志愿";
@@ -261,11 +293,13 @@ export function openCourseSelection({ onOpenSettings } = {}) {
     replace(planHost, ...visible.map((plan) => {
       const now = Date.now() / 1000;
       const [status, tone] = planStatus(plan);
-      const canRun = ["scheduled", "failed"].includes(plan.status) && plan.start_at <= now && now <= plan.end_at;
+      const selectedIds = plan.selected_lesson_ids || [];
+      const monitorOnly = plan.monitor_first && selectedIds.length > 0 && !selectedIds.includes(plan.lessons?.[0]?.id);
+      const canRun = !monitorOnly && ["scheduled", "failed"].includes(plan.status) && plan.start_at <= now && now <= plan.end_at;
       const events = [...(plan.events || [])].reverse();
       const runBtn = h("button", {
         type: "button", class: "btn btn-sm", disabled: !canRun,
-        title: canRun ? "立即按志愿顺序提交" : "到选课开放时间后可手动执行",
+        title: monitorOnly ? "请运行本地助手继续" : canRun ? "立即提交" : "到选课开放时间后可手动执行",
         onClick: () => runPlan(plan)(),
       }, plan.status === "failed" ? "重试" : "立即抢课");
       const cancelBtn = h("button", {
@@ -290,15 +324,17 @@ export function openCourseSelection({ onOpenSettings } = {}) {
         h("div", { class: "selection-plan-content" },
           h("div", { class: "selection-plan-title" },
             h("h3", {}, plan.turn_name || `批次 ${plan.turn_id}`),
-            ["scheduled", "failed"].includes(plan.status) ? h("div", { class: "button-row" }, runBtn, cancelBtn) : null),
+            ["scheduled", "failed", "monitoring"].includes(plan.status) ? h("div", { class: "button-row" },
+              ["scheduled", "failed"].includes(plan.status) ? runBtn : null, cancelBtn) : null),
           h("div", { class: "selection-metrics" },
             metric("开放时间", T.formatDateTime(plan.start_at)),
-            metric("下次尝试", plan.next_attempt_at ? T.formatDateTime(plan.next_attempt_at) : plan.status === "running" ? "正在进行" : "等待调度", plan.next_attempt_at ? "is-accent" : ""),
+            metric("下次尝试", plan.next_attempt_at ? T.formatDateTime(plan.next_attempt_at) : plan.status === "running" ? "正在进行" : plan.status === "monitoring" ? "等待本地助手" : "等待调度", plan.next_attempt_at ? "is-accent" : ""),
             metric("选课结果", plan.result_text || "尚未选中", plan.result_text ? "is-success" : "")),
           h("ol", { class: "selection-plan-lessons" },
             ...(plan.lessons || []).map((lesson, index) => h("li", {
-              class: lesson.id === plan.selected_lesson_id ? "is-selected" : "",
-            }, h("span", {}, index + 1), h("strong", {}, lesson.name), lesson.id === plan.selected_lesson_id ? icon("check") : null))),
+              class: (plan.selected_lesson_ids || []).includes(lesson.id) || lesson.id === plan.selected_lesson_id ? "is-selected" : "",
+            }, h("span", {}, index + 1), h("strong", {}, lesson.name),
+              (plan.selected_lesson_ids || []).includes(lesson.id) || lesson.id === plan.selected_lesson_id ? icon("check") : null))),
           plan.last_error ? h("div", { class: `selection-feedback ${plan.status === "failed" ? "is-error" : ""}` },
             icon(plan.status === "failed" ? "alert" : "info"), h("p", {}, plan.last_error)) : null,
           events.length ? h("details", {
@@ -368,7 +404,13 @@ export function openCourseSelection({ onOpenSettings } = {}) {
       return;
     }
     const plan = planForTurn(currentTurn.id);
-    chosen = plan && ["scheduled", "failed", "running"].includes(plan.status) ? (plan.lessons || []).map((x) => x.id) : [];
+    chosen = plan && ["scheduled", "failed", "running", "monitoring"].includes(plan.status) ? (plan.lessons || []).map((x) => x.id) : [];
+    monitorFirst.checked = Boolean(plan?.monitor_first);
+    setMode(plan?.mode || "single");
+    const locked = Boolean(plan && ["running", "monitoring", "success"].includes(plan.status));
+    singleMode.disabled = locked;
+    multipleMode.disabled = locked;
+    monitorFirst.disabled = locked;
     turnMeta.hidden = false;
     replace(turnMeta,
       h("div", { class: "selection-turn-time" }, icon("clock"),
@@ -376,7 +418,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
       h("div", { class: "selection-turn-rules" }, ...(currentTurn.rules || []).map((rule) => h("span", {}, rule))));
     lessonHost.textContent = "正在读取可选教学班…";
     renderChosen();
-    saveBar.hidden = Boolean(plan && ["running", "success"].includes(plan.status));
+    saveBar.hidden = Boolean(plan && ["running", "monitoring", "success"].includes(plan.status));
     try {
       const data = await api.get(withQuery(`api/course-selection/turns/${currentTurn.id}/lessons`, {
         student_id: currentTurn.student_id,
@@ -407,13 +449,13 @@ export function openCourseSelection({ onOpenSettings } = {}) {
       const index = chosen.indexOf(lesson.id);
       const added = index >= 0;
       const addBtn = h("button", {
-        type: "button", class: `btn btn-sm ${added ? "btn-ghost" : ""}`, disabled: lesson.selected || added || chosen.length >= 10,
+        type: "button", class: `btn btn-sm ${added ? "btn-ghost" : ""}`, disabled: lesson.selected || added || chosen.length >= choiceLimit(),
         onClick: () => {
-          if (!chosen.includes(lesson.id) && chosen.length < 10) chosen.push(lesson.id);
+          if (!chosen.includes(lesson.id) && chosen.length < choiceLimit()) chosen.push(lesson.id);
           renderLessons();
           renderChosen();
         },
-      }, lesson.selected ? "教务已选" : added ? `第 ${index + 1} 志愿` : "+ 加入");
+      }, lesson.selected ? "教务已选" : added ? (mode === "multiple" ? "已添加" : `第 ${index + 1} 志愿`) : "+ 加入");
       return h("article", { class: `selection-lesson ${added ? "is-added" : ""}` },
         h("div", { class: "selection-lesson-main" },
           h("div", { class: "selection-lesson-title" }, h("strong", {}, lesson.name), h("span", { class: "selection-code" }, lesson.code)),
@@ -430,7 +472,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
     const byId = new Map((catalog?.lessons || plans.find((p) => p.turn_id === currentTurn?.id)?.lessons || [])
       .map((lesson) => [lesson.id, lesson]));
     chosen = chosen.filter((id) => byId.has(id) || !catalog);
-    chosenCount.textContent = `${chosen.length} / 10`;
+    chosenCount.textContent = `${chosen.length} / ${choiceLimit()}`;
     if (!chosen.length) {
       replace(chosenHost, h("div", { class: "selection-empty selection-chosen-empty" }, "从左侧添加课程"));
     } else {
@@ -447,8 +489,8 @@ export function openCourseSelection({ onOpenSettings } = {}) {
           h("span", { class: "selection-rank" }, index + 1),
           h("div", { class: "selection-choice-name" }, h("strong", {}, lesson.name), h("span", { class: "hint" }, lesson.time || "时间待定")),
           h("div", { class: "selection-choice-actions" },
-            h("button", { type: "button", class: "btn btn-icon btn-sm btn-ghost", "aria-label": "上移", disabled: index === 0, onClick: () => move(-1) }, "↑"),
-            h("button", { type: "button", class: "btn btn-icon btn-sm btn-ghost", "aria-label": "下移", disabled: index === chosen.length - 1, onClick: () => move(1) }, "↓"),
+            mode === "single" ? h("button", { type: "button", class: "btn btn-icon btn-sm btn-ghost", "aria-label": "上移", disabled: index === 0, onClick: () => move(-1) }, "↑") : null,
+            mode === "single" ? h("button", { type: "button", class: "btn btn-icon btn-sm btn-ghost", "aria-label": "下移", disabled: index === chosen.length - 1, onClick: () => move(1) }, "↓") : null,
             h("button", {
               type: "button", class: "btn btn-icon btn-sm btn-ghost", "aria-label": "移除",
               onClick: () => {
@@ -459,7 +501,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
             }, icon("x"))));
       }));
     }
-    saveBtn.disabled = saving || !chosen.length;
+    saveBtn.disabled = saving || !chosen.length || chosen.length > choiceLimit();
   }
 
   async function save() {
@@ -470,7 +512,10 @@ export function openCourseSelection({ onOpenSettings } = {}) {
     try {
       const plan = await api.request("api/course-selection/plans", {
         method: "PUT",
-        body: { student_id: currentTurn.student_id, turn_id: currentTurn.id, lesson_ids: chosen },
+        body: {
+          student_id: currentTurn.student_id, turn_id: currentTurn.id, lesson_ids: chosen,
+          mode, monitor_first: mode === "single" && monitorFirst.checked,
+        },
       });
       plans = [...plans.filter((p) => p.id !== plan.id), plan];
       renderPlans();
