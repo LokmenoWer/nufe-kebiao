@@ -38,8 +38,8 @@ from . import (
     reloader,
     scheduler,
     service,
+    vpn,
     vpn_tunnel,
-    webvpn,
     widget,
 )
 from .config import (
@@ -595,7 +595,7 @@ def me(request: Request, response: Response, sess=Depends(current_session)):
         "mail": notify.snapshot(uid),
         **_widget_links(_widget_token(uid, row=row)),
         "widget_fetch": bool(row and row["widget_fetch"]),
-        "webvpn": webvpn.snapshot(uid),
+        "webvpn": vpn.snapshot(uid),
     }
 
 
@@ -666,13 +666,13 @@ class WebVpnSmsIn(FlowIn):
 def _webvpn_result(fn):
     try:
         return fn()
-    except webvpn.VpnError as e:
+    except vpn.VpnError as e:
         raise HTTPException(e.status, str(e)) from None
 
 
 @app.get("/api/webvpn")
 def webvpn_status(sess=Depends(current_session)):
-    return webvpn.snapshot(sess["id"])
+    return vpn.snapshot(sess["id"])
 
 
 @app.post("/api/webvpn/login")
@@ -682,30 +682,30 @@ async def webvpn_login(body: WebVpnLoginIn, sess=Depends(csrf_protected)):
     if not webvpn_login_by_user.hit(str(sess["id"])):
         raise HTTPException(429, "VPN 登录尝试过于频繁，请 15 分钟后再试")
     return await _upstream_call(lambda: _webvpn_result(
-        lambda: webvpn.login(sess["id"], body.username, body.password)))
+        lambda: vpn.login(sess["id"], body.username, body.password)))
 
 
 @app.post("/api/webvpn/preference")
 def webvpn_preference(body: WebVpnPreferenceIn, sess=Depends(csrf_protected)):
-    return _webvpn_result(lambda: webvpn.set_enabled(sess["id"], body.enabled))
+    return _webvpn_result(lambda: vpn.set_enabled(sess["id"], body.enabled))
 
 
 @app.post("/api/webvpn/sms/send")
 async def webvpn_sms_send(body: FlowIn, sess=Depends(csrf_protected)):
     return await _upstream_call(lambda: _webvpn_result(
-        lambda: webvpn.send_sms(sess["id"], body.flow_id)))
+        lambda: vpn.send_sms(sess["id"], body.flow_id)))
 
 
 @app.post("/api/webvpn/sms/verify")
 async def webvpn_sms_verify(body: WebVpnSmsIn, sess=Depends(csrf_protected)):
     return await _upstream_call(lambda: _webvpn_result(
-        lambda: webvpn.verify_sms(sess["id"], body.flow_id, body.code)))
+        lambda: vpn.verify_sms(sess["id"], body.flow_id, body.code)))
 
 
 @app.post("/api/webvpn/disconnect")
 async def webvpn_disconnect(sess=Depends(csrf_protected)):
-    await _upstream_call(lambda: webvpn.disconnect(sess["id"]))
-    return {"ok": True, "webvpn": webvpn.snapshot(sess["id"])}
+    await _upstream_call(lambda: vpn.disconnect(sess["id"]))
+    return {"ok": True, "webvpn": vpn.snapshot(sess["id"])}
 
 
 # ---------- 抢课 ----------
@@ -721,7 +721,7 @@ def _selection_result(fn):
         return fn()
     except course_selection.SelectionError as e:
         raise HTTPException(e.status, str(e)) from None
-    except webvpn.VpnError as e:
+    except vpn.VpnError as e:
         raise HTTPException(e.status, str(e)) from None
 
 

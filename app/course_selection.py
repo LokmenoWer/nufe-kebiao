@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from . import crypto, db, jwxt, service, webvpn
+from . import crypto, db, jwxt, service, vpn
 from .polite import PoliteSession, dump_cookies, load_cookies
 
 log = logging.getLogger("kebiao.course_selection")
@@ -94,7 +94,7 @@ def _session(uid: int) -> PoliteSession:
     cookies = service._stored_cookies(uid)
     if not row or not cookies:
         raise SelectionError("学校登录态已失效，请重新登录", 401)
-    vpn_session = webvpn.enabled_session(uid, cookies)
+    vpn_session = vpn.open_session(uid)
     if vpn_session is not None:
         return vpn_session
     session = PoliteSession()
@@ -116,12 +116,12 @@ def _token(uid: int, session: PoliteSession) -> tuple[PoliteSession, str]:
     if service._renew_with_tgc(session, uid):
         return session, entry_token(session)
     try:
-        result = service.refresh_user(uid, "scheduled", session=session if webvpn.vpn_session(session) else None)
+        result = service.refresh_user(uid, "scheduled", session=session if vpn.vpn_session(session) else None)
     except service.Busy:
         raise SelectionError("学校登录态正在续期，请稍后再试", 409) from None
     if not result.get("ok"):
         raise SelectionError("学校登录态已失效，请重新登录", 401)
-    if webvpn.vpn_session(session):
+    if vpn.vpn_session(session):
         _save_session(uid, session)
     session = _session(uid)
     return session, entry_token(session)
@@ -442,8 +442,8 @@ def _succeed(row, session: PoliteSession, lesson: dict) -> None:
     _save_session(uid, session)
     try:
         service.refresh_user(uid, "scheduled", row["semester_id"],
-                             session=session if webvpn.vpn_session(session) else None)
-        if webvpn.vpn_session(session):
+                             session=session if vpn.vpn_session(session) else None)
+        if vpn.vpn_session(session):
             _save_session(uid, session)
     except Exception as error:
         log.info("selection plan=%s timetable refresh deferred: %s", plan_id, type(error).__name__)
@@ -456,7 +456,7 @@ def _execute(row) -> None:
         _execute_guarded(row)
     except SelectionUncertain as error:
         _finish(row["id"], "failed", message=str(error))
-    except webvpn.VpnError as error:
+    except vpn.VpnError as error:
         _finish(row["id"], "failed", message=str(error))
     except Exception as error:
         log.warning("selection plan=%s crashed: %s", row["id"], type(error).__name__)

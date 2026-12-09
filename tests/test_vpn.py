@@ -8,7 +8,7 @@ from fastapi import Response
 from fastapi.testclient import TestClient
 
 from app import course_selection as cs
-from app import crypto, db, main, vpn_tunnel, webvpn
+from app import crypto, db, main, service, vpn, vpn_tunnel
 from app.main import app
 from app.security import create_session
 
@@ -18,7 +18,7 @@ NOW = 1_800_000_000.0
 @pytest.fixture()
 def uid():
     db.init()
-    webvpn._pending.clear()
+    vpn._pending.clear()
     vpn_tunnel.stop_all()
     with db.tx() as c:
         c.execute("DELETE FROM users")
@@ -32,12 +32,12 @@ def uid():
 @pytest.fixture(autouse=True)
 def tunnel_ok(monkeypatch):
     calls = []
-    monkeypatch.setattr(webvpn.vpn_tunnel, "start", lambda uid, twfid: calls.append((uid, twfid)))
+    monkeypatch.setattr(vpn.vpn_tunnel, "start", lambda uid, twfid: calls.append((uid, twfid)))
     return calls
 
 
 def _set_vpn_session(uid, enabled=True):
-    cookies = [{"name": "TWFID", "value": "authorized-session", "domain": webvpn.VPN_HOST,
+    cookies = [{"name": "TWFID", "value": "authorized-session", "domain": vpn.VPN_HOST,
                 "path": "/", "secure": True, "expires": None}]
     with db.tx() as c:
         c.execute("UPDATE users SET enc_webvpn_cookies=?,webvpn_enabled=?,webvpn_updated_at=? WHERE id=?",
@@ -93,8 +93,8 @@ def test_login_encrypts_password_and_stores_only_vpn_cookies(uid, monkeypatch, t
             calls.append(("POST", url, kwargs))
             return Reply("<Auth><Result>1</Result><TwfID>authorized</TwfID></Auth>")
 
-    monkeypatch.setattr(webvpn, "PoliteSession", FakeSession)
-    result = webvpn.login(uid, "2120250000", "vpn-secret")
+    monkeypatch.setattr(vpn, "PoliteSession", FakeSession)
+    result = vpn.login(uid, "2120250000", "vpn-secret")
     assert result["enabled"] is True and result["logged_in"] is True
     form = next(call[2]["data"] for call in calls if call[0] == "POST")
     assert "vpn-secret" not in json.dumps(form)
@@ -143,15 +143,15 @@ def test_sms_challenge_can_complete_without_storing_password(uid, monkeypatch, t
             assert kwargs["data"] == {"svpn_inputsms": "067525"}
             return Reply("<Auth>Auth sms suc<TwfID>authorized</TwfID></Auth>")
 
-    monkeypatch.setattr(webvpn, "PoliteSession", FakeSession)
-    result = webvpn.login(uid, "2120250000", "vpn-secret")
+    monkeypatch.setattr(vpn, "PoliteSession", FakeSession)
+    result = vpn.login(uid, "2120250000", "vpn-secret")
     assert result["need"] == "sms" and result["phone"] == "138****0000"
     flow_id = result["flow_id"]
-    assert webvpn._pending[flow_id].sms_sends == 1
-    with pytest.raises(webvpn.VpnError, match="过期"):
-        webvpn.verify_sms(uid + 1, flow_id, "067525")
-    assert webvpn.verify_sms(uid, flow_id, "067525")["logged_in"] is True
-    assert flow_id not in webvpn._pending
+    assert vpn._pending[flow_id].sms_sends == 1
+    with pytest.raises(vpn.VpnError, match="过期"):
+        vpn.verify_sms(uid + 1, flow_id, "067525")
+    assert vpn.verify_sms(uid, flow_id, "067525")["logged_in"] is True
+    assert flow_id not in vpn._pending
     stored = db.connect().execute("SELECT enc_webvpn_cookies FROM users WHERE id=?", (uid,)).fetchone()[0]
     cookies = crypto.decrypt_json(stored, "webvpn_cookies", uid)
     assert [c["value"] for c in cookies if c["name"] == "TWFID"] == ["authorized"]
@@ -161,10 +161,10 @@ def test_sms_challenge_can_complete_without_storing_password(uid, monkeypatch, t
 
 def test_login_rejects_other_account_and_does_not_replace_session(uid, monkeypatch):
     _set_vpn_session(uid)
-    monkeypatch.setattr(webvpn, "PoliteSession", lambda: pytest.fail("不应访问 VPN"), raising=True)
-    with pytest.raises(webvpn.VpnError, match="学号一致"):
-        webvpn.login(uid, "someone-else", "pw")
-    assert webvpn.snapshot(uid)["enabled"] is True
+    monkeypatch.setattr(vpn, "PoliteSession", lambda: pytest.fail("不应访问 VPN"), raising=True)
+    with pytest.raises(vpn.VpnError, match="学号一致"):
+        vpn.login(uid, "someone-else", "pw")
+    assert vpn.snapshot(uid)["enabled"] is True
 
 
 def test_selection_session_uses_vpn_and_saves_cookies_separately(uid, monkeypatch):
@@ -172,7 +172,7 @@ def test_selection_session_uses_vpn_and_saves_cookies_separately(uid, monkeypatc
     proxied = vpn_tunnel.TunnelSession("http://127.0.0.1:19081")
     monkeypatch.setattr(vpn_tunnel, "session", lambda _uid, twfid: proxied if twfid == "authorized-session" else None)
     session = cs._session(uid)
-    assert webvpn.vpn_session(session) is True
+    assert vpn.vpn_session(session) is True
     session.cookies.set("SESSION", "jw-new", domain="jwxt.nufe.edu.cn", path="/student", secure=True)
     cs._save_session(uid, session)
     row = db.connect().execute("SELECT enc_cookies,enc_webvpn_cookies FROM users WHERE id=?", (uid,)).fetchone()
@@ -180,6 +180,35 @@ def test_selection_session_uses_vpn_and_saves_cookies_separately(uid, monkeypatc
     gateway = crypto.decrypt_json(row["enc_webvpn_cookies"], "webvpn_cookies", uid)
     assert [c["name"] for c in school] == ["SESSION"]
     assert any(c["name"] == "TWFID" and c["value"] == "authorized-session" for c in gateway)
+
+
+def test_daily_refresh_uses_vpn_tunnel(uid, monkeypatch):
+    _set_vpn_session(uid)
+    proxied = vpn_tunnel.TunnelSession("http://127.0.0.1:19081")
+    monkeypatch.setattr(vpn_tunnel, "session", lambda _uid, twfid: proxied if twfid == "authorized-session" else None)
+    seen = {}
+
+    def fetch(session, semester_id=None, page_html=None):
+        seen["vpn"] = vpn.vpn_session(session)
+        seen["has_school_cookie"] = any(c.name == "SESSION" for c in session.cookies)
+        return {"person_id": 1, "semester_id": 161, "semester_name": "2026-2027-1",
+                "current_semester_id": 161, "semesters": [{"id": 161, "name": "2026-2027-1"}],
+                "semester_detail": None, "student": {"name": "测试", "code": "2120250000"},
+                "activities": []}
+
+    monkeypatch.setattr(service.jwxt, "fetch_timetable", fetch)
+    result = service.refresh_user(uid, "manual")
+    assert result["ok"] is True
+    assert seen == {"vpn": True, "has_school_cookie": True}
+
+
+def test_vpn_unavailable_pauses_refresh_until_relogin(uid, monkeypatch):
+    _set_vpn_session(uid)
+    monkeypatch.setattr(vpn_tunnel, "session", lambda *_args: (_ for _ in ()).throw(
+        vpn_tunnel.TunnelError("tunnel expired")))
+    result = service.refresh_user(uid, "manual")
+    assert result["ok"] is False and result["status"] == "needs_rebind"
+    assert "VPN" in result["message"]
 
 
 def test_selection_falls_back_to_direct_when_vpn_disabled(uid):
@@ -195,7 +224,7 @@ def test_selection_background_preserves_vpn_error(uid, monkeypatch):
             VALUES(?,1,2,3,?,?,?,'running',1,?,?)""",
             (uid, NOW - 10, NOW + 1000, crypto.encrypt_json({"lessons": []}, "selection_plan", uid), NOW, NOW),
         ).lastrowid
-    monkeypatch.setattr(cs, "_session", lambda _uid: (_ for _ in ()).throw(webvpn.VpnError("VPN 登录态已失效", 409)))
+    monkeypatch.setattr(cs, "_session", lambda _uid: (_ for _ in ()).throw(vpn.VpnError("VPN 登录态已失效", 409)))
     row = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
     cs._execute(row)
     fresh = db.connect().execute("SELECT status,last_error FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
@@ -207,16 +236,16 @@ def test_webvpn_api_auth_csrf_preference_and_disconnect(uid, monkeypatch):
     assert client.get("/api/webvpn").json()["logged_in"] is False
     assert client.post("/api/webvpn/login", headers={"Origin": "http://testserver"},
                        json={"username": "2120250000", "password": "pw"}).status_code == 403
-    monkeypatch.setattr(main.webvpn, "login", lambda uid, username, password: {
+    monkeypatch.setattr(main.vpn, "login", lambda uid, username, password: {
         "enabled": True, "logged_in": True, "student_id": username, "updated_at": NOW,
-        "official_url": webvpn.OFFICIAL_URL,
+        "official_url": vpn.OFFICIAL_URL,
     })
     result = client.post("/api/webvpn/login", headers=headers,
                          json={"username": "2120250000", "password": "pw"})
     assert result.status_code == 200 and result.json()["enabled"] is True
     _set_vpn_session(uid)
     assert client.post("/api/webvpn/preference", headers=headers, json={"enabled": False}).json()["enabled"] is False
-    monkeypatch.setattr(main.webvpn, "disconnect", lambda uid: None)
+    monkeypatch.setattr(main.vpn, "disconnect", lambda uid: None)
     assert client.post("/api/webvpn/disconnect", headers=headers).json()["ok"] is True
 
 
@@ -231,8 +260,8 @@ def test_disconnect_clears_session_even_if_school_is_unreachable(uid, monkeypatc
         def post(_url):
             raise requests.ConnectionError("down")
 
-    monkeypatch.setattr(webvpn, "PoliteSession", BrokenSession)
-    webvpn.disconnect(uid)
+    monkeypatch.setattr(vpn, "PoliteSession", BrokenSession)
+    vpn.disconnect(uid)
     row = db.connect().execute(
         "SELECT enc_webvpn_cookies,webvpn_enabled,webvpn_updated_at FROM users WHERE id=?", (uid,)).fetchone()
     assert tuple(row) == (None, 0, None)

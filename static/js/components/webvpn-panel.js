@@ -10,7 +10,7 @@ export function createWebVpnPanel({ onChanged } = {}) {
   let smsTimer = 0;
 
   const badge = h("span", { class: "pill" }, "未登录");
-  const hint = h("p", { class: "hint" }, "学校限制内网选课时，登录官方 EasyConnect，让选课请求通过你的 VPN 会话访问教务系统。VPN 密码只用于本次登录，不会保存。");
+  const hint = h("p", { class: "hint" }, "登录官方 EasyConnect 后，日常课表刷新、保活和抢课请求都通过你的独立 VPN 隧道访问教务系统。VPN 密码只用于本次登录，不会保存。");
   const error = h("p", { class: "form-error", role: "status" });
   const loginBtn = h("button", { type: "button", class: "btn btn-sm", onClick: () => showLogin() }, "登录学校 VPN");
   const toggleBtn = h("button", { type: "button", class: "btn btn-sm", hidden: true, onClick: () => toggle() }, "启用 VPN");
@@ -47,7 +47,7 @@ export function createWebVpnPanel({ onChanged } = {}) {
     hint, error, actions, form, smsForm);
 
   function render() {
-    badge.textContent = state.enabled ? "选课走 VPN" : state.logged_in ? "已登录 · 当前直连" : "未登录";
+    badge.textContent = state.enabled ? "全部走 VPN" : state.logged_in ? "已登录 · 当前直连" : "未登录";
     loginBtn.hidden = state.logged_in || !smsForm.hidden;
     toggleBtn.hidden = !state.logged_in;
     toggleBtn.textContent = state.enabled ? "停用 VPN" : "启用 VPN";
@@ -191,7 +191,7 @@ export function createWebVpnPanel({ onChanged } = {}) {
       }
       hideLogin();
       await changed(next);
-      showToast("学校 VPN 已登录，选课请求将使用 VPN 通道", { type: "success" });
+      showToast("学校 VPN 已登录，日常刷新和选课将使用 VPN 通道", { type: "success" });
     } catch (err) {
       error.textContent = err.message;
     } finally {
@@ -233,7 +233,7 @@ export function createWebVpnPanel({ onChanged } = {}) {
       const next = await api.post("api/webvpn/sms/verify", { flow_id: smsFlow, code });
       hideLogin();
       await changed(next);
-      showToast("学校 VPN 短信验证通过，选课请求将使用 VPN 通道", { type: "success" });
+      showToast("学校 VPN 短信验证通过，日常刷新和选课将使用 VPN 通道", { type: "success" });
     } catch (err) {
       error.textContent = err.message;
     } finally {

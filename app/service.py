@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from . import cas, crypto, db, ics, jwxt, notify, refresh_policy, widget
+from . import cas, crypto, db, ics, jwxt, notify, refresh_policy, vpn, widget
 from .config import (
     MANUAL_REFRESH_FRESH_SECONDS,
     MANUAL_REFRESH_MIN_GAP,
@@ -783,8 +783,16 @@ def _refresh_locked(uid: int, trigger: str, semester_id: int | None,
     if user["cred_mode"] == "device" and not user["enc_cookies"]:
         # 课表由用户自己的安卓手机推送（设备数据源），本站没有学校凭据：不刷、也不记失败
         return {"ok": False, "status": "device", "message": "课表由你的安卓手机提供，请在 App 内刷新"}
-    s = session or PoliteSession()
-    if user["enc_cookies"]:
+    if session is not None:
+        s = session
+    else:
+        try:
+            s = vpn.open_session(uid)
+        except vpn.VpnError as e:
+            return _save_failure(uid, trigger, "needs_rebind", str(e))
+        if s is None:
+            s = PoliteSession()
+    if not vpn.vpn_session(s) and user["enc_cookies"]:
         try:
             cookies = crypto.decrypt_json(user["enc_cookies"], "cookies", uid)
             load_cookies(s, cookies)
@@ -1605,8 +1613,16 @@ def keepalive_user(uid: int) -> dict:
             "SELECT enc_cookies, sso_touched_at, sso_lost_at FROM users WHERE id=?", (uid,)).fetchone()
         if not row or not row["enc_cookies"]:
             raise KeyError(uid)
-        s = PoliteSession()
-        load_cookies(s, crypto.decrypt_json(row["enc_cookies"], "cookies", uid))
+        try:
+            s = vpn.open_session(uid)
+        except vpn.VpnError as error:
+            log.warning("user %s: keepalive skipped, VPN unavailable: %s", uid, error)
+            with db.tx() as c:
+                c.execute("UPDATE users SET keepalive_at=? WHERE id=?", (db.now(), uid))
+            return {"jwxt": None, "sso": None}
+        if s is None:
+            s = PoliteSession()
+            load_cookies(s, crypto.decrypt_json(row["enc_cookies"], "cookies", uid))
         now = db.now()
         try:
             jw_ok = jwxt.touch(s)

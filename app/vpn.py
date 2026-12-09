@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from . import crypto, db, vpn_tunnel
 from .polite import PoliteSession, dump_cookies, load_cookies
 
-log = logging.getLogger("kebiao.webvpn")
+log = logging.getLogger("kebiao.vpn")
 
 VPN_HOST = "vpn.nufe.edu.cn"
 VPN_BASE = f"https://{VPN_HOST}"
@@ -157,6 +157,34 @@ def _stored_cookies(uid: int) -> list[dict]:
     return value if isinstance(value, list) else []
 
 
+def _school_cookies(uid: int) -> list[dict]:
+    row = db.connect().execute("SELECT enc_cookies FROM users WHERE id=?", (uid,)).fetchone()
+    if not row or not row["enc_cookies"]:
+        return []
+    try:
+        value = crypto.decrypt_json(row["enc_cookies"], "cookies", uid)
+    except crypto.CryptoError:
+        return []
+    return value if isinstance(value, list) else []
+
+
+def open_session(uid: int):
+    """按用户打开 VPN 通道；未启用返回 None，启用但不可用时抛 VpnError。"""
+    row = db.connect().execute("SELECT webvpn_enabled FROM users WHERE id=?", (uid,)).fetchone()
+    if not row or not row["webvpn_enabled"]:
+        return None
+    twfid = next((c["value"] for c in _stored_cookies(uid) if c["name"] == "TWFID"), "")
+    if not twfid:
+        raise VpnError("请先登录学校 VPN，再使用内网通道", 409)
+    try:
+        session = vpn_tunnel.session(uid, twfid)
+    except vpn_tunnel.TunnelError as error:
+        log.warning("user %s: webvpn tunnel unavailable: %s", uid, error)
+        raise VpnError("学校 VPN 登录态已失效或隧道无法建立，请重新登录 VPN", 409) from None
+    load_cookies(session, _school_cookies(uid))
+    return session
+
+
 def snapshot(uid: int) -> dict:
     row = db.connect().execute(
         "SELECT student_id, webvpn_enabled, enc_webvpn_cookies, webvpn_updated_at FROM users WHERE id=?", (uid,)
@@ -195,6 +223,11 @@ def _save_login_session(uid: int, session: PoliteSession) -> dict:
             "UPDATE users SET enc_webvpn_cookies=?, webvpn_enabled=1, webvpn_updated_at=? WHERE id=?",
             (crypto.encrypt_json(cookies, "webvpn_cookies", uid), db.now(), uid),
         ).rowcount
+        if changed:
+            c.execute("""UPDATE users SET status='ok', fail_count=0, last_error=NULL,
+                         refresh_requested_at=?, refresh_request_reason='学校 VPN 已重新登录'
+                         WHERE id=? AND status='needs_rebind' AND last_error LIKE '%VPN%'""",
+                      (db.now(), uid))
     if not changed:
         raise VpnError("本站会话已失效，请重新登录", 401)
     log.info("user %s: school webvpn login succeeded", uid)
@@ -311,6 +344,8 @@ def _xml_text_twfid(text: str) -> str:
 def set_enabled(uid: int, enabled: bool) -> dict:
     if enabled and not _stored_cookies(uid):
         raise VpnError("请先登录学校 VPN", 409)
+    if not enabled:
+        vpn_tunnel.stop(uid)
     with db.tx() as c:
         c.execute("UPDATE users SET webvpn_enabled=? WHERE id=?", (1 if enabled else 0, uid))
     return snapshot(uid)
@@ -332,23 +367,6 @@ def disconnect(uid: int) -> None:
                 "UPDATE users SET enc_webvpn_cookies=NULL, webvpn_enabled=0, webvpn_updated_at=NULL WHERE id=?",
                 (uid,),
             )
-
-
-def enabled_session(uid: int, school_cookies: list[dict]) -> PoliteSession | None:
-    row = db.connect().execute("SELECT webvpn_enabled FROM users WHERE id=?", (uid,)).fetchone()
-    if not row or not row["webvpn_enabled"]:
-        return None
-    vpn_cookies = _stored_cookies(uid)
-    twfid = next((c["value"] for c in vpn_cookies if c["name"] == "TWFID"), "")
-    if not twfid:
-        raise VpnError("请先登录学校 VPN，再使用内网选课通道", 409)
-    try:
-        session = vpn_tunnel.session(uid, twfid)
-    except vpn_tunnel.TunnelError as error:
-        log.warning("user %s: webvpn tunnel unavailable: %s", uid, error)
-        raise VpnError("学校 VPN 登录态已失效或隧道无法建立，请重新登录 VPN", 409) from None
-    load_cookies(session, school_cookies)
-    return session
 
 
 def vpn_session(session) -> bool:

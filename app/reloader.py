@@ -50,7 +50,7 @@ _RELOAD_ORDER = (
     "app.db",
     "app.polite",
     "app.vpn_tunnel",
-    "app.webvpn",
+    "app.vpn",
     "app.presence",
     "app.mailer",
     "app.ics",
