@@ -328,7 +328,7 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 
 
 /* ---------- 抢课 ---------- */
-.selection-dialog { width: min(1080px, calc(100vw - 36px)); max-height: min(92dvh, 940px); border-radius: 16px; }
+.selection-dialog { width: min(1080px, calc(100vw - 36px)); max-height: min(92dvh, 940px); border-radius: var(--radius-lg); }
 .selection-body { min-height: 100%; background: var(--surface-2); }
 .selection-head { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 17px 24px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .selection-head h2 { font-size: 20px; }
@@ -343,7 +343,7 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .selection-main-view, .selection-assistant-view { display: grid; gap: 14px; padding: 18px 24px 26px; }
 .selection-plans { display: grid; gap: 14px; }
 .selection-plans:not(:empty) { padding-bottom: 2px; }
-.selection-plan { --plan-tone: var(--text-3); overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.selection-plan { --plan-tone: var(--text-3); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
 .selection-plan.is-running, .selection-plan.is-retrying { --plan-tone: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, var(--line)); }
 .selection-plan.is-success { --plan-tone: var(--ok); border-color: color-mix(in srgb, var(--ok) 30%, var(--line)); }
 .selection-plan.is-partial { --plan-tone: var(--warning, var(--accent)); }
@@ -357,7 +357,7 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .selection-plan-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
 .selection-plan-title h3 { margin-top: 4px; font-size: 17px; }
 .selection-plan-title .button-row { flex: none; margin: 0; }
-.selection-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.selection-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); }
 .selection-metric { display: grid; gap: 3px; min-width: 0; padding: 10px 12px; }
 .selection-metric + .selection-metric { border-left: 1px solid var(--line); }
 .selection-metric span { color: var(--text-3); font-size: 10px; }
@@ -365,12 +365,12 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .selection-metric.is-accent strong { color: var(--accent); }
 .selection-metric.is-success strong { color: var(--ok); }
 .selection-plan-lessons { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 7px; }
-.selection-plan-lessons li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; color: var(--text-2); font-size: 12px; }
+.selection-plan-lessons li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--text-2); font-size: 12px; }
 .selection-plan-lessons li > span { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 6px; background: var(--surface-2); color: var(--text-3); font-size: 10px; }
 .selection-plan-lessons li strong { overflow: hidden; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
 .selection-plan-lessons li.is-selected { border-color: color-mix(in srgb, var(--ok) 30%, var(--line)); color: var(--ok); }
 .selection-plan-lessons li .icon { width: 15px; margin-left: auto; }
-.selection-feedback { display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; border-radius: 11px; background: color-mix(in srgb, var(--accent) 6%, var(--surface-2)); color: var(--text-2); }
+.selection-feedback { display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--accent) 6%, var(--surface-2)); color: var(--text-2); }
 .selection-feedback > .icon { width: 16px; margin-top: 2px; color: var(--accent); }
 .selection-feedback p { font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .selection-feedback.is-error { background: color-mix(in srgb, var(--danger) 7%, var(--surface)); }
@@ -391,7 +391,7 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .selection-event-meta time { margin-left: auto; }
 .selection-event-body p { margin-top: 3px; color: var(--text-2); font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; }
 .selection-event-body code { display: inline-block; margin-top: 4px; color: var(--text-3); font-size: 9px; overflow-wrap: anywhere; }
-.selection-setup { overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.selection-setup { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
 .selection-setup-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .selection-setup-head h3 { font-size: 14px; }
 .selection-mode { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--surface-2); }
@@ -401,7 +401,7 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .selection-turn-row { display: flex; align-items: flex-end; gap: 9px; padding: 16px 18px 12px; }
 .selection-turn-field { display: grid; flex: 1; gap: 6px; min-width: 0; }
 .selection-turn-field label { color: var(--text-2); font-size: 11px; font-weight: 600; }
-.selection-turn-select { width: 100%; max-width: none; min-width: 0; height: 42px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 11px; background: var(--surface); }
+.selection-turn-select { width: 100%; max-width: none; min-width: 0; height: 42px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); }
 .selection-refresh { min-height: 42px; }
 .selection-turn-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 0 18px 14px; }
 .selection-turn-time { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 11px; }
@@ -412,7 +412,7 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .selection-editor { border-top: 1px solid var(--line); }
 .selection-search { position: relative; padding: 14px 18px; }
 .selection-search > .icon { position: absolute; top: 27px; left: 31px; width: 16px; color: var(--text-3); pointer-events: none; }
-.selection-search input { width: 100%; height: 40px; padding: 0 12px 0 37px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); font-size: 12px; }
+.selection-search input { width: 100%; height: 40px; padding: 0 12px 0 37px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); font-size: 12px; }
 .selection-columns { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(290px, 0.85fr); border-top: 1px solid var(--line); }
 .selection-browser, .selection-priority { min-width: 0; padding: 15px 16px 17px; }
 .selection-browser { background: var(--surface); }
@@ -421,7 +421,7 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .selection-section-head h3 { font-size: 13px; }
 .selection-section-count { color: var(--text-3); font-size: 10px; }
 .selection-lessons { display: grid; gap: 7px; max-height: 445px; padding-right: 3px; overflow-y: auto; }
-.selection-lesson { display: flex; align-items: center; gap: 12px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); transition: border-color 0.15s, background 0.15s; }
+.selection-lesson { display: flex; align-items: center; gap: 12px; padding: 11px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); transition: border-color 0.15s, background 0.15s; }
 .selection-lesson:hover { border-color: color-mix(in srgb, var(--accent) 28%, var(--line)); }
 .selection-lesson.is-added { background: color-mix(in srgb, var(--accent) 4%, var(--surface)); }
 .selection-lesson-main { display: grid; flex: 1; gap: 3px; min-width: 0; }
@@ -440,7 +440,7 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .selection-monitor small { margin-left: auto; color: var(--text-3); font-size: 10px; }
 .selection-monitor-note { color: var(--text-3); font-size: 10px; line-height: 1.5; }
 .selection-chosen { display: grid; gap: 7px; max-height: 340px; overflow-y: auto; }
-.selection-choice { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.selection-choice { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
 .selection-rank { display: grid; place-items: center; flex: none; width: 25px; height: 25px; border-radius: 7px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 750; }
 .selection-choice-name { display: grid; flex: 1; gap: 1px; min-width: 0; }
 .selection-choice-name strong { overflow: hidden; font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
@@ -452,7 +452,7 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .selection-save-bar .btn { width: 100%; }
 .selection-empty { padding: 36px 10px; color: var(--text-3); font-size: 12px; text-align: center; }
 .selection-chosen-empty { padding: 30px 8px; }
-.selection-assistant { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.selection-assistant { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 18px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
 .selection-assistant-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .selection-assistant-head h3 { font-size: 14px; }
 .selection-assistant-status { color: var(--text-3); font-size: 11px; white-space: nowrap; }
@@ -464,7 +464,7 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .selection-assistant-form .btn { min-height: 40px; }
 .selection-assistant-download .hint { font-size: 11px; }
 .selection-assistant-download .btn-ghost { justify-self: start; }
-.selection-network { padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.selection-network { padding: 16px 18px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
 .selection-vpn-shortcut { display: flex; flex-direction: column; gap: 6px; }
 .selection-vpn-shortcut-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .selection-vpn-shortcut-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
