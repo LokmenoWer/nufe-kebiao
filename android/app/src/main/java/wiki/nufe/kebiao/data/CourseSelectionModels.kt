@@ -63,6 +63,7 @@ data class SelectionPlan(
     val selectedLessonId: Int?,
     val resultText: String,
     val lastError: String,
+    val nextAttemptAt: Double?,
     val lessons: List<SelectionLesson>,
 ) {
     companion object {
@@ -81,6 +82,7 @@ data class SelectionPlan(
                 selectedLessonId = if (raw.isNull("selected_lesson_id")) null else raw.optInt("selected_lesson_id"),
                 resultText = raw.optText("result_text"),
                 lastError = raw.optText("last_error"),
+                nextAttemptAt = if (raw.isNull("next_attempt_at")) null else raw.optDouble("next_attempt_at"),
                 lessons = lessons,
             )
         }

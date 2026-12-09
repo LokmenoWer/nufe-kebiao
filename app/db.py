@@ -62,7 +62,10 @@ CREATE TABLE IF NOT EXISTS users (
     -- 学校官方 EasyConnect 网页 VPN：独立用户会话，仅用于选课链路
     webvpn_enabled  INTEGER NOT NULL DEFAULT 0,
     enc_webvpn_cookies BLOB,           -- AES-GCM(TWFID 与网关 Cookie JSON)，不保存 VPN 密码
-    webvpn_updated_at REAL
+    webvpn_updated_at REAL,
+    selection_assistant_hash TEXT UNIQUE,
+    selection_assistant_at REAL,
+    selection_assistant_last_seen REAL
 );
 -- 谁上同一节课：一个人发现调课，同班其他人立刻排到队首
 CREATE TABLE IF NOT EXISTS lesson_slots (
@@ -146,10 +149,24 @@ CREATE TABLE IF NOT EXISTS selection_plans (
     updated_at   REAL NOT NULL,
     started_at   REAL,
     finished_at  REAL,
+    next_attempt_at REAL,
+    pending_lesson_id INTEGER,
+    pending_request_id TEXT,
     UNIQUE (user_id, turn_id)
 );
 CREATE INDEX IF NOT EXISTS idx_selection_plans_due ON selection_plans(status, start_at);
 CREATE INDEX IF NOT EXISTS idx_selection_plans_user ON selection_plans(user_id, updated_at);
+CREATE TABLE IF NOT EXISTS selection_events (
+    id           INTEGER PRIMARY KEY,
+    plan_id      INTEGER NOT NULL REFERENCES selection_plans(id) ON DELETE CASCADE,
+    lesson_id    INTEGER,
+    stage        TEXT NOT NULL,
+    outcome      TEXT NOT NULL,
+    message      TEXT,
+    request_id   TEXT,
+    created_at   REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_selection_events_plan ON selection_events(plan_id, id);
 CREATE TABLE IF NOT EXISTS admin_sessions (
     token_hash  TEXT PRIMARY KEY,
     csrf        TEXT NOT NULL,
@@ -260,7 +277,8 @@ def init() -> None:
                      ("sso_session_only", "INTEGER NOT NULL DEFAULT 0"), ("keepalive_at", "REAL"),
                      ("sso_touched_at", "REAL"), ("sso_lost_at", "REAL"),
                      ("webvpn_enabled", "INTEGER NOT NULL DEFAULT 0"), ("enc_webvpn_cookies", "BLOB"),
-                     ("webvpn_updated_at", "REAL")):
+                     ("webvpn_updated_at", "REAL"), ("selection_assistant_hash", "TEXT"),
+                     ("selection_assistant_at", "REAL"), ("selection_assistant_last_seen", "REAL")):
         if col not in cols:
             conn.execute(f"ALTER TABLE users ADD COLUMN {col} {typ}")
     if "course_key" not in {r["name"] for r in conn.execute("PRAGMA table_info(lesson_slots)")}:
@@ -269,6 +287,12 @@ def init() -> None:
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_widget ON users(widget_token_hash)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_slots_key ON lesson_slots(semester_id, slot_key)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_slots_course ON lesson_slots(semester_id, course_key)")
+    selection_cols = {r["name"] for r in conn.execute("PRAGMA table_info(selection_plans)")}
+    for col, typ in (("next_attempt_at", "REAL"), ("pending_lesson_id", "INTEGER"),
+                     ("pending_request_id", "TEXT")):
+        if col not in selection_cols:
+            conn.execute(f"ALTER TABLE selection_plans ADD COLUMN {col} {typ}")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_selection_assistant ON users(selection_assistant_hash)")
     session_cols = {r["name"] for r in conn.execute("PRAGMA table_info(sessions)")}
     if "persistent" not in session_cols:
         conn.execute("ALTER TABLE sessions ADD COLUMN persistent INTEGER NOT NULL DEFAULT 0")

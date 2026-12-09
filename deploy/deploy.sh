@@ -41,12 +41,17 @@ SSH_OPTS=(-o IdentitiesOnly=yes)
 [ -n "${SSH_KEY:-}" ] && SSH_OPTS+=(-i "$SSH_KEY")
 SSH=(ssh "${SSH_OPTS[@]}" "$HOST")
 
-# 只部署已提交的代码：工作区里没进 git 的文件（签名密钥、本地配置、构建产物）不会传上服务器
+# 只部署已提交的代码：工作区里没进 git 的文件不会传上服务器；本地助手从 HEAD 临时构建后一并同步
 [ -z "$(git status --porcelain)" ] || echo "注意：工作区有未提交的改动，这次只部署 $(git rev-parse --short HEAD)，不包含它们。" >&2
 SRC=$(mktemp -d)
 trap 'rm -rf "$SRC"' EXIT
 git archive HEAD | tar -x -C "$SRC"
 chmod 755 "$SRC"  # rsync 会把这个权限带给 APP_DIR；mktemp 默认的 700 会让服务用户进不去
+if command -v go >/dev/null 2>&1; then
+  "$SRC/assistant/build.sh"
+else
+  echo "注意：本机没有 Go，本次不会生成可下载的本地抢课助手；网站其他功能不受影响。" >&2
+fi
 
 # 下面的 exclude 保护服务器上已有的文件不被 --delete 删掉
 rsync -az --delete -e "ssh ${SSH_OPTS[*]}" \

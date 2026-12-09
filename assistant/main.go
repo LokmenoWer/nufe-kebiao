@@ -1,0 +1,772 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const version = "1.0.0"
+
+var errAuthentication = errors.New("学校登录态已失效，请在网页重新登录后下载新配对包")
+
+type Config struct {
+	Server            string `json:"server"`
+	Token             string `json:"token"`
+	Workers           int    `json:"workers"`
+	RequestsPerSecond int    `json:"requests_per_second"`
+	RetryMilliseconds int    `json:"retry_milliseconds"`
+	PollMilliseconds  int    `json:"poll_milliseconds"`
+}
+
+type Cookie struct {
+	Name    string `json:"name"`
+	Value   string `json:"value"`
+	Domain  string `json:"domain"`
+	Path    string `json:"path"`
+	Secure  bool   `json:"secure"`
+	Expires int64  `json:"expires"`
+}
+
+type Lesson struct {
+	ID      int            `json:"id"`
+	Name    string         `json:"name"`
+	Request map[string]any `json:"request"`
+}
+
+type Plan struct {
+	ID               int      `json:"id"`
+	StudentID        int      `json:"student_id"`
+	TurnID           int      `json:"turn_id"`
+	SemesterID       int      `json:"semester_id"`
+	StartAt          float64  `json:"start_at"`
+	EndAt            float64  `json:"end_at"`
+	Attempts         int      `json:"attempts"`
+	PendingLessonID  *int     `json:"pending_lesson_id"`
+	PendingRequestID string   `json:"pending_request_id"`
+	Lessons          []Lesson `json:"lessons"`
+}
+
+type Claim struct {
+	Plan       *Plan    `json:"plan"`
+	Cookies    []Cookie `json:"cookies"`
+	EntryURL   string   `json:"entry_url"`
+	APIBase    string   `json:"api_base"`
+	ServerTime float64  `json:"server_time"`
+}
+
+type Worker struct {
+	config        Config
+	http          *http.Client
+	log           *log.Logger
+	sem           chan struct{}
+	rateMu        sync.Mutex
+	nextCall      time.Time
+	cooldownUntil time.Time
+}
+
+type School struct {
+	worker    *Worker
+	plan      *Plan
+	client    *http.Client
+	entry     string
+	base      string
+	authToken string
+	lastBeat  time.Time
+}
+
+type schoolError struct {
+	status  int
+	message string
+}
+
+func (e *schoolError) Error() string { return e.message }
+
+func main() {
+	configPath := flag.String("config", "", "配对配置文件路径")
+	showVersion := flag.Bool("version", false, "显示版本")
+	flag.Parse()
+	if *showVersion {
+		fmt.Printf("南财课表本地抢课助手 %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
+		return
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		log.Fatal(err)
+	}
+	directory := filepath.Dir(executable)
+	if *configPath == "" {
+		*configPath = filepath.Join(directory, "selection-helper.json")
+	}
+	logFile, err := os.OpenFile(filepath.Join(directory, "selection-helper.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer logFile.Close()
+	logger := log.New(io.MultiWriter(os.Stdout, logFile), "", log.LstdFlags)
+	logger.Printf("南财课表本地抢课助手 %s 已启动", version)
+	config, err := loadConfig(*configPath)
+	if err != nil {
+		logger.Fatal(err)
+	}
+	worker := &Worker{
+		config: config,
+		http:   &http.Client{Timeout: 12 * time.Second},
+		log:    logger,
+		sem:    make(chan struct{}, 6),
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	worker.run(ctx)
+	logger.Print("助手已退出")
+}
+
+func loadConfig(path string) (Config, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("无法读取配对配置 %s：%w；请重新下载并完整解压配对包", path, err)
+	}
+	var config Config
+	if err := json.Unmarshal(raw, &config); err != nil {
+		return Config{}, fmt.Errorf("配对配置格式不正确：%w", err)
+	}
+	config.Server = strings.TrimRight(strings.TrimSpace(config.Server), "/")
+	parsed, err := url.Parse(config.Server)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		return Config{}, errors.New("配对配置中的服务器地址不正确")
+	}
+	if parsed.Scheme == "http" && parsed.Hostname() != "localhost" && parsed.Hostname() != "127.0.0.1" && parsed.Hostname() != "::1" {
+		return Config{}, errors.New("远程服务器必须使用 HTTPS，以保护配对令牌和学校会话")
+	}
+	if config.Token == "" {
+		return Config{}, errors.New("配对配置缺少访问令牌")
+	}
+	if config.Workers < 1 {
+		config.Workers = 6
+	}
+	if config.Workers > 6 {
+		config.Workers = 6
+	}
+	if config.RequestsPerSecond < 1 {
+		config.RequestsPerSecond = 12
+	}
+	if config.RequestsPerSecond > 12 {
+		config.RequestsPerSecond = 12
+	}
+	if config.RetryMilliseconds < 200 {
+		config.RetryMilliseconds = 200
+	}
+	if config.PollMilliseconds < 250 {
+		config.PollMilliseconds = 250
+	}
+	return config, nil
+}
+
+func (w *Worker) run(ctx context.Context) {
+	active := 0
+	done := make(chan struct{})
+	for {
+		for active < w.config.Workers && ctx.Err() == nil {
+			var claim Claim
+			err := w.rpc("claim", map[string]any{}, &claim)
+			if err != nil {
+				w.log.Printf("领取计划失败：%v", err)
+				time.Sleep(time.Second)
+				continue
+			}
+			if claim.Plan == nil {
+				break
+			}
+			active++
+			plan := claim.Plan
+			school, err := w.newSchool(claim)
+			if err != nil {
+				w.log.Printf("计划 %d 初始化失败：%v", plan.ID, err)
+				w.finish(plan.ID, "failed", nil, "本地助手初始化失败", "")
+				active--
+				continue
+			}
+			w.log.Printf("计划 %d 开始执行，第 %d 轮", plan.ID, plan.Attempts)
+			go func() {
+				defer func() { done <- struct{}{} }()
+				school.run(ctx)
+			}()
+		}
+		if ctx.Err() != nil {
+			for active > 0 {
+				<-done
+				active--
+			}
+			return
+		}
+		if active == 0 {
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+			}
+			continue
+		}
+		select {
+		case <-done:
+			active--
+		case <-ctx.Done():
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+}
+
+func (w *Worker) rpc(path string, input any, output any) error {
+	raw, err := json.Marshal(input)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPost, w.config.Server+"/assistant/"+path, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+w.config.Token)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	response, err := w.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	if err != nil {
+		return err
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("服务器返回 %d：%s", response.StatusCode, responseMessage(body))
+	}
+	if output == nil || len(body) == 0 {
+		return nil
+	}
+	return json.Unmarshal(body, output)
+}
+
+func responseMessage(body []byte) string {
+	var value any
+	if json.Unmarshal(body, &value) == nil {
+		if text := messageValue(value); text != "" {
+			return text
+		}
+	}
+	return shortText(string(body), 300)
+}
+
+func (w *Worker) finish(planID int, outcome string, lessonID *int, message, requestID string) {
+	input := map[string]any{"plan_id": planID, "outcome": outcome, "message": message}
+	if lessonID != nil {
+		input["lesson_id"] = *lessonID
+	}
+	if requestID != "" {
+		input["request_id"] = requestID
+	}
+	for attempt := 0; ; attempt++ {
+		if err := w.rpc("finish", input, nil); err == nil {
+			return
+		} else {
+			w.log.Printf("计划 %d 状态上报失败，将重试：%v", planID, err)
+		}
+		time.Sleep(time.Second)
+		if attempt >= 30 {
+			return
+		}
+	}
+}
+
+func (w *Worker) newSchool(claim Claim) (*School, error) {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, cookie := range claim.Cookies {
+		domain := strings.TrimPrefix(cookie.Domain, ".")
+		if domain == "" {
+			domain = "jwxt.nufe.edu.cn"
+		}
+		cookieURL := &url.URL{Scheme: "https", Host: domain, Path: "/"}
+		path := cookie.Path
+		if path == "" {
+			path = "/"
+		}
+		httpCookie := &http.Cookie{Name: cookie.Name, Value: cookie.Value, Domain: cookie.Domain, Path: path, Secure: cookie.Secure}
+		if cookie.Expires > 0 {
+			httpCookie.Expires = time.Unix(cookie.Expires, 0)
+		}
+		jar.SetCookies(cookieURL, []*http.Cookie{httpCookie})
+	}
+	return &School{
+		worker: w,
+		plan:   claim.Plan,
+		client: &http.Client{Timeout: 8 * time.Second, Jar: jar},
+		entry:  claim.EntryURL,
+		base:   strings.TrimRight(claim.APIBase, "/"),
+	}, nil
+}
+
+func (w *Worker) throttle() {
+	w.sem <- struct{}{}
+	interval := time.Second / time.Duration(w.config.RequestsPerSecond)
+	w.rateMu.Lock()
+	now := time.Now()
+	start := now
+	if w.nextCall.After(now) {
+		start = w.nextCall
+	}
+	if w.cooldownUntil.After(start) {
+		start = w.cooldownUntil
+	}
+	w.nextCall = start.Add(interval)
+	w.rateMu.Unlock()
+	time.Sleep(time.Until(start))
+}
+
+func (s *School) request(req *http.Request) (int, []byte, error) {
+	s.worker.throttle()
+	defer func() { <-s.worker.sem }()
+	response, err := s.client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer response.Body.Close()
+	s.worker.observeResponse(response)
+	body, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+	return response.StatusCode, body, err
+}
+
+func (w *Worker) observeResponse(response *http.Response) {
+	if response.StatusCode != http.StatusTooManyRequests && response.StatusCode != http.StatusServiceUnavailable {
+		return
+	}
+	pause := 30 * time.Second
+	if value := response.Header.Get("Retry-After"); value != "" {
+		if parsed, err := time.ParseDuration(value + "s"); err == nil && parsed > 0 {
+			pause = parsed
+		} else if parsedAt, err := http.ParseTime(value); err == nil {
+			pause = time.Until(parsedAt)
+		}
+	}
+	if pause > 10*time.Minute {
+		pause = 10 * time.Minute
+	}
+	w.rateMu.Lock()
+	if until := time.Now().Add(pause); until.After(w.cooldownUntil) {
+		w.cooldownUntil = until
+	}
+	w.rateMu.Unlock()
+}
+
+func (s *School) token(ctx context.Context) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.entry, nil)
+	if err != nil {
+		return "", err
+	}
+	status, body, err := s.request(req)
+	if err != nil {
+		return "", err
+	}
+	if status == 401 || status == 403 {
+		return "", errAuthentication
+	}
+	if status < 200 || status >= 400 {
+		return "", fmt.Errorf("选课入口返回 HTTP %d", status)
+	}
+	pattern := regexp.MustCompile(`course-selection/\?token=([^'"<> ]+)`)
+	match := pattern.FindSubmatch(body)
+	if len(match) != 2 {
+		return "", errAuthentication
+	}
+	token, err := url.QueryUnescape(string(match[1]))
+	if err != nil || len(token) < 100 || len(token) > 4096 || strings.Count(token, ".") != 2 {
+		return "", errors.New("学校选课令牌格式异常")
+	}
+	s.authToken = token
+	return token, nil
+}
+
+func (s *School) api(method, path string, payload any) (json.RawMessage, error) {
+	var reader io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, s.base+path, reader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", s.authToken)
+	req.Header.Set("Accept", "application/json")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	status, body, err := s.request(req)
+	if err != nil {
+		return nil, err
+	}
+	if status == 401 || status == 403 {
+		return nil, errAuthentication
+	}
+	if status >= 400 {
+		return nil, &schoolError{status: status, message: fmt.Sprintf("学校选课接口返回 %d：%s", status, responseMessage(body))}
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, errors.New("学校选课接口返回了非 JSON 内容")
+	}
+	if raw, ok := envelope["result"]; ok && !successfulResult(raw) {
+		var value any
+		_ = json.Unmarshal(body, &value)
+		message := messageValue(value)
+		if message == "" {
+			message = "学校选课系统拒绝了请求"
+		}
+		return nil, &schoolError{status: status, message: message}
+	}
+	return envelope["data"], nil
+}
+
+func successfulResult(raw json.RawMessage) bool {
+	text := strings.TrimSpace(string(raw))
+	return len(text) == 0 || text == "null" || text == "0" || text == "false" || text == `"0"`
+}
+
+func (s *School) selected() (map[int]bool, error) {
+	data, err := s.api(http.MethodGet, fmt.Sprintf("/selected-lessons/%d/%d", s.plan.TurnID, s.plan.StudentID), nil)
+	if err != nil {
+		return nil, err
+	}
+	var rows []struct {
+		ID int `json:"id"`
+	}
+	if len(data) == 0 || string(data) == "null" {
+		return map[int]bool{}, nil
+	}
+	if err := json.Unmarshal(data, &rows); err != nil {
+		return nil, errors.New("已选课程格式异常")
+	}
+	selected := make(map[int]bool, len(rows))
+	for _, row := range rows {
+		selected[row.ID] = true
+	}
+	return selected, nil
+}
+
+func (s *School) reconciled() (*Lesson, error) {
+	selected, err := s.selected()
+	if err != nil {
+		return nil, err
+	}
+	for i := range s.plan.Lessons {
+		if selected[s.plan.Lessons[i].ID] {
+			return &s.plan.Lessons[i], nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *School) submit(lesson *Lesson) (string, error) {
+	data, err := s.api(http.MethodPost, "/add-request", map[string]any{
+		"studentAssoc":          s.plan.StudentID,
+		"courseSelectTurnAssoc": s.plan.TurnID,
+		"requestMiddleDtos":     []map[string]any{lesson.Request},
+		"coursePackAssoc":       nil,
+	})
+	if err != nil {
+		return "", err
+	}
+	var text string
+	if json.Unmarshal(data, &text) == nil && strings.TrimSpace(text) != "" {
+		return text, nil
+	}
+	var number json.Number
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&number); err == nil && number.String() != "" {
+		return number.String(), nil
+	}
+	return "", errors.New("学校没有返回选课请求编号")
+}
+
+func (s *School) result(requestID string) (map[string]any, error) {
+	for attempt := 0; attempt < 8; attempt++ {
+		data, err := s.api(http.MethodGet, fmt.Sprintf("/add-drop-response/%d/%s", s.plan.StudentID, url.PathEscape(requestID)), nil)
+		if err != nil {
+			return nil, err
+		}
+		if len(data) != 0 && string(data) != "null" && string(data) != "{}" {
+			var result map[string]any
+			if err := json.Unmarshal(data, &result); err != nil {
+				return nil, errors.New("学校选课结果格式异常")
+			}
+			if result["success"] != nil || messageValue(result) != "" {
+				return result, nil
+			}
+		}
+		if attempt < 7 {
+			time.Sleep(time.Duration(s.worker.config.PollMilliseconds) * time.Millisecond)
+		}
+	}
+	return nil, errors.New("学校处理超时，请求结果仍待确认")
+}
+
+func (s *School) heartbeat() {
+	if time.Since(s.lastBeat) < 5*time.Second {
+		return
+	}
+	if err := s.worker.rpc("heartbeat", map[string]any{"plan_id": s.plan.ID}, nil); err == nil {
+		s.lastBeat = time.Now()
+	}
+}
+
+func (s *School) event(lessonID *int, stage, outcome, message, requestID string) {
+	input := map[string]any{"plan_id": s.plan.ID, "stage": stage, "outcome": outcome, "message": shortText(message, 500)}
+	if lessonID != nil {
+		input["lesson_id"] = *lessonID
+	}
+	if requestID != "" {
+		input["request_id"] = requestID
+	}
+	if err := s.worker.rpc("event", input, nil); err != nil {
+		s.worker.log.Printf("计划 %d 事件上报失败：%v", s.plan.ID, err)
+	}
+}
+
+func (s *School) pending(lessonID int, requestID string) error {
+	return s.worker.rpc("pending", map[string]any{"plan_id": s.plan.ID, "lesson_id": lessonID, "request_id": requestID}, nil)
+}
+
+func (s *School) clearPending() {
+	_ = s.worker.rpc("pending/clear", map[string]any{"plan_id": s.plan.ID}, nil)
+}
+
+func (s *School) run(ctx context.Context) {
+	plan := s.plan
+	for {
+		if float64(time.Now().Unix()) >= plan.EndAt {
+			s.worker.finish(plan.ID, "failed", nil, "选课批次已结束，未能选中", "")
+			return
+		}
+		if ctx.Err() != nil {
+			s.worker.finish(plan.ID, "retry", nil, "本地助手已暂停，服务器将接管重试", "")
+			return
+		}
+		if s.authToken == "" {
+			if _, err := s.token(ctx); err != nil {
+				if errors.Is(err, errAuthentication) {
+					s.worker.finish(plan.ID, "failed", nil, errAuthentication.Error(), "")
+					return
+				}
+				s.worker.log.Printf("计划 %d 获取选课令牌失败：%v", plan.ID, err)
+				time.Sleep(time.Duration(s.worker.config.RetryMilliseconds) * time.Millisecond)
+				continue
+			}
+		}
+		if delay := timeUntil(plan.StartAt); delay > 0 {
+			time.Sleep(minDuration(delay, 200*time.Millisecond))
+			continue
+		}
+		s.heartbeat()
+		lesson, reconcileErr := s.reconciled()
+		if reconcileErr == nil && lesson != nil {
+			s.worker.log.Printf("计划 %d 已核对选中 %s", plan.ID, lesson.Name)
+			s.worker.finish(plan.ID, "success", &lesson.ID, "已选中 "+lesson.Name, plan.PendingRequestID)
+			return
+		}
+		if reconcileErr != nil {
+			if errors.Is(reconcileErr, errAuthentication) {
+				s.authToken = ""
+			}
+			s.worker.log.Printf("计划 %d 已选课程核对失败：%v", plan.ID, reconcileErr)
+			time.Sleep(time.Duration(s.worker.config.RetryMilliseconds) * time.Millisecond)
+			continue
+		}
+		lessons := append([]Lesson(nil), plan.Lessons...)
+		requestID := plan.PendingRequestID
+		if plan.PendingLessonID != nil && requestID != "" {
+			for index := range lessons {
+				if lessons[index].ID == *plan.PendingLessonID {
+					lessons = append(lessons[:index], lessons[index+1:]...)
+					lessons = append([]Lesson{plan.Lessons[index]}, lessons...)
+					break
+				}
+			}
+			s.event(plan.PendingLessonID, "poll", "resume", "继续查询上次未确认的请求", requestID)
+		} else {
+			requestID = ""
+		}
+		uncertain := false
+		messages := make([]string, 0)
+		for index := range lessons {
+			lesson := &lessons[index]
+			currentID := ""
+			if plan.PendingLessonID != nil && *plan.PendingLessonID == lesson.ID {
+				currentID = requestID
+			}
+			definite := false
+			for attempt := 0; attempt < 3 && !definite; attempt++ {
+				if ctx.Err() != nil {
+					s.worker.finish(plan.ID, "retry", nil, "本地助手已暂停，服务器将接管重试", currentID)
+					return
+				}
+				s.heartbeat()
+				if currentID == "" {
+					s.event(&lesson.ID, "submit", "started", "提交选课请求", "")
+					var err error
+					currentID, err = s.submit(lesson)
+					if err == nil {
+						if err = s.pending(lesson.ID, currentID); err != nil {
+							s.worker.log.Printf("计划 %d 保存请求编号失败：%v", plan.ID, err)
+						}
+						s.event(&lesson.ID, "submit", "accepted", "学校已受理，等待处理结果", currentID)
+					} else {
+						currentID = ""
+					}
+				}
+				var result map[string]any
+				var err error
+				if currentID != "" {
+					result, err = s.result(currentID)
+				}
+				if err == nil && result != nil {
+					if successValue(result["success"]) {
+						s.worker.log.Printf("计划 %d 选课成功：%s", plan.ID, lesson.Name)
+						s.worker.finish(plan.ID, "success", &lesson.ID, "已选中 "+lesson.Name, currentID)
+						return
+					}
+					message := messageValue(result)
+					if message == "" {
+						message = "学校未返回选课结果"
+					}
+					s.clearPending()
+					plan.PendingLessonID = nil
+					plan.PendingRequestID = ""
+					s.event(&lesson.ID, "result", "rejected", message, currentID)
+					messages = append(messages, lesson.Name+"："+shortText(message, 300))
+					definite = true
+					break
+				}
+				if errors.Is(err, errAuthentication) {
+					s.authToken = ""
+					if _, tokenErr := s.token(ctx); tokenErr != nil {
+						if errors.Is(tokenErr, errAuthentication) {
+							s.worker.finish(plan.ID, "failed", nil, tokenErr.Error(), currentID)
+							return
+						}
+					}
+				}
+				if selected, _ := s.reconciled(); selected != nil {
+					s.worker.finish(plan.ID, "success", &selected.ID, "已选中 "+selected.Name, currentID)
+					return
+				}
+				if attempt == 2 {
+					s.worker.log.Printf("计划 %d 志愿 %s 结果待确认：%v", plan.ID, lesson.Name, err)
+					uncertain = true
+				}
+				time.Sleep(time.Duration(s.worker.config.RetryMilliseconds) * time.Millisecond)
+			}
+			if uncertain {
+				break
+			}
+		}
+		message := strings.Join(messages, "；")
+		if uncertain {
+			message = "学校网络或处理结果待确认，将持续续查"
+		}
+		if message == "" {
+			message = "所有志愿均未选中"
+		}
+		message += "；本地助手将持续重试"
+		s.worker.finish(plan.ID, "retry", nil, shortText(message, 500), requestID)
+		return
+	}
+}
+
+func successValue(value any) bool {
+	switch typed := value.(type) {
+	case bool:
+		return typed
+	case float64:
+		return typed == 1
+	case string:
+		return typed == "1" || strings.EqualFold(typed, "true")
+	default:
+		return false
+	}
+}
+
+func messageValue(value any) string {
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed)
+	case []any:
+		parts := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if text := messageValue(item); text != "" {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, "；")
+	case map[string]any:
+		for _, key := range []string{"errorMessage", "errMsg", "errorMsg", "message", "msg", "error", "errors", "detail", "textZh", "text", "textEn", "reason"} {
+			if text := messageValue(typed[key]); text != "" {
+				return text
+			}
+		}
+	case map[string]json.RawMessage:
+		for _, key := range []string{"message", "errorMessage", "msg", "detail"} {
+			if raw, ok := typed[key]; ok {
+				var decoded any
+				if json.Unmarshal(raw, &decoded) == nil {
+					if text := messageValue(decoded); text != "" {
+						return text
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func shortText(value string, limit int) string {
+	value = strings.Join(strings.Fields(value), " ")
+	runes := []rune(value)
+	if len(runes) > limit {
+		return string(runes[:limit])
+	}
+	return value
+}
+
+func timeUntil(timestamp float64) time.Duration {
+	seconds := int64(timestamp)
+	nanoseconds := int64((timestamp - float64(seconds)) * float64(time.Second))
+	return time.Until(time.Unix(seconds, nanoseconds))
+}
+
+func minDuration(left, right time.Duration) time.Duration {
+	if left < right {
+		return left
+	}
+	return right
+}

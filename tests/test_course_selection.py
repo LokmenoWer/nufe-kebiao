@@ -1,4 +1,5 @@
 import time
+from datetime import datetime
 
 import pytest
 import requests
@@ -14,10 +15,15 @@ NOW = time.time()
 
 
 def _turn_raw(**changes):
+    start = datetime.fromtimestamp(NOW + 3600, cs.TZ)
+    end = datetime.fromtimestamp(NOW + 7200, cs.TZ)
     value = {
         "id": 1321,
         "name": "2026-2027-2 体育2选课",
-        "selectDateTimeRange": {"startDateTime": "2026-12-09 12:30:00", "endDateTime": "2026-12-10 12:30:00"},
+        "selectDateTimeRange": {
+            "startDateTime": start.strftime("%Y-%m-%d %H:%M:%S"),
+            "endDateTime": end.strftime("%Y-%m-%d %H:%M:%S"),
+        },
         "selectDateTimeText": "2026-12-09 12:30~2026-12-10 12:30",
         "allowEnter": True,
         "limitCount": 1,
@@ -156,6 +162,7 @@ def _running_plan(uid, monkeypatch):
     monkeypatch.setattr(cs, "_session", lambda uid: object())
     monkeypatch.setattr(cs, "_token", lambda uid, session: (session, "token"))
     monkeypatch.setattr(cs, "_save_session", lambda uid, session: None)
+    monkeypatch.setattr(cs, "_selected_lesson", lambda *args: None)
     monkeypatch.setattr(cs.service, "refresh_user", lambda *args, **kwargs: {"ok": True})
     monkeypatch.setattr(cs.service, "request_refresh", lambda uid, reason: None)
     return db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
@@ -186,7 +193,8 @@ def test_network_uncertainty_reconciles_before_retry(uid, monkeypatch):
         raise requests.ConnectionError("connection lost")
 
     monkeypatch.setattr(cs, "_submit", unavailable)
-    monkeypatch.setattr(cs, "_selected", lambda *args: args[-1] == 1)
+    selected = iter([None, 1])
+    monkeypatch.setattr(cs, "_selected_lesson", lambda *args: next(selected) and args[-1][0])
     monkeypatch.setattr(cs, "_wait_result", lambda *args: pytest.fail("不应查询不存在的请求编号"))
     cs._execute(row)
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
@@ -195,7 +203,7 @@ def test_network_uncertainty_reconciles_before_retry(uid, monkeypatch):
     assert calls == [1]
 
 
-def test_network_unknown_does_not_try_next_priority(uid, monkeypatch):
+def test_network_unknown_schedules_retry_without_trying_next_priority(uid, monkeypatch):
     row = _running_plan(uid, monkeypatch)
     calls = []
 
@@ -204,14 +212,150 @@ def test_network_unknown_does_not_try_next_priority(uid, monkeypatch):
         raise requests.ConnectionError("connection lost")
 
     monkeypatch.setattr(cs, "_submit", unavailable)
-    monkeypatch.setattr(cs, "_selected", lambda *args: False)
     monkeypatch.setattr(cs.time, "sleep", lambda seconds: None)
     cs._execute(row)
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
-    assert fresh["status"] == "failed"
+    assert fresh["status"] == "scheduled"
     assert fresh["selected_lesson_id"] is None
-    assert "结果未知" in fresh["last_error"]
-    assert calls == [1, 1]
+    assert fresh["next_attempt_at"] > NOW
+    assert "待确认" in fresh["last_error"]
+    assert calls == [1] * cs.FINAL_RETRIES
+
+
+def test_capacity_failure_automatically_retries_then_succeeds(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch)
+    submissions = []
+    results = iter([
+        {"success": False, "errorMessage": "教学班人数已满"},
+        {"success": False, "errorMessage": "教学班人数已满"},
+        {"success": True},
+    ])
+    monkeypatch.setattr(cs, "_submit", lambda *args: submissions.append(args[4]["lessonAssoc"]) or "request-1")
+    monkeypatch.setattr(cs, "_wait_result", lambda *args: next(results))
+    monkeypatch.setattr(cs.time, "sleep", lambda seconds: None)
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "scheduled"
+    assert fresh["next_attempt_at"] is not None
+    assert fresh["pending_request_id"] is None
+    assert "瑜伽2" in fresh["last_error"] and "人数已满" in fresh["last_error"]
+    assert cs._claim(row["id"], None, manual=False) is None
+
+    monkeypatch.setattr(cs.db, "now", lambda: fresh["next_attempt_at"])
+    claimed = cs._claim(row["id"], None, manual=False)
+    assert claimed["status"] == "running" and claimed["attempts"] == 2
+    cs._execute(claimed)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "success"
+    assert submissions == [1, 2, 1]
+    events = cs._plan(fresh)["events"]
+    assert any(event["status"] == "retryable" and "人数已满" in event["message"] for event in events)
+    assert events[-1]["status"] == "success"
+
+
+def test_session_renewal_polls_same_request_instead_of_resubmitting(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch)
+    submissions = []
+    polls = []
+
+    def submit(*args):
+        submissions.append(args[4]["lessonAssoc"])
+        return "request-1"
+
+    def poll(*args):
+        polls.append(args[-1])
+        if len(polls) == 1:
+            raise cs.jwxt.SessionExpired()
+        return {"success": True}
+
+    monkeypatch.setattr(cs, "_submit", submit)
+    monkeypatch.setattr(cs, "_wait_result", poll)
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "success"
+    assert submissions == [1]
+    assert polls == ["request-1", "request-1"]
+
+
+def test_existing_selection_is_reconciled_before_any_submission(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch)
+    monkeypatch.setattr(cs, "_selected_lesson", lambda *args: args[-1][1])
+    monkeypatch.setattr(cs, "_submit", lambda *args: pytest.fail("已选课程不应重复提交"))
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "success"
+    assert fresh["selected_lesson_id"] == 2
+
+
+def test_saved_pending_request_resumes_after_worker_restart(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch)
+    cs._set_pending(row["id"], 1, "saved-request")
+    row = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    with pytest.raises(cs.SelectionError, match="不能取消"):
+        cs.cancel_plan(uid, row["id"])
+    monkeypatch.setattr(cs, "_submit", lambda *args: pytest.fail("待确认请求不应重新提交"))
+    monkeypatch.setattr(cs, "_wait_result", lambda *args: args[-1] == "saved-request" and {"success": True})
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "success"
+    assert fresh["pending_request_id"] is None
+
+
+def test_setup_network_failure_is_also_automatically_retried(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch)
+    monkeypatch.setattr(cs, "_session", lambda _uid: (_ for _ in ()).throw(requests.ConnectionError("offline")))
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "scheduled"
+    assert fresh["next_attempt_at"] is not None
+    assert "ConnectionError" in fresh["last_error"]
+
+
+def test_all_rejections_keep_retrying_and_preserve_every_school_error(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch)
+    monkeypatch.setattr(cs, "_submit", lambda *args: f"request-{args[4]['lessonAssoc']}")
+    results = iter([
+        {"success": False, "errorMessage": "与已选课程时间冲突"},
+        {"success": False, "errorMessage": "不在选课条件组内"},
+    ])
+    monkeypatch.setattr(cs, "_wait_result", lambda *args: next(results))
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "scheduled"
+    assert fresh["next_attempt_at"] is not None
+    assert "时间冲突" in fresh["last_error"] and "条件组" in fresh["last_error"]
+
+
+def test_wait_result_ignores_pending_payloads(monkeypatch):
+    replies = iter([None, {"success": None}, {"success": False, "errorMessage": "人数已满"}])
+    monkeypatch.setattr(cs, "_api", lambda *args: next(replies))
+    monkeypatch.setattr(cs.time, "sleep", lambda seconds: None)
+    assert cs._wait_result(object(), "token", 1, "request-1")["errorMessage"] == "人数已满"
+
+
+def test_api_preserves_school_error_and_retry_classification():
+    class FakeResponse:
+        def __init__(self, status, body):
+            self.status_code = status
+            self._body = body
+            self.text = ""
+
+        def json(self):
+            return self._body
+
+    class FakeSession:
+        def __init__(self, response):
+            self.response = response
+
+        def request(self, *args, **kwargs):
+            return self.response
+
+    with pytest.raises(cs.SelectionError, match="人数已满") as rejected:
+        cs._api(FakeSession(FakeResponse(400, {"message": {"textZh": "人数已满"}})), "token", "POST", "/add-request")
+    assert rejected.value.retryable is False
+    with pytest.raises(cs.SelectionError, match="稍后") as busy:
+        cs._api(FakeSession(FakeResponse(429, {"errorMessage": "请稍后重试"})), "token", "POST", "/add-request")
+    assert busy.value.retryable is True
 
 
 def test_cancel_and_manual_time_gate(uid, monkeypatch):

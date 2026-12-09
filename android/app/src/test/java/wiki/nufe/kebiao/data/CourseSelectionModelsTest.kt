@@ -33,6 +33,7 @@ class CourseSelectionModelsTest {
         assertNull(plan.selectedLessonId)
         assertEquals("", plan.resultText)
         assertEquals("", plan.lastError)
+        assertNull(plan.nextAttemptAt)
         assertTrue(plan.lessons.isEmpty())
     }
 }

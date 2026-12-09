@@ -28,3 +28,6 @@ android_key/
 /docs/
 .agents/
 /PROJECT.md
+/assistant/dist/
+/assistant/selection-helper.json
+/assistant/selection-helper.log

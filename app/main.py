@@ -37,6 +37,7 @@ from . import (
     presence,
     reloader,
     scheduler,
+    selection_assistant,
     service,
     vpn,
     vpn_tunnel,
@@ -191,7 +192,7 @@ async def validation_exception(_request: Request, _exc: RequestValidationError):
 
 
 def _widget_post(request: Request) -> bool:
-    """小组件交回代抓结果 / 要日历订阅链接、安卓 App 配对：客户端不带 Origin，凭路径里的 token 认人、不用 cookie，
+    """小组件、安卓 App 与本地助手：客户端不带 Origin，凭路径或请求头里的 token 认人、不用 cookie，
     没有 CSRF 的问题。浏览器带了别站的 Origin 仍然拒绝。"""
     path = request.url.path
     return (request.method == "POST" and not request.headers.get("origin")
@@ -199,7 +200,7 @@ def _widget_post(request: Request) -> bool:
                  or (path.startswith("/mobile/") and path.endswith(("/pair", "/upload", "/leave", "/push", "/forget-session")))
                  or (path.startswith("/mobile/") and "/course-selection/" in path)
                  or (path.startswith("/mobile/") and "/vpn/" in path)
-                 or path in _APP_POSTS))
+                 or path.startswith("/assistant/") or path in _APP_POSTS))
 
 
 # 安卓 App 的匿名心跳与协助刷新：不用 cookie，凭随机安装 id / 会话 token 认人，同样没有 CSRF 的问题
@@ -761,6 +762,108 @@ def selection_plan_run(plan_id: int, sess=Depends(csrf_protected)):
     if not result:
         raise HTTPException(409, "计划正在执行或当前状态不可执行")
     return result
+
+
+# ---------- 本地抢课助手 ----------
+
+class AssistantPlanIn(BaseModel):
+    plan_id: int = Field(ge=1)
+
+
+class AssistantPendingIn(AssistantPlanIn):
+    lesson_id: int = Field(ge=1)
+    request_id: str = Field(min_length=1, max_length=256)
+
+
+class AssistantEventIn(AssistantPlanIn):
+    lesson_id: int | None = Field(default=None, ge=1)
+    stage: str = Field(max_length=20)
+    outcome: str = Field(max_length=20)
+    message: str = Field(default="", max_length=500)
+    request_id: str | None = Field(default=None, max_length=256)
+
+
+class AssistantFinishIn(AssistantPlanIn):
+    outcome: str = Field(max_length=20)
+    lesson_id: int | None = Field(default=None, ge=1)
+    message: str = Field(default="", max_length=500)
+    request_id: str | None = Field(default=None, max_length=256)
+
+
+def _assistant_user(request: Request) -> int:
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "bearer":
+        raise HTTPException(401, "缺少本地助手配对令牌")
+    return selection_assistant.authenticate(token)
+
+
+@app.get("/api/course-selection/assistant")
+def selection_assistant_status(sess=Depends(current_session)):
+    return selection_assistant.status(sess["id"])
+
+
+@app.post("/api/course-selection/assistant/package/{platform}")
+def selection_assistant_package(platform: str, sess=Depends(csrf_protected)):
+    content = _selection_result(lambda: selection_assistant.package(sess["id"], platform))
+    return Response(content=content, media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="nufe-selection-helper-{platform}.zip"',
+        "Cache-Control": "no-store",
+    })
+
+
+@app.post("/api/course-selection/assistant/revoke")
+def selection_assistant_revoke(sess=Depends(csrf_protected)):
+    selection_assistant.revoke(sess["id"])
+    return {"ok": True}
+
+
+@app.get("/assistant/ping")
+def assistant_ping(request: Request):
+    uid = _selection_result(lambda: _assistant_user(request))
+    return {"ok": True, "server_time": db.now(), "status": selection_assistant.status(uid)}
+
+
+@app.post("/assistant/claim")
+def assistant_claim(request: Request):
+    uid = _selection_result(lambda: _assistant_user(request))
+    return _selection_result(lambda: selection_assistant.claim(uid))
+
+
+@app.post("/assistant/heartbeat")
+def assistant_heartbeat(body: AssistantPlanIn, request: Request):
+    uid = _selection_result(lambda: _assistant_user(request))
+    _selection_result(lambda: selection_assistant.heartbeat(uid, body.plan_id))
+    return {"ok": True}
+
+
+@app.post("/assistant/pending")
+def assistant_pending(body: AssistantPendingIn, request: Request):
+    uid = _selection_result(lambda: _assistant_user(request))
+    _selection_result(lambda: selection_assistant.pending(uid, body.plan_id, body.lesson_id, body.request_id))
+    return {"ok": True}
+
+
+@app.post("/assistant/pending/clear")
+def assistant_clear_pending(body: AssistantPlanIn, request: Request):
+    uid = _selection_result(lambda: _assistant_user(request))
+    _selection_result(lambda: selection_assistant.clear_pending(uid, body.plan_id))
+    return {"ok": True}
+
+
+@app.post("/assistant/event")
+def assistant_event(body: AssistantEventIn, request: Request):
+    uid = _selection_result(lambda: _assistant_user(request))
+    _selection_result(lambda: selection_assistant.event(
+        uid, body.plan_id, body.lesson_id, body.stage, body.outcome, body.message, body.request_id))
+    return {"ok": True}
+
+
+@app.post("/assistant/finish")
+def assistant_finish(body: AssistantFinishIn, request: Request):
+    uid = _selection_result(lambda: _assistant_user(request))
+    _selection_result(lambda: selection_assistant.finish(
+        uid, body.plan_id, body.outcome, body.lesson_id, body.message, body.request_id))
+    return {"ok": True}
 
 
 # ---------- 凭据 / 账号 ----------

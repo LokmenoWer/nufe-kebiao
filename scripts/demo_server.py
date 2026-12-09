@@ -84,7 +84,7 @@ class DemoFlow:
 
     can_trust_device = True
 
-    def __init__(self, session, username, password, device_id=None, debug_dir=None):
+    def __init__(self, session, username, password, device_id=None, debug_dir=None, skip_captcha_check=False):
         self.session, self.username, self.password = session, username, password
         self.device_id = device_id or cas.new_device_id()
         self.stage, self.qr_status, self.reauth, self._polls = "init", "", {"phone": "138****0000"}, 0

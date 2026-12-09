@@ -117,6 +117,20 @@ def test_upstream_rate_floor():
     assert polite._min_interval(None) == polite.HARD_MIN_INTERVAL
 
 
+def test_selection_burst_uses_dedicated_six_connection_limiter():
+    from app import polite
+    session = polite.PoliteSession()
+    normal = session.get_adapter("https://jwxt.nufe.edu.cn")
+    session.enable_selection_burst()
+    burst = session.get_adapter("https://jwxt.nufe.edu.cn")
+    assert normal.selection is False
+    assert burst.selection is True
+    assert burst is not normal
+    assert polite.SELECTION_MAX_CONCURRENCY == 6
+    assert polite.SELECTION_MIN_INTERVAL == 0.08
+    assert polite._selection_slots is not polite._slots
+
+
 def test_reauth_url_must_stay_on_auth_host():
     html = "<script>'https://evil.example/reAuthSubmit.do'</script>"
     url = "https://authserver.nufe.edu.cn/authserver/reAuthCheck/reAuthLoginView.do?isMultifactor=true"

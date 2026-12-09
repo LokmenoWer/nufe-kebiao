@@ -155,7 +155,7 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit, onOpenVpnSettings:
         if (!hosted) return@LaunchedEffect
         while (true) {
             delay(3000)
-            if (plans.any { it.status == "running" }) loadPlans()
+            if (plans.any { it.status == "running" || (it.status == "scheduled" && it.nextAttemptAt != null) }) loadPlans()
         }
     }
 
@@ -398,10 +398,17 @@ private fun SelectionPlanCard(plan: SelectionPlan, onRun: () -> Unit, onCancel: 
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(plan.turnName, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Tag(selectionStatus(plan.status), if (plan.status == "failed") WarmOrange else MaterialTheme.colorScheme.primary)
+            Tag(
+                if (plan.status == "scheduled" && plan.nextAttemptAt != null) "等待自动重试" else selectionStatus(plan.status),
+                if (plan.status == "failed") WarmOrange else MaterialTheme.colorScheme.primary,
+            )
         }
         Spacer(Modifier.height(5.dp))
         Hint("${selectionTime(plan.startAt)} 开始 · 第 ${plan.attempts} 次执行")
+        plan.nextAttemptAt?.let {
+            Spacer(Modifier.height(4.dp))
+            Text("将于 ${selectionTime(it)} 自动重试，无需保持 App 在线", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
+        }
         Spacer(Modifier.height(7.dp))
         plan.lessons.forEachIndexed { index, lesson ->
             Text(
@@ -468,7 +475,7 @@ private fun selectionStatus(status: String) = when (status) {
     "scheduled" -> "待到点执行"
     "running" -> "正在抢课"
     "success" -> "选课成功"
-    "failed" -> "未选中"
+    "failed" -> "执行失败"
     "cancelled" -> "已取消"
     else -> status
 }

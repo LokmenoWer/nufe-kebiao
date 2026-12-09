@@ -65,6 +65,7 @@ _RELOAD_ORDER = (
     "app.notify",
     "app.service",
     "app.course_selection",
+    "app.selection_assistant",
     "app.scheduler",
     "app.assist",
     "app.admin",

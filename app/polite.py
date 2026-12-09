@@ -1,7 +1,8 @@
-"""对学校服务器"克制"的 HTTP 会话：全站每秒最多 3 次请求 + 并发上限 + 少量随机抖动。
+"""对学校服务器"克制"的 HTTP 会话：普通请求限速，选课执行使用独立的短时高速限流。
 
 所有发往 authserver / jwxt 的请求（包括重定向的每一跳）都经过 _PoliteAdapter.send()，
-因此这里是唯一的节流点；名额按单跳占用，重定向时不会嵌套申请。另外按学校的反应自适应放慢：
+因此这里是唯一的节流点；名额按单跳占用，重定向时不会嵌套申请。普通链路全站每秒最多 3 次，
+选课执行器调用 enable_selection_burst() 后使用独立的 6 并发、约每秒 12 次请求。两类链路都会按学校反应放慢：
 - 429 / 503 带 Retry-After：全站暂停到指定时间（上限 10 分钟）；不带则暂停 30 秒；
 - 5xx / 超时 / 连接失败：在最小间隔上再加一段惩罚间隔，连续出错翻倍（上限 60 秒），正常响应后逐步减半。
 暂停期间后台刷新直接让路；交互请求最多等 INTERACTIVE_MAX_WAIT 秒，再久就报“学校繁忙”。
@@ -37,6 +38,9 @@ def _env_number(name: str, default: float, *, integer: bool = False) -> float:
 
 
 MAX_CONCURRENCY = int(_env_number("UPSTREAM_MAX_CONCURRENCY", 2, integer=True))
+SELECTION_MAX_CONCURRENCY = 6
+SELECTION_MIN_INTERVAL = 0.08
+SELECTION_JITTER = 0.02
 HARD_MIN_INTERVAL = 1 / 3  # 秒：任意两次请求的发起间隔下限，即全站每秒最多 3 次
 
 
@@ -58,8 +62,12 @@ _slots: threading.BoundedSemaphore = (
     else threading.BoundedSemaphore(MAX_CONCURRENCY)
 )
 _prev_concurrency = MAX_CONCURRENCY
+_selection_slots: threading.BoundedSemaphore = globals().get("_selection_slots") or threading.BoundedSemaphore(
+    SELECTION_MAX_CONCURRENCY)
 _pace_lock: threading.Lock = globals().get("_pace_lock") or threading.Lock()
 _last_request_at: float = globals().get("_last_request_at", 0.0)
+_selection_pace_lock: threading.Lock = globals().get("_selection_pace_lock") or threading.Lock()
+_selection_last_request_at: float = globals().get("_selection_last_request_at", 0.0)
 
 # 交互请求（登录、手动刷新、验证码）占用上游时，后台刷新让路
 _role: contextvars.ContextVar[str] = (
@@ -155,9 +163,10 @@ def interactive_waiting() -> bool:
         return _interactive_waiters > 0
 
 
-def _pace(interactive: bool) -> None:
-    global _last_request_at
-    with _pace_lock:  # 持锁等待：所有线程的请求按发起时刻严格排队
+def _pace(interactive: bool, selection: bool = False) -> None:
+    global _last_request_at, _selection_last_request_at
+    lock = _selection_pace_lock if selection else _pace_lock
+    with lock:  # 持锁等待：所有线程的请求按发起时刻严格排队
         with _health_lock:
             penalty, resume_at = _penalty, _cooldown_until
         # 排队期间别人可能刚撞上 429：不能持锁陪睡到暂停结束
@@ -166,6 +175,16 @@ def _pace(interactive: bool) -> None:
             raise UpstreamYield()
         if pause > INTERACTIVE_MAX_WAIT:
             raise UpstreamCooldown(math.ceil(pause))
+        if selection:
+            target = max(
+                _selection_last_request_at + SELECTION_MIN_INTERVAL + min(penalty, 1.0) +
+                random.uniform(0, SELECTION_JITTER),
+                resume_at,
+            )
+            while (remaining := target - time.monotonic()) > 0:
+                time.sleep(remaining)
+            _selection_last_request_at = time.monotonic()
+            return
         target = max(_last_request_at + MIN_INTERVAL + penalty + random.uniform(0, JITTER), resume_at)
         while (remaining := target - time.monotonic()) > 0:
             time.sleep(remaining)
@@ -175,13 +194,18 @@ def _pace(interactive: bool) -> None:
 class _PoliteAdapter(HTTPAdapter):
     """单跳网络请求：占名额、排队限速、记录健康度。每跳结束即释放名额。"""
 
+    def __init__(self, *args, selection: bool = False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.selection = selection
+
     def send(self, request, **kwargs):  # type: ignore[override]
         interactive = _role.get() != "background"
-        with _slots:
+        slots = _selection_slots if self.selection else _slots
+        with slots:
             # 拿到名额后再看一眼：等待期间可能来了交互请求
             if not interactive and interactive_waiting():
                 raise UpstreamYield()
-            _pace(interactive)  # 可能抛 UpstreamCooldown，不算连接失败
+            _pace(interactive, self.selection)  # 可能抛 UpstreamCooldown，不算连接失败
             try:
                 r = super().send(request, **kwargs)
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
@@ -200,6 +224,10 @@ class PoliteSession(requests.Session):
             "User-Agent": USER_AGENT,
             "Accept-Language": "zh-CN,zh;q=0.9",
         })
+
+    def enable_selection_burst(self) -> None:
+        self.mount("https://", _PoliteAdapter(selection=True))
+        self.mount("http://", _PoliteAdapter(selection=True))
 
     def send(self, request, **kwargs):  # type: ignore[override]
         # Session.request() 总会传 timeout=None，setdefault 不顶用

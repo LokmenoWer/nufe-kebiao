@@ -1,0 +1,145 @@
+import io
+import json
+import time
+import zipfile
+
+import pytest
+from fastapi import Response
+from fastapi.testclient import TestClient
+
+from app import course_selection as cs
+from app import crypto, db
+from app import selection_assistant as sa
+from app.main import app
+from app.security import create_session
+
+NOW = time.time()
+
+
+@pytest.fixture()
+def uid():
+    db.init()
+    with db.tx() as c:
+        c.execute("DELETE FROM users")
+        return c.execute("INSERT INTO users(student_id,created_at) VALUES('2120250000',?)", (NOW,)).lastrowid
+
+
+def _package(uid, tmp_path, monkeypatch):
+    dist = tmp_path / "assistant" / "dist"
+    dist.mkdir(parents=True, exist_ok=True)
+    (dist / "selection-helper-linux-amd64").write_bytes(b"portable-binary")
+    monkeypatch.setattr(sa, "ROOT", tmp_path)
+    monkeypatch.setattr(sa, "PUBLIC_BASE_URL", "https://testserver")
+    content = sa.package(uid, "linux-amd64")
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        assert set(archive.namelist()) == {"selection-helper", "selection-helper.json", "使用说明.txt", "启动助手.command"}
+        assert archive.read("selection-helper") == b"portable-binary"
+        return json.loads(archive.read("selection-helper.json"))
+
+
+def _plan(uid):
+    payload = {"turn_name": "体育2选课", "lessons": [
+        {"id": 1, "name": "瑜伽2", "request": {"lessonAssoc": 1, "virtualCost": None, "scheduleGroupAssoc": 11}},
+    ]}
+    with db.tx() as c:
+        c.execute("UPDATE users SET enc_cookies=? WHERE id=?", (crypto.encrypt_json([
+            {"name": "SESSION", "value": "school-session", "domain": "jwxt.nufe.edu.cn", "path": "/", "secure": True},
+        ], "cookies", uid), uid))
+        return c.execute("""INSERT INTO selection_plans(
+            user_id,student_assoc,turn_id,semester_id,start_at,end_at,payload_json,status,attempts,created_at,updated_at)
+            VALUES(?,122385,1321,181,?,?,?,'scheduled',0,?,?)""",
+            (uid, NOW - 10, NOW + 1000, crypto.encrypt_json(payload, "selection_plan", uid), NOW, NOW)).lastrowid
+
+
+def test_package_authenticates_and_rotates_token(uid, tmp_path, monkeypatch):
+    first = _package(uid, tmp_path, monkeypatch)
+    assert first["workers"] == 6 and first["requests_per_second"] == 12
+    assert sa.authenticate(first["token"]) == uid
+    assert sa.status(uid)["enabled"] is True
+    second = _package(uid, tmp_path, monkeypatch)
+    with pytest.raises(sa.cs.SelectionError, match="配对已失效"):
+        sa.authenticate(first["token"])
+    assert sa.authenticate(second["token"]) == uid
+    sa.revoke(uid)
+    with pytest.raises(sa.cs.SelectionError, match="配对已失效"):
+        sa.authenticate(second["token"])
+
+
+def test_web_download_returns_personalized_zero_dependency_zip(uid, tmp_path, monkeypatch):
+    client = TestClient(app)
+    response = Response()
+    csrf = create_session(response, uid, keep_login=False)
+    cookie = response.headers["set-cookie"].split(";", 1)[0]
+    name, value = cookie.split("=", 1)
+    client.cookies.set(name, value)
+    dist = tmp_path / "assistant" / "dist"
+    dist.mkdir(parents=True)
+    (dist / "selection-helper-windows-amd64.exe").write_bytes(b"windows-binary")
+    monkeypatch.setattr(sa, "ROOT", tmp_path)
+    monkeypatch.setattr(sa, "PUBLIC_BASE_URL", "https://testserver")
+    response = client.post("/api/course-selection/assistant/package/windows-amd64",
+                           headers={"Origin": "http://testserver", "X-CSRF-Token": csrf})
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert archive.read("selection-helper.exe") == b"windows-binary"
+        config = json.loads(archive.read("selection-helper.json"))
+    assert config["server"] == "https://testserver"
+    assert sa.authenticate(config["token"]) == uid
+
+
+def test_claim_resume_and_finish_round_trip(uid, monkeypatch):
+    plan_id = _plan(uid)
+    monkeypatch.setattr(sa.service, "request_refresh", lambda *args: None)
+    claimed = sa.claim(uid)
+    assert claimed["plan"]["id"] == plan_id
+    assert claimed["plan"]["lessons"][0]["request"]["lessonAssoc"] == 1
+    assert claimed["cookies"][0]["name"] == "SESSION"
+    assert sa.claim(uid)["plan"] is None
+
+    sa.heartbeat(uid, plan_id)
+    sa.pending(uid, plan_id, 1, "request-1")
+    sa.event(uid, plan_id, 1, "submit", "accepted", "学校已受理", "request-1")
+    sa.finish(uid, plan_id, "retry", None, "结果待确认", "request-1")
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
+    assert fresh["status"] == "scheduled" and fresh["pending_request_id"] == "request-1"
+
+    monkeypatch.setattr(db, "now", lambda: fresh["next_attempt_at"])
+    resumed = sa.claim(uid)
+    assert resumed["plan"]["pending_request_id"] == "request-1"
+    sa.finish(uid, plan_id, "success", 1, "已选中 瑜伽2", "request-1")
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
+    assert fresh["status"] == "success" and fresh["selected_lesson_id"] == 1
+    assert fresh["pending_request_id"] is None
+
+
+def test_online_assistant_has_priority_and_server_resumes_after_timeout(uid, monkeypatch):
+    plan_id = _plan(uid)
+    claimed = []
+    cs._stop.clear()
+    monkeypatch.setattr(cs, "enqueue", lambda plan_id: claimed.append(plan_id) or {"id": plan_id})
+    with db.tx() as c:
+        c.execute("UPDATE users SET selection_assistant_last_seen=? WHERE id=?", (NOW, uid))
+    assert cs.run_due() == 0 and claimed == []
+    with db.tx() as c:
+        c.execute("UPDATE users SET selection_assistant_last_seen=? WHERE id=?",
+                  (NOW - cs.ASSISTANT_ONLINE_SECONDS - 1, uid))
+    assert cs.run_due() == 1 and claimed == [plan_id]
+
+
+def test_assistant_api_requires_bearer_and_claims_owned_plan(uid, monkeypatch):
+    plan_id = _plan(uid)
+    client = TestClient(app)
+    assert client.post("/assistant/claim", json={}).status_code == 401
+    monkeypatch.setattr(sa, "package", lambda user, platform: b"zip")
+    token = sa.TOKEN_PREFIX + "a" * 43
+    with db.tx() as c:
+        c.execute("UPDATE users SET selection_assistant_hash=?,selection_assistant_at=? WHERE id=?",
+                  (sa._hash(token), NOW, uid))
+    response = client.post("/assistant/claim", headers={"Authorization": f"Bearer {token}"}, json={})
+    assert response.status_code == 200
+    assert response.json()["plan"]["id"] == plan_id
+    with db.tx() as c:
+        other = c.execute("INSERT INTO users(student_id,created_at) VALUES('2120250001',?)", (NOW,)).lastrowid
+    with pytest.raises(sa.cs.SelectionError, match="其他执行器"):
+        sa.heartbeat(other, plan_id)

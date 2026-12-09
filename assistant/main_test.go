@@ -1,0 +1,185 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestMessageAndResultParsing(t *testing.T) {
+	value := map[string]any{"errorMessage": map[string]any{"textZh": "教学班人数已满"}}
+	if got := messageValue(value); got != "教学班人数已满" {
+		t.Fatalf("unexpected message: %q", got)
+	}
+	for _, raw := range []string{"", "null", "0", "false", `"0"`} {
+		if !successfulResult(json.RawMessage(raw)) {
+			t.Fatalf("result %q should be successful", raw)
+		}
+	}
+	if successfulResult(json.RawMessage("40001")) {
+		t.Fatal("business error must not be accepted")
+	}
+	for _, value := range []any{true, float64(1), "1", "true"} {
+		if !successValue(value) {
+			t.Fatalf("success value %#v was rejected", value)
+		}
+	}
+}
+
+func TestConfigIsPortableAndSafetyCapped(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "selection-helper.json")
+	raw := `{"server":"https://example.com/","token":"secret","workers":100,"requests_per_second":100}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Server != "https://example.com" || config.Workers != 6 || config.RequestsPerSecond != 12 {
+		t.Fatalf("unexpected config: %+v", config)
+	}
+	if config.RetryMilliseconds != 200 || config.PollMilliseconds != 250 {
+		t.Fatalf("unexpected timing config: %+v", config)
+	}
+}
+
+func TestSchoolSubmitAndPendingResult(t *testing.T) {
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "jwt" {
+			t.Errorf("missing school token")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/add-request":
+			if r.Method != http.MethodPost {
+				t.Errorf("unexpected method: %s", r.Method)
+			}
+			body, _ := io.ReadAll(r.Body)
+			var payload map[string]any
+			if err := json.Unmarshal(body, &payload); err != nil {
+				t.Error(err)
+			}
+			if payload["studentAssoc"] != float64(1) || payload["courseSelectTurnAssoc"] != float64(2) {
+				t.Errorf("unexpected payload: %s", body)
+			}
+			_, _ = w.Write([]byte(`{"result":0,"data":"request-1"}`))
+		case "/add-drop-response/1/request-1":
+			if polls.Add(1) == 1 {
+				_, _ = w.Write([]byte(`{"result":0,"data":null}`))
+			} else {
+				_, _ = w.Write([]byte(`{"result":0,"data":{"success":true}}`))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	worker := &Worker{config: Config{RequestsPerSecond: 12, PollMilliseconds: 0}, sem: make(chan struct{}, 6)}
+	school := &School{
+		worker:    worker,
+		plan:      &Plan{StudentID: 1, TurnID: 2},
+		client:    server.Client(),
+		base:      server.URL,
+		authToken: "jwt",
+	}
+	lesson := &Lesson{ID: 3, Request: map[string]any{"lessonAssoc": 3, "scheduleGroupAssoc": 4, "virtualCost": nil}}
+	requestID, err := school.submit(lesson)
+	if err != nil || requestID != "request-1" {
+		t.Fatalf("submit failed: %q %v", requestID, err)
+	}
+	result, err := school.result(requestID)
+	if err != nil || !successValue(result["success"]) {
+		t.Fatalf("result failed: %#v %v", result, err)
+	}
+	if polls.Load() != 2 {
+		t.Fatalf("expected pending response to be polled twice, got %d", polls.Load())
+	}
+}
+
+func TestServerRPCUsesBearerConfig(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/assistant/claim" || r.Header.Get("Authorization") != "Bearer test-token" {
+			t.Errorf("unexpected request: %s %s", r.URL.Path, r.Header.Get("Authorization"))
+		}
+		_, _ = w.Write([]byte(`{"plan":null,"server_time":1}`))
+	}))
+	defer server.Close()
+	worker := &Worker{config: Config{Server: server.URL, Token: "test-token"}, http: server.Client()}
+	var claim Claim
+	if err := worker.rpc("claim", map[string]any{}, &claim); err != nil {
+		t.Fatal(err)
+	}
+	if claim.Plan != nil || claim.ServerTime != 1 {
+		t.Fatalf("unexpected claim: %+v", claim)
+	}
+}
+
+func TestSchoolRunRetriesUntilSuccess(t *testing.T) {
+	var submissions atomic.Int32
+	token := strings.Repeat("a", 100) + ".bbb.ccc"
+	schoolServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/entry":
+			_, _ = w.Write([]byte(`<script>location='course-selection/?token=` + token + `'</script>`))
+		case "/selected-lessons/2/1":
+			_, _ = w.Write([]byte(`{"result":0,"data":[]}`))
+		case "/add-request":
+			submissions.Add(1)
+			_, _ = w.Write([]byte(`{"result":0,"data":"request-1"}`))
+		case "/add-drop-response/1/request-1":
+			if submissions.Load() == 1 {
+				_, _ = w.Write([]byte(`{"result":0,"data":{"success":false,"errorMessage":{"textZh":"人数已满"}}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"result":0,"data":{"success":true}}`))
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer schoolServer.Close()
+	var mu sync.Mutex
+	outcomes := []string{}
+	rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/assistant/finish" {
+			var input map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&input)
+			mu.Lock()
+			outcomes = append(outcomes, input["outcome"].(string))
+			mu.Unlock()
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer rpcServer.Close()
+	worker := &Worker{
+		config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000, PollMilliseconds: 0, RetryMilliseconds: 200},
+		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6),
+	}
+	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, StartAt: 0, EndAt: float64(time.Now().Add(10 * time.Second).Unix()), Lessons: []Lesson{{
+		ID: 3, Name: "瑜伽2", Request: map[string]any{"lessonAssoc": 3, "scheduleGroupAssoc": 4, "virtualCost": nil},
+	}}}
+	for range 2 {
+		school := &School{worker: worker, plan: plan, client: schoolServer.Client(), entry: schoolServer.URL + "/entry", base: schoolServer.URL}
+		school.run(context.Background())
+	}
+	if submissions.Load() != 2 {
+		t.Fatalf("expected two automatic submissions, got %d", submissions.Load())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(outcomes) != 2 || outcomes[0] != "retry" || outcomes[1] != "success" {
+		t.Fatalf("unexpected outcomes: %#v", outcomes)
+	}
+}

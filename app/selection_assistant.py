@@ -1,0 +1,191 @@
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import re
+import secrets
+import zipfile
+from urllib.parse import urlparse
+
+from . import course_selection as cs
+from . import db, service
+from .config import PUBLIC_BASE_URL, ROOT
+
+TOKEN_PREFIX = "nsa_"
+TOKEN_RE = re.compile(r"nsa_[A-Za-z0-9_-]{40,50}")
+PLATFORMS = {
+    "windows-amd64": ("selection-helper-windows-amd64.exe", "selection-helper.exe"),
+    "macos-arm64": ("selection-helper-macos-arm64", "selection-helper"),
+    "macos-amd64": ("selection-helper-macos-amd64", "selection-helper"),
+    "linux-amd64": ("selection-helper-linux-amd64", "selection-helper"),
+    "linux-arm64": ("selection-helper-linux-arm64", "selection-helper"),
+}
+README = """南财课表本地抢课助手
+
+1. 解压本压缩包。
+2. 保持 selection-helper.json 与程序在同一目录。
+3. Windows 双击 selection-helper.exe；macOS/Linux 可运行“启动助手.command”，或在终端进入本目录后执行 ./selection-helper。
+4. 程序运行期间会持续领取并执行你的抢课计划，关闭窗口即可停止。
+5. 停止后服务器会在短时间内恢复执行；选课成功或批次结束后可删除本目录。
+
+注意：配置包含个人访问令牌，不要分享或上传。每次下载新配对包都会作废旧令牌。
+本助手使用本机网络直连学校；如果学校仅允许内网访问，请连接学校 VPN 后再运行。
+macOS 如提示无法打开，请右键程序或“启动助手.command”选择“打开”。程序不需要 Python、Go、Java 或浏览器驱动。
+"""
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def authenticate(token: str) -> int:
+    if not TOKEN_RE.fullmatch(token):
+        raise cs.SelectionError("本地助手配对已失效，请重新下载配对包", 401)
+    row = db.connect().execute("SELECT id,selection_assistant_last_seen FROM users WHERE selection_assistant_hash=?",
+                               (_hash(token),)).fetchone()
+    if not row:
+        raise cs.SelectionError("本地助手配对已失效，请重新下载配对包", 401)
+    now = db.now()
+    if row["selection_assistant_last_seen"] is None or now - row["selection_assistant_last_seen"] > 30:
+        with db.tx() as c:
+            c.execute("UPDATE users SET selection_assistant_last_seen=? WHERE id=?", (now, row["id"]))
+    return row["id"]
+
+
+def status(uid: int) -> dict:
+    row = db.connect().execute("""SELECT selection_assistant_at,selection_assistant_last_seen
+                               FROM users WHERE id=?""", (uid,)).fetchone()
+    return {
+        "enabled": bool(row and row["selection_assistant_at"]),
+        "paired_at": row["selection_assistant_at"] if row else None,
+        "last_seen_at": row["selection_assistant_last_seen"] if row else None,
+    }
+
+
+def revoke(uid: int) -> None:
+    with db.tx() as c:
+        c.execute("""UPDATE users SET selection_assistant_hash=NULL,selection_assistant_at=NULL,
+                     selection_assistant_last_seen=NULL WHERE id=?""", (uid,))
+
+
+def package(uid: int, platform: str) -> bytes:
+    public = urlparse(PUBLIC_BASE_URL)
+    if public.scheme != "https" and public.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise cs.SelectionError("本地助手传输学校会话，必须先将本站配置为 HTTPS", 409)
+    if platform not in PLATFORMS:
+        raise cs.SelectionError("不支持的助手平台", 404)
+    filename, executable = PLATFORMS[platform]
+    path = ROOT / "assistant" / "dist" / filename
+    if not path.is_file():
+        raise cs.SelectionError("该平台的助手尚未构建，请先运行 assistant/build.sh", 503)
+    token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+    now = db.now()
+    with db.tx() as c:
+        changed = c.execute("""UPDATE users SET selection_assistant_hash=?,selection_assistant_at=?,
+                             selection_assistant_last_seen=NULL WHERE id=?""", (_hash(token), now, uid)).rowcount
+    if not changed:
+        raise cs.SelectionError("本站登录态已失效，请重新登录", 401)
+    config = {
+        "server": PUBLIC_BASE_URL,
+        "token": token,
+        "workers": 6,
+        "requests_per_second": 12,
+        "retry_milliseconds": 200,
+        "poll_milliseconds": 250,
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.write(path, executable)
+        archive.writestr("selection-helper.json", json.dumps(config, ensure_ascii=False, indent=2))
+        archive.writestr("使用说明.txt", README)
+        if not platform.startswith("windows"):
+            launcher = zipfile.ZipInfo("启动助手.command")
+            launcher.external_attr = 0o100755 << 16
+            archive.writestr(launcher, "#!/bin/bash\ncd \"$(dirname \"$0\")\"\nexec ./selection-helper\n")
+    return buffer.getvalue()
+
+
+def _running_plan(uid: int, plan_id: int):
+    row = db.connect().execute("SELECT * FROM selection_plans WHERE id=? AND user_id=?", (plan_id, uid)).fetchone()
+    if not row or row["status"] != "running":
+        raise cs.SelectionError("计划已由其他执行器接管或已经结束", 409)
+    return row
+
+
+def claim(uid: int) -> dict:
+    now = db.now()
+    rows = db.connect().execute("""SELECT id FROM selection_plans WHERE user_id=? AND status='scheduled'
+                                AND start_at<=? AND end_at>=? AND (next_attempt_at IS NULL OR next_attempt_at<=?)
+                                ORDER BY start_at,id LIMIT 1""", (uid, now + cs.PREPARE_SECONDS, now, now)).fetchall()
+    if not rows:
+        return {"plan": None, "server_time": now}
+    row = cs._claim(rows[0]["id"], uid, manual=False)
+    if not row:
+        return {"plan": None, "server_time": now}
+    try:
+        payload = cs._payload(row)
+        cookies = service._stored_cookies(uid)
+        if not cookies:
+            raise cs.SelectionError("学校登录态已失效，请重新登录", 401)
+    except Exception:
+        cs._finish(row["id"], "failed", message="本地助手无法读取计划或学校登录态")
+        raise
+    return {
+        "plan": {
+            "id": row["id"], "student_id": row["student_assoc"], "turn_id": row["turn_id"],
+            "semester_id": row["semester_id"], "start_at": row["start_at"], "end_at": row["end_at"],
+            "attempts": row["attempts"], "pending_lesson_id": row["pending_lesson_id"],
+            "pending_request_id": row["pending_request_id"], "lessons": payload.get("lessons") or [],
+        },
+        "cookies": cookies,
+        "entry_url": cs.ENTRY_URL,
+        "api_base": cs.API_BASE,
+        "server_time": now,
+    }
+
+
+def heartbeat(uid: int, plan_id: int) -> None:
+    _running_plan(uid, plan_id)
+    cs._touch_running(plan_id)
+
+
+def pending(uid: int, plan_id: int, lesson_id: int, request_id: str) -> None:
+    _running_plan(uid, plan_id)
+    if not request_id or len(request_id) > 256:
+        raise cs.SelectionError("学校请求编号格式不正确", 422)
+    cs._set_pending(plan_id, lesson_id, request_id)
+
+
+def clear_pending(uid: int, plan_id: int) -> None:
+    _running_plan(uid, plan_id)
+    cs._clear_pending(plan_id)
+
+
+def event(uid: int, plan_id: int, lesson_id: int | None, stage: str, outcome: str,
+          message: str, request_id: str | None) -> None:
+    _running_plan(uid, plan_id)
+    if stage not in ("submit", "poll", "result", "reconcile", "schedule", "internal"):
+        raise cs.SelectionError("事件阶段不正确", 422)
+    if outcome not in ("started", "accepted", "resume", "success", "retryable", "rejected", "retry", "failed"):
+        raise cs.SelectionError("事件状态不正确", 422)
+    cs._record_event(plan_id, stage, outcome, lesson_id=lesson_id, message=message, request_id=request_id)
+
+
+def finish(uid: int, plan_id: int, outcome: str, lesson_id: int | None, message: str,
+           request_id: str | None) -> None:
+    row = _running_plan(uid, plan_id)
+    if outcome == "retry":
+        cs._retry(plan_id, message or "本地助手将持续自动重试")
+    elif outcome == "failed":
+        cs._record_event(plan_id, "result", "failed", lesson_id=lesson_id, message=message, request_id=request_id)
+        cs._finish(plan_id, "failed", message=message or "本地助手执行失败")
+    elif outcome == "success":
+        lesson = next((item for item in cs._payload(row).get("lessons") or [] if item["id"] == lesson_id), None)
+        if not lesson:
+            raise cs.SelectionError("成功志愿不属于当前计划", 422)
+        cs._record_event(plan_id, "result", "success", lesson_id=lesson_id, message="选课成功", request_id=request_id)
+        cs._finish(plan_id, "success", lesson_id=lesson_id, message=message or f"已选中 {lesson['name']}")
+        service.request_refresh(uid, "本地助手抢课成功")
+    else:
+        raise cs.SelectionError("完成状态不正确", 422)
