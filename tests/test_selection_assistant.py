@@ -134,24 +134,25 @@ def test_multiple_course_finish_reports_continue_until_all_selected(uid, monkeyp
 def test_first_choice_monitor_is_claimable_only_by_assistant(uid, monkeypatch):
     plan_id = _plan(uid, monitor_first=True, auto_drop=True)
     monkeypatch.setattr(sa.service, "request_refresh", lambda *args: None)
-    claimed = sa.claim(uid, ["multiple", "auto_drop"])
+    claimed = sa.claim(uid, ["multiple", "auto_drop", "seat_swap"])
     assert claimed["plan"]["monitor_first"] is True
     assert sa.finish(uid, plan_id, "success", 2, "已选中 网球2", "request-2")["continue"] is False
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
     assert fresh["status"] == "monitoring" and cs._selected_ids(fresh) == {2}
     assert cs._claim(plan_id, uid, manual=False) is None
 
-    claimed = sa.claim(uid, ["multiple", "auto_drop"])
+    claimed = sa.claim(uid, ["multiple", "auto_drop", "seat_swap"])
     assert claimed["plan"]["selected_lesson_ids"] == [2]
     assert sa.finish(uid, plan_id, "retry", None, "继续监控", None)["continue"] is False
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
     assert fresh["status"] == "monitoring"
     next_at = fresh["next_attempt_at"]
     monkeypatch.setattr(db, "now", lambda: next_at)
-    assert sa.claim(uid, ["multiple", "auto_drop"])["plan"]["id"] == plan_id
+    assert sa.claim(uid, ["multiple", "auto_drop", "seat_swap"])["plan"]["id"] == plan_id
     assert sa.finish(uid, plan_id, "dropped", 2, "已退掉 网球2", "drop-2")["continue"] is True
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
     assert fresh["status"] == "running" and cs._selected_ids(fresh) == set() and fresh["monitor_started"] == 1
+    assert fresh["recovery_lesson_id"] == 2
     sa.finish(uid, plan_id, "success", 1, "已选中 瑜伽2", "request-1")
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
     assert fresh["status"] == "success" and cs._selected_ids(fresh) == {1}
@@ -168,6 +169,24 @@ def test_legacy_assistant_skips_new_plan_and_server_can_execute(uid, monkeypatch
         c.execute("UPDATE users SET selection_assistant_last_seen=? WHERE id=?", (NOW, uid))
     assert cs.run_due() == 1 and claimed == [plan_id]
     assert sa.claim(uid, ["multiple", "auto_drop"])["plan"]["id"] == plan_id
+
+
+def test_manually_removed_fallback_is_not_auto_restored(uid, monkeypatch):
+    plan_id = _plan(uid, monitor_first=True, auto_drop=True)
+    monkeypatch.setattr(sa.service, "request_refresh", lambda *args: None)
+    sa.claim(uid, ["seat_swap"])
+    sa.finish(uid, plan_id, "success", 2, "已选中 网球2", "request-2")
+    sa.claim(uid, ["seat_swap"])
+    assert sa.finish(uid, plan_id, "removed", 2, "用户已手动退选", None)["continue"] is True
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
+    assert cs._selected_ids(fresh) == set() and fresh["recovery_lesson_id"] is None
+
+
+def test_old_assistant_cannot_execute_seat_swap_without_restore_support(uid):
+    plan_id = _plan(uid, monitor_first=True, auto_drop=True)
+    assert sa.claim(uid, ["multiple", "monitor_first", "auto_drop"])["plan"] is None
+    claimed = sa.claim(uid, ["multiple", "monitor_first", "auto_drop", "seat_swap"])
+    assert claimed["plan"]["id"] == plan_id
 
 
 def test_online_assistant_has_priority_and_server_resumes_after_timeout(uid, monkeypatch):

@@ -17,6 +17,8 @@ import (
 	"time"
 )
 
+func testLimit(value int) *int { return &value }
+
 func TestMessageAndResultParsing(t *testing.T) {
 	value := map[string]any{"errorMessage": map[string]any{"textZh": "教学班人数已满"}}
 	if got := messageValue(value); got != "教学班人数已满" {
@@ -305,7 +307,7 @@ func TestSchoolRunMonitorsFirstChoiceAfterFallback(t *testing.T) {
 		if r.URL.Path == "/assistant/finish" {
 			var input map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&input)
-			continueRun = input["outcome"] == "dropped"
+			continueRun = input["outcome"] == "removed"
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "continue": continueRun})
 	}))
@@ -339,6 +341,8 @@ func TestSchoolMonitorWaitsForFallbackDrop(t *testing.T) {
 		switch r.URL.Path {
 		case "/selected-lessons/2/1":
 			_, _ = w.Write([]byte(`{"result":0,"data":[{"id":2}]}`))
+		case "/std-count":
+			_, _ = w.Write([]byte(`{"result":0,"data":{"1":"0-0"}}`))
 		case "/drop-predicate":
 			_, _ = w.Write([]byte(`{"result":0,"data":"drop-1"}`))
 		case "/predicate-response/1/drop-1":
@@ -369,7 +373,7 @@ func TestSchoolMonitorWaitsForFallbackDrop(t *testing.T) {
 		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6),
 	}
 	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, StartAt: 0, EndAt: float64(time.Now().Add(10 * time.Second).Unix()), MonitorFirst: true, AutoDrop: true, SelectedLessonIDs: []int{2}, Lessons: []Lesson{
-		{ID: 1, Name: "瑜伽2", Request: map[string]any{"lessonAssoc": 1}},
+		{ID: 1, Name: "瑜伽2", LimitCount: testLimit(1), Request: map[string]any{"lessonAssoc": 1}},
 		{ID: 2, Name: "网球2", Request: map[string]any{"lessonAssoc": 2}},
 	}}
 	school := &School{worker: worker, plan: plan, client: schoolServer.Client(), base: schoolServer.URL, authToken: "jwt"}
@@ -377,7 +381,7 @@ func TestSchoolMonitorWaitsForFallbackDrop(t *testing.T) {
 	if submissions.Load() != 0 {
 		t.Fatalf("fallback must be dropped before submitting, got %d submissions", submissions.Load())
 	}
-	if outcome != "retry" || !strings.Contains(message, "不会提交第一志愿") {
+	if outcome != "retry" || !strings.Contains(message, "备选仍保留") {
 		t.Fatalf("unexpected finish: %q %q", outcome, message)
 	}
 }
@@ -397,6 +401,8 @@ func TestSchoolDropsFallbackBeforeAddingFirstChoice(t *testing.T) {
 			} else {
 				_, _ = w.Write([]byte(`{"result":0,"data":[]}`))
 			}
+		case "/std-count":
+			_, _ = w.Write([]byte(`{"result":0,"data":{"1":"0-0"}}`))
 		case "/drop-predicate":
 			body, _ := io.ReadAll(r.Body)
 			var payload map[string]any
@@ -455,7 +461,7 @@ func TestSchoolDropsFallbackBeforeAddingFirstChoice(t *testing.T) {
 		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6),
 	}
 	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, StartAt: 0, EndAt: float64(time.Now().Add(10 * time.Second).Unix()), MonitorFirst: true, AutoDrop: true, Monitoring: true, SelectedLessonIDs: []int{2}, Lessons: []Lesson{
-		{ID: 1, Name: "瑜伽2", Request: map[string]any{"lessonAssoc": 1}},
+		{ID: 1, Name: "瑜伽2", LimitCount: testLimit(1), Request: map[string]any{"lessonAssoc": 1}},
 		{ID: 2, Name: "网球2", Request: map[string]any{"lessonAssoc": 2}},
 	}}
 	school := &School{worker: worker, plan: plan, client: schoolServer.Client(), base: schoolServer.URL, authToken: "jwt"}
@@ -470,5 +476,218 @@ func TestSchoolDropsFallbackBeforeAddingFirstChoice(t *testing.T) {
 	}
 	if len(plan.SelectedLessonIDs) != 1 || plan.SelectedLessonIDs[0] != 1 {
 		t.Fatalf("unexpected selected courses: %v", plan.SelectedLessonIDs)
+	}
+}
+
+func TestSchoolMonitorDoesNotDropWithoutVacancy(t *testing.T) {
+	var writes atomic.Int32
+	schoolServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/selected-lessons/2/1":
+			_, _ = w.Write([]byte(`{"result":0,"data":[{"id":2}]}`))
+		case "/std-count":
+			if r.URL.Query().Get("lessonIds") != "1" {
+				t.Errorf("unexpected capacity query: %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"result":0,"data":{"1":"1-0"}}`))
+		case "/drop-predicate", "/drop-request", "/add-request":
+			writes.Add(1)
+			_, _ = w.Write([]byte(`{"result":0,"data":"unexpected"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer schoolServer.Close()
+	outcome := ""
+	message := ""
+	rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/assistant/finish" {
+			var input map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&input)
+			outcome, _ = input["outcome"].(string)
+			message, _ = input["message"].(string)
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"continue":false}`))
+	}))
+	defer rpcServer.Close()
+	worker := &Worker{config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000, RetryMilliseconds: 200},
+		http: rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6)}
+	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, StartAt: 0, EndAt: float64(time.Now().Add(10 * time.Second).Unix()),
+		MonitorFirst: true, AutoDrop: true, Monitoring: true, SelectedLessonIDs: []int{2}, Lessons: []Lesson{
+			{ID: 1, Name: "瑜伽2", LimitCount: testLimit(1), Request: map[string]any{"lessonAssoc": 1}},
+			{ID: 2, Name: "网球2", Request: map[string]any{"lessonAssoc": 2}},
+		}}
+	school := &School{worker: worker, plan: plan, client: schoolServer.Client(), base: schoolServer.URL, authToken: "jwt"}
+	school.run(context.Background())
+	if writes.Load() != 0 {
+		t.Fatalf("no vacancy must not trigger writes, got %d", writes.Load())
+	}
+	if outcome != "retry" || !strings.Contains(message, "备选保持不变") || plan.RecoveryLessonID != nil {
+		t.Fatalf("unexpected monitor result: %q %q %#v", outcome, message, plan.RecoveryLessonID)
+	}
+}
+
+func TestSchoolRestoresFallbackAfterFirstChoiceFails(t *testing.T) {
+	var mu sync.Mutex
+	requests := []string{}
+	outcomes := []string{}
+	selectedCalls := 0
+	schoolServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/selected-lessons/2/1":
+			selectedCalls++
+			if selectedCalls == 1 {
+				_, _ = w.Write([]byte(`{"result":0,"data":[{"id":2}]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"result":0,"data":[]}`))
+			}
+		case "/std-count":
+			_, _ = w.Write([]byte(`{"result":0,"data":{"1":"0-0"}}`))
+		case "/drop-predicate":
+			mu.Lock()
+			requests = append(requests, "predicate")
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"result":0,"data":"drop-1"}`))
+		case "/predicate-response/1/drop-1":
+			_, _ = w.Write([]byte(`{"result":0,"data":{"success":true}}`))
+		case "/drop-request":
+			mu.Lock()
+			requests = append(requests, "drop")
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"result":0,"data":"drop-2"}`))
+		case "/add-drop-response/1/drop-2":
+			_, _ = w.Write([]byte(`{"result":0,"data":{"success":true}}`))
+		case "/add-request":
+			var payload struct {
+				Requests []struct {
+					Lesson int `json:"lessonAssoc"`
+				} `json:"requestMiddleDtos"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			lesson := payload.Requests[0].Lesson
+			mu.Lock()
+			requests = append(requests, fmt.Sprintf("add-%d", lesson))
+			mu.Unlock()
+			_, _ = w.Write([]byte(fmt.Sprintf(`{"result":0,"data":"request-%d"}`, lesson)))
+		case "/add-drop-response/1/request-1":
+			_, _ = w.Write([]byte(`{"result":0,"data":{"success":false,"errorMessage":"人数已满"}}`))
+		case "/add-drop-response/1/request-2":
+			_, _ = w.Write([]byte(`{"result":0,"data":{"success":true}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer schoolServer.Close()
+	rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		continueRun := false
+		if r.URL.Path == "/assistant/finish" {
+			var input map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&input)
+			outcome, _ := input["outcome"].(string)
+			mu.Lock()
+			outcomes = append(outcomes, outcome)
+			mu.Unlock()
+			continueRun = outcome == "dropped"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "continue": continueRun})
+	}))
+	defer rpcServer.Close()
+	worker := &Worker{config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000, PollMilliseconds: 0, RetryMilliseconds: 200},
+		http: rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6)}
+	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, StartAt: 0, EndAt: float64(time.Now().Add(10 * time.Second).Unix()),
+		MonitorFirst: true, AutoDrop: true, Monitoring: true, SelectedLessonIDs: []int{2}, Lessons: []Lesson{
+			{ID: 1, Name: "瑜伽2", LimitCount: testLimit(1), Request: map[string]any{"lessonAssoc": 1}},
+			{ID: 2, Name: "网球2", Request: map[string]any{"lessonAssoc": 2}},
+		}}
+	school := &School{worker: worker, plan: plan, client: schoolServer.Client(), base: schoolServer.URL, authToken: "jwt"}
+	school.run(context.Background())
+	mu.Lock()
+	defer mu.Unlock()
+	if fmt.Sprint(requests) != "[predicate drop add-1 add-2]" {
+		t.Fatalf("unexpected request order: %v", requests)
+	}
+	if fmt.Sprint(outcomes) != "[dropped success]" {
+		t.Fatalf("unexpected outcomes: %v", outcomes)
+	}
+	if len(plan.SelectedLessonIDs) != 1 || plan.SelectedLessonIDs[0] != 2 || plan.RecoveryLessonID != nil {
+		t.Fatalf("fallback was not restored: selected=%v recovery=%v", plan.SelectedLessonIDs, plan.RecoveryLessonID)
+	}
+}
+
+func TestSchoolRestoreResumesSavedRequest(t *testing.T) {
+	var submissions atomic.Int32
+	schoolServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/add-request":
+			submissions.Add(1)
+			_, _ = w.Write([]byte(`{"result":0,"data":"unexpected"}`))
+		case "/add-drop-response/1/saved-restore":
+			_, _ = w.Write([]byte(`{"result":0,"data":{"success":true}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer schoolServer.Close()
+	rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true,"continue":false}`))
+	}))
+	defer rpcServer.Close()
+	worker := &Worker{config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000},
+		http: rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6)}
+	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, MonitorFirst: true, AutoDrop: true, Monitoring: true,
+		PendingLessonID: testLimit(2), PendingRequestID: "saved-restore", PendingOperation: "restore", RecoveryLessonID: testLimit(2),
+		Lessons: []Lesson{{ID: 1, Name: "瑜伽2"}, {ID: 2, Name: "网球2", Request: map[string]any{"lessonAssoc": 2}}}}
+	school := &School{worker: worker, plan: plan, client: schoolServer.Client(), base: schoolServer.URL, authToken: "jwt"}
+	if err := school.restoreFallback(&plan.Lessons[1], ""); err != nil {
+		t.Fatal(err)
+	}
+	if submissions.Load() != 0 || plan.RecoveryLessonID != nil || len(plan.SelectedLessonIDs) != 1 || plan.SelectedLessonIDs[0] != 2 {
+		t.Fatalf("restore did not resume cleanly: submissions=%d plan=%+v", submissions.Load(), plan)
+	}
+}
+
+func TestSchoolRestoreFailureReportsManualCheck(t *testing.T) {
+	schoolServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/add-request":
+			_, _ = w.Write([]byte(`{"result":0,"data":"restore-request"}`))
+		case "/add-drop-response/1/restore-request":
+			_, _ = w.Write([]byte(`{"result":0,"data":{"success":false,"errorMessage":"备选人数已满"}}`))
+		case "/selected-lessons/2/1":
+			_, _ = w.Write([]byte(`{"result":0,"data":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer schoolServer.Close()
+	outcome := ""
+	message := ""
+	rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/assistant/finish" {
+			var input map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&input)
+			outcome, _ = input["outcome"].(string)
+			message, _ = input["message"].(string)
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"continue":false}`))
+	}))
+	defer rpcServer.Close()
+	worker := &Worker{config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000},
+		http: rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6)}
+	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, MonitorFirst: true, AutoDrop: true, Monitoring: true, RecoveryLessonID: testLimit(2),
+		Lessons: []Lesson{{ID: 1, Name: "瑜伽2"}, {ID: 2, Name: "网球2", Request: map[string]any{"lessonAssoc": 2}}}}
+	school := &School{worker: worker, plan: plan, client: schoolServer.Client(), base: schoolServer.URL, authToken: "jwt"}
+	if err := school.restoreFallback(&plan.Lessons[1], "第一志愿人数已满"); err != nil {
+		t.Fatal(err)
+	}
+	if outcome != "failed" || !strings.Contains(message, "恢复失败") || !strings.Contains(message, "两门都未选中") {
+		t.Fatalf("unexpected restore failure: %q %q", outcome, message)
+	}
+	if plan.RecoveryLessonID == nil || *plan.RecoveryLessonID != 2 {
+		t.Fatalf("recovery marker must be retained after failure: %+v", plan.RecoveryLessonID)
 	}
 }

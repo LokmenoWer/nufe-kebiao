@@ -304,6 +304,7 @@ def test_first_choice_monitor_does_not_add_when_drop_fails(uid, monkeypatch):
     assert cs._record_success(row, payload["lessons"][1]) == "monitoring"
     row = cs._claim(row["id"], uid, manual=False, assistant=True)
     monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: {2})
+    monkeypatch.setattr(cs, "_first_choice_has_vacancy", lambda *args: True)
     monkeypatch.setattr(cs, "_submit_drop", lambda *args: "drop-request-1")
     monkeypatch.setattr(cs, "_wait_result", lambda *args: {"success": False, "errorMessage": "当前不允许退课"})
     monkeypatch.setattr(cs, "_submit", lambda *args: pytest.fail("退课失败时不应提交第一志愿"))
@@ -311,7 +312,7 @@ def test_first_choice_monitor_does_not_add_when_drop_fails(uid, monkeypatch):
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
     assert fresh["status"] == "monitoring"
     assert cs._selected_ids(fresh) == {2}
-    assert "退课失败" in fresh["last_error"] and "不会提交第一志愿" in fresh["last_error"]
+    assert "退课失败" in fresh["last_error"] and "备选仍保留" in fresh["last_error"]
 
 
 def test_first_choice_monitor_drops_with_two_step_payload_then_adds(uid, monkeypatch):
@@ -321,6 +322,7 @@ def test_first_choice_monitor_drops_with_two_step_payload_then_adds(uid, monkeyp
     row = cs._claim(row["id"], uid, manual=False, assistant=True)
     selected = iter([{2}, set()])
     monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: next(selected, set()))
+    monkeypatch.setattr(cs, "_first_choice_has_vacancy", lambda *args: True)
     drops = []
     operations = []
 
@@ -344,6 +346,119 @@ def test_first_choice_monitor_drops_with_two_step_payload_then_adds(uid, monkeyp
     assert fresh["pending_operation"] is None
 
 
+def test_monitor_keeps_fallback_until_first_choice_has_vacancy(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch, monitor_first=True, auto_drop=True)
+    payload = cs._payload(row)
+    assert cs._record_success(row, payload["lessons"][1]) == "monitoring"
+    row = cs._claim(row["id"], uid, manual=False, assistant=True)
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: {2})
+    monkeypatch.setattr(cs, "_first_choice_has_vacancy", lambda *args: False)
+    monkeypatch.setattr(cs, "_submit_drop", lambda *args: pytest.fail("没有空位时不能退备选"))
+    monkeypatch.setattr(cs, "_submit", lambda *args: pytest.fail("没有空位时不能提交第一志愿"))
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "monitoring" and cs._selected_ids(fresh) == {2}
+    assert fresh["recovery_lesson_id"] is None
+    assert "备选保持不变" in fresh["last_error"]
+
+
+def test_first_choice_failure_restores_fallback(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch, monitor_first=True, auto_drop=True)
+    payload = cs._payload(row)
+    assert cs._record_success(row, payload["lessons"][1]) == "monitoring"
+    row = cs._claim(row["id"], uid, manual=False, assistant=True)
+    selected = iter([{2}, set()])
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: next(selected, set()))
+    monkeypatch.setattr(cs, "_first_choice_has_vacancy", lambda *args: True)
+    monkeypatch.setattr(cs, "_submit_drop", lambda *args: "drop-request")
+    submissions = []
+    monkeypatch.setattr(cs, "_submit", lambda *args: submissions.append(args[4]["lessonAssoc"]) or
+                        ("first-request" if args[4]["lessonAssoc"] == 1 else "restore-request"))
+    operations = []
+
+    def result(*args):
+        operation = args[4] if len(args) > 4 else "add"
+        operations.append(operation)
+        if args[3] == "first-request":
+            return {"success": False, "errorMessage": "人数已满"}
+        return {"success": True}
+
+    monkeypatch.setattr(cs, "_wait_result", result)
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert operations == ["drop_predicate", "drop", "add", "restore"]
+    assert submissions == [1, 2]
+    assert fresh["status"] == "monitoring" and cs._selected_ids(fresh) == {2}
+    assert fresh["recovery_lesson_id"] is None and fresh["pending_request_id"] is None
+
+
+def test_restore_failure_reports_both_courses_may_be_unselected(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch, monitor_first=True, auto_drop=True)
+    payload = cs._payload(row)
+    assert cs._record_success(row, payload["lessons"][1]) == "monitoring"
+    row = cs._claim(row["id"], uid, manual=False, assistant=True)
+    monkeypatch.setattr(cs, "_first_choice_has_vacancy", lambda *args: True)
+    monkeypatch.setattr(cs, "_submit_drop", lambda *args: "drop-request")
+    submissions = []
+    monkeypatch.setattr(cs, "_submit", lambda *args: submissions.append(args[4]["lessonAssoc"]) or
+                        ("first-request" if args[4]["lessonAssoc"] == 1 else "restore-request"))
+    school_selected = iter([{2}, set(), set()])
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: next(school_selected, set()))
+
+    def result(*args):
+        if args[3] == "restore-request":
+            return {"success": False, "errorMessage": "备选人数已满"}
+        if args[3] == "first-request":
+            return {"success": False, "errorMessage": "第一志愿人数已满"}
+        return {"success": True}
+
+    monkeypatch.setattr(cs, "_wait_result", result)
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert submissions == [1, 2]
+    assert fresh["status"] == "failed" and cs._selected_ids(fresh) == set()
+    assert fresh["recovery_lesson_id"] == 2
+    assert "恢复失败" in fresh["last_error"] and "两门都未选中" in fresh["last_error"]
+
+
+def test_restore_request_resumes_without_duplicate_submission(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch, monitor_first=True, auto_drop=True)
+    payload = cs._payload(row)
+    assert cs._record_success(row, payload["lessons"][1]) == "monitoring"
+    row = cs._claim(row["id"], uid, manual=False, assistant=True)
+    cs._record_drop(row, payload["lessons"][1], "drop-request")
+    cs._set_pending(row["id"], 2, "saved-restore", "restore")
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: set())
+    monkeypatch.setattr(cs, "_first_choice_has_vacancy", lambda *args: pytest.fail("恢复完成前不能重新监控空位"))
+    monkeypatch.setattr(cs, "_submit", lambda *args: pytest.fail("已有恢复请求编号不应重复提交"))
+    monkeypatch.setattr(cs, "_wait_result", lambda *args: args[3] == "saved-restore" and {"success": True})
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "monitoring" and cs._selected_ids(fresh) == {2}
+    assert fresh["recovery_lesson_id"] is None and fresh["pending_request_id"] is None
+
+
+def test_uncertain_first_choice_does_not_restore_fallback(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch, monitor_first=True, auto_drop=True)
+    payload = cs._payload(row)
+    assert cs._record_success(row, payload["lessons"][1]) == "monitoring"
+    row = cs._claim(row["id"], uid, manual=False, assistant=True)
+    cs._record_drop(row, payload["lessons"][1], "drop-request")
+    cs._set_pending(row["id"], 1, "saved-first", "add")
+    row = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: set())
+    monkeypatch.setattr(cs, "_submit", lambda *args: pytest.fail("结果不明时不能提交恢复请求"))
+
+    def uncertain(*args):
+        raise cs.SelectionUncertain("学校处理超时")
+
+    monkeypatch.setattr(cs, "_wait_result", uncertain)
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "monitoring" and fresh["recovery_lesson_id"] == 2
+    assert fresh["pending_request_id"] == "saved-first" and fresh["pending_operation"] == "add"
+
+
 def test_drop_predicate_resumes_without_duplicate_intent(uid, monkeypatch):
     row = _running_plan(uid, monkeypatch, monitor_first=True, auto_drop=True)
     payload = cs._payload(row)
@@ -365,6 +480,30 @@ def test_drop_predicate_resumes_without_duplicate_intent(uid, monkeypatch):
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
     assert cs._selected_ids(fresh) == set()
     assert fresh["pending_request_id"] is None and fresh["pending_operation"] is None
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    (0, 0), (71, 71), (71.0, 71), ("71-0", 71), ("42", 42),
+    (None, None), (True, None), (-1, None), ("满", None), ("-3", None),
+])
+def test_taken_count_parses_school_capacity_values(value, expected):
+    assert cs._taken_count(value) == expected
+
+
+def test_first_choice_vacancy_uses_std_count_and_saved_limit(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch, monitor_first=True, auto_drop=True)
+    lesson = {**cs._payload(row)["lessons"][0], "limit_count": 80}
+    calls = []
+
+    def api(_session, _token, method, path, *, payload=None, params=None):
+        calls.append((method, path, params))
+        return {"1": "71-0"}
+
+    monkeypatch.setattr(cs, "_api", api)
+    assert cs._first_choice_has_vacancy(row, object(), "token", lesson) is True
+    assert calls == [("GET", "/std-count", {"lessonIds": "1"})]
+    monkeypatch.setattr(cs, "_api", lambda *args, **kwargs: {"1": "80-0"})
+    assert cs._first_choice_has_vacancy(row, object(), "token", lesson) is False
 
 
 def test_failed_first_choice_monitor_cannot_run_on_server(uid, monkeypatch):

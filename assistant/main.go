@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const version = "1.2.0"
+const version = "1.3.0"
 
 var errAuthentication = errors.New("学校登录态已失效，请在网页重新登录后下载新配对包")
 
@@ -46,9 +46,10 @@ type Cookie struct {
 }
 
 type Lesson struct {
-	ID      int            `json:"id"`
-	Name    string         `json:"name"`
-	Request map[string]any `json:"request"`
+	ID         int            `json:"id"`
+	Name       string         `json:"name"`
+	LimitCount *int           `json:"limit_count"`
+	Request    map[string]any `json:"request"`
 }
 
 type Plan struct {
@@ -63,6 +64,7 @@ type Plan struct {
 	PendingRequestID  string   `json:"pending_request_id"`
 	PendingOperation  string   `json:"pending_operation"`
 	Monitoring        bool     `json:"monitoring"`
+	RecoveryLessonID  *int     `json:"recovery_lesson_id"`
 	SelectedLessonIDs []int    `json:"selected_lesson_ids"`
 	Mode              string   `json:"mode"`
 	MonitorFirst      bool     `json:"monitor_first"`
@@ -191,7 +193,7 @@ func (w *Worker) run(ctx context.Context) {
 	for {
 		for active < w.config.Workers && ctx.Err() == nil {
 			var claim Claim
-			err := w.rpc("claim", map[string]any{"features": []string{"multiple", "monitor_first", "auto_drop"}}, &claim)
+			err := w.rpc("claim", map[string]any{"features": []string{"multiple", "monitor_first", "auto_drop", "seat_swap"}}, &claim)
 			if err != nil {
 				w.log.Printf("领取计划失败：%v", err)
 				time.Sleep(time.Second)
@@ -519,7 +521,7 @@ func (s *School) markSelected(lessonID int) {
 	}
 }
 
-func (s *School) markDropped(lessonID int) {
+func (s *School) markDropped(lessonID int, trackRecovery bool) {
 	selected := s.plan.SelectedLessonIDs[:0]
 	for _, id := range s.plan.SelectedLessonIDs {
 		if id != lessonID {
@@ -528,6 +530,10 @@ func (s *School) markDropped(lessonID int) {
 	}
 	s.plan.SelectedLessonIDs = selected
 	s.plan.Monitoring = true
+	if trackRecovery {
+		id := lessonID
+		s.plan.RecoveryLessonID = &id
+	}
 	if s.plan.PendingLessonID != nil && *s.plan.PendingLessonID == lessonID {
 		s.plan.PendingLessonID = nil
 		s.plan.PendingRequestID = ""
@@ -627,6 +633,76 @@ func (s *School) submitDrop(lesson *Lesson, predicate bool) (string, error) {
 		return number.String(), nil
 	}
 	return "", errors.New("学校没有返回退课请求编号")
+}
+
+func (s *School) lessonLimit(lesson *Lesson) (int, error) {
+	if lesson.LimitCount != nil && *lesson.LimitCount > 0 {
+		return *lesson.LimitCount, nil
+	}
+	data, err := s.api(http.MethodPost, fmt.Sprintf("/query-lesson/%d/%d", s.plan.StudentID, s.plan.TurnID), map[string]any{
+		"turnId": s.plan.TurnID, "studentId": s.plan.StudentID, "semesterId": s.plan.SemesterID,
+		"pageNo": 1, "pageSize": 500, "canSelect": true,
+	})
+	if err != nil {
+		return 0, err
+	}
+	var result struct {
+		Lessons []struct {
+			ID         int  `json:"id"`
+			LimitCount *int `json:"limitCount"`
+		} `json:"lessons"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil {
+		return 0, errors.New("第一志愿容量数据格式异常")
+	}
+	for _, item := range result.Lessons {
+		if item.ID == lesson.ID && item.LimitCount != nil && *item.LimitCount > 0 {
+			limit := *item.LimitCount
+			lesson.LimitCount = &limit
+			return limit, nil
+		}
+	}
+	return 0, nil
+}
+
+func takenCount(raw json.RawMessage) (int, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if decoder.Decode(&value) != nil {
+		return 0, false
+	}
+	var text string
+	switch typed := value.(type) {
+	case json.Number:
+		text = typed.String()
+	case string:
+		text = strings.SplitN(strings.TrimSpace(typed), "-", 2)[0]
+	default:
+		return 0, false
+	}
+	var taken int
+	if _, err := fmt.Sscanf(text, "%d", &taken); err != nil || taken < 0 || fmt.Sprint(taken) != text {
+		return 0, false
+	}
+	return taken, true
+}
+
+func (s *School) hasVacancy(lesson *Lesson) (bool, error) {
+	limit, err := s.lessonLimit(lesson)
+	if err != nil || limit == 0 {
+		return false, err
+	}
+	data, err := s.api(http.MethodGet, fmt.Sprintf("/std-count?lessonIds=%d", lesson.ID), nil)
+	if err != nil {
+		return false, err
+	}
+	var counts map[string]json.RawMessage
+	if json.Unmarshal(data, &counts) != nil {
+		return false, nil
+	}
+	taken, ok := takenCount(counts[fmt.Sprint(lesson.ID)])
+	return ok && taken < limit, nil
 }
 
 func (s *School) result(requestID string) (map[string]any, error) {
@@ -743,7 +819,7 @@ func (s *School) dropFallback(lesson *Lesson) (string, error) {
 			if !s.worker.finish(plan.ID, "dropped", &lesson.ID, "已退掉 "+lesson.Name, requestID) {
 				return "stop", nil
 			}
-			s.markDropped(lesson.ID)
+			s.markDropped(lesson.ID, true)
 			return "done", nil
 		}
 		s.event(&lesson.ID, "drop", "accepted", "退课意向已确认，提交正式退课", requestID)
@@ -757,6 +833,91 @@ func (s *School) dropFallback(lesson *Lesson) (string, error) {
 		}
 		s.event(&lesson.ID, "drop", "accepted", "正式退课已受理", requestID)
 	}
+}
+
+func (s *School) finishRestore(lesson *Lesson, requestID string) {
+	s.worker.finish(s.plan.ID, "success", &lesson.ID, "已恢复备选 "+lesson.Name, requestID)
+	s.markSelected(lesson.ID)
+	s.plan.RecoveryLessonID = nil
+	s.plan.Monitoring = true
+}
+
+func (s *School) restoreFallback(lesson *Lesson, firstError string) error {
+	plan := s.plan
+	requestID := ""
+	if plan.PendingLessonID != nil && *plan.PendingLessonID == lesson.ID && plan.PendingOperation == "restore" {
+		requestID = plan.PendingRequestID
+		s.event(&lesson.ID, "restore", "resume", "继续查询备选恢复请求", requestID)
+	} else {
+		if plan.PendingOperation != "" {
+			s.clearPending()
+			plan.PendingLessonID = nil
+			plan.PendingRequestID = ""
+			plan.PendingOperation = ""
+		}
+		s.event(&lesson.ID, "restore", "started", "第一志愿未选中，恢复备选", "")
+		var err error
+		requestID, err = s.submit(lesson)
+		if err != nil {
+			return err
+		}
+		if err := s.pending(lesson.ID, requestID, "restore"); err != nil {
+			return err
+		}
+		plan.PendingLessonID = &lesson.ID
+		plan.PendingRequestID = requestID
+		plan.PendingOperation = "restore"
+		s.event(&lesson.ID, "restore", "accepted", "备选恢复请求已受理", requestID)
+	}
+	result, err := s.resultOperation(requestID, "restore")
+	if err != nil {
+		return err
+	}
+	if successValue(result["success"]) {
+		s.event(&lesson.ID, "restore", "success", "备选已恢复，继续监控第一志愿", requestID)
+		s.finishRestore(lesson, requestID)
+		return nil
+	}
+	message := messageValue(result)
+	if message == "" {
+		message = "学校未返回选课结果"
+	}
+	s.clearPending()
+	plan.PendingLessonID = nil
+	plan.PendingRequestID = ""
+	plan.PendingOperation = ""
+	s.event(&lesson.ID, "restore", "rejected", message, requestID)
+	selected, err := s.selected()
+	if err != nil {
+		return err
+	}
+	if selected[lesson.ID] {
+		s.finishRestore(lesson, requestID)
+		return nil
+	}
+	if len(plan.Lessons) > 0 && selected[plan.Lessons[0].ID] {
+		first := &plan.Lessons[0]
+		s.worker.finish(plan.ID, "success", &first.ID, "已选中 "+first.Name, requestID)
+		return nil
+	}
+	detail := ""
+	if firstError != "" {
+		detail = "第一志愿未选中（" + shortText(firstError, 180) + "）；"
+	}
+	s.worker.finish(plan.ID, "failed", nil, detail+"备选 "+lesson.Name+" 恢复失败："+shortText(message, 240)+"。当前可能两门都未选中，请立即到学校选课系统核对并手动处理", requestID)
+	return nil
+}
+
+func (s *School) recoveryLesson() *Lesson {
+	if s.plan.RecoveryLessonID == nil {
+		return nil
+	}
+	for index := 1; index < len(s.plan.Lessons); index++ {
+		if s.plan.Lessons[index].ID == *s.plan.RecoveryLessonID {
+			return &s.plan.Lessons[index]
+		}
+	}
+	return nil
 }
 
 func (s *School) run(ctx context.Context) {
@@ -820,22 +981,69 @@ func (s *School) run(ctx context.Context) {
 			time.Sleep(time.Duration(s.worker.config.RetryMilliseconds) * time.Millisecond)
 			continue
 		}
+		if s.monitoring() && plan.AutoDrop && plan.RecoveryLessonID != nil {
+			pendingFirst := plan.PendingLessonID != nil && len(plan.Lessons) > 0 &&
+				*plan.PendingLessonID == plan.Lessons[0].ID && plan.PendingOperation == "add" && plan.PendingRequestID != ""
+			if !pendingFirst {
+				recovery := s.recoveryLesson()
+				if recovery == nil {
+					s.worker.finish(plan.ID, "failed", nil, "备选恢复信息异常，请到学校选课系统核对", "")
+					return
+				}
+				if err := s.restoreFallback(recovery, ""); err != nil {
+					if errors.Is(err, errAuthentication) {
+						s.authToken = ""
+					}
+					s.worker.finish(plan.ID, "retry", nil, "备选恢复结果待确认："+shortText(err.Error(), 300), plan.PendingRequestID)
+				}
+				return
+			}
+		}
 		if s.monitoring() {
 			for index := 1; index < len(plan.Lessons); index++ {
 				lesson := &plan.Lessons[index]
-				if s.knownSelected()[lesson.ID] && !schoolSelected[lesson.ID] && lesson != fallback {
-					if !s.worker.finish(plan.ID, "dropped", &lesson.ID, "已退掉 "+lesson.Name, "") {
+				pendingDrop := plan.PendingLessonID != nil && *plan.PendingLessonID == lesson.ID &&
+					(plan.PendingOperation == "drop_predicate" || plan.PendingOperation == "drop")
+				if s.knownSelected()[lesson.ID] && !schoolSelected[lesson.ID] && lesson != fallback && !pendingDrop {
+					if !s.worker.finish(plan.ID, "removed", &lesson.ID, "备选已在教务系统中退选", "") {
 						return
 					}
-					s.markDropped(lesson.ID)
+					s.markDropped(lesson.ID, false)
 				}
 			}
 			if fallback != nil && !plan.AutoDrop {
 				s.worker.finish(plan.ID, "retry", nil, "旧监控计划不会自动退课；请取消后重新设置并明确授权自动退备选", "")
 				return
 			}
-			if fallback != nil {
-				outcome, err := s.dropFallback(fallback)
+			toDrop := fallback
+			resumingDrop := false
+			if plan.PendingLessonID != nil && plan.PendingRequestID != "" &&
+				(plan.PendingOperation == "drop_predicate" || plan.PendingOperation == "drop") {
+				for index := 1; index < len(plan.Lessons); index++ {
+					if plan.Lessons[index].ID == *plan.PendingLessonID {
+						toDrop = &plan.Lessons[index]
+						resumingDrop = true
+						break
+					}
+				}
+			}
+			if toDrop != nil && !resumingDrop {
+				vacant, err := s.hasVacancy(&plan.Lessons[0])
+				if err != nil {
+					if errors.Is(err, errAuthentication) {
+						s.authToken = ""
+					}
+					s.worker.finish(plan.ID, "retry", nil, "第一志愿空位查询失败，备选保持不变："+shortText(err.Error(), 300), "")
+					return
+				}
+				if !vacant {
+					s.worker.finish(plan.ID, "retry", nil, "第一志愿暂无空位或空位数据暂不可读，备选保持不变", "")
+					return
+				}
+				s.event(&plan.Lessons[0].ID, "poll", "accepted", "检测到第一志愿空位，准备退备选", "")
+			}
+			if toDrop != nil {
+				outcome, err := s.dropFallback(toDrop)
 				if err != nil {
 					if errors.Is(err, errAuthentication) {
 						s.authToken = ""
@@ -847,11 +1055,11 @@ func (s *School) run(ctx context.Context) {
 					return
 				}
 				if outcome != "done" {
-					s.worker.finish(plan.ID, "retry", nil, "备选退课失败："+shortText(outcome, 300)+"；不会提交第一志愿，将持续重试退课", "")
+					s.worker.finish(plan.ID, "retry", nil, "备选退课失败："+shortText(outcome, 300)+"；备选仍保留，将继续监控第一志愿", "")
 					return
 				}
 				selected, err = s.selected()
-				if err != nil || selected[fallback.ID] {
+				if err != nil || selected[toDrop.ID] {
 					s.worker.finish(plan.ID, "retry", nil, "等待教务系统确认备选已退选", plan.PendingRequestID)
 					return
 				}
@@ -932,6 +1140,20 @@ func (s *School) run(ctx context.Context) {
 					plan.PendingRequestID = ""
 					plan.PendingOperation = ""
 					s.event(&lesson.ID, "result", "rejected", message, currentID)
+					if plan.AutoDrop && len(plan.Lessons) > 0 && lesson.ID == plan.Lessons[0].ID && plan.RecoveryLessonID != nil {
+						recovery := s.recoveryLesson()
+						if recovery == nil {
+							s.worker.finish(plan.ID, "failed", nil, "备选恢复信息异常，请到学校选课系统核对", "")
+							return
+						}
+						if err := s.restoreFallback(recovery, message); err != nil {
+							if errors.Is(err, errAuthentication) {
+								s.authToken = ""
+							}
+							s.worker.finish(plan.ID, "retry", nil, "第一志愿未选中，备选恢复结果待确认："+shortText(err.Error(), 300), plan.PendingRequestID)
+						}
+						return
+					}
 					messages = append(messages, lesson.Name+"："+shortText(message, 300))
 					definite = true
 					break

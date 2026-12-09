@@ -14,7 +14,7 @@ from .config import PUBLIC_BASE_URL, ROOT
 
 TOKEN_PREFIX = "nsa_"
 TOKEN_RE = re.compile(r"nsa_[A-Za-z0-9_-]{40,50}")
-PLAN_FEATURES = {"multiple", "monitor_first", "auto_drop"}
+PLAN_FEATURES = {"multiple", "monitor_first", "auto_drop", "seat_swap"}
 PLATFORMS = {
     "windows-amd64": ("selection-helper-windows-amd64.exe", "selection-helper.exe"),
     "macos-arm64": ("selection-helper-macos-arm64", "selection-helper"),
@@ -29,7 +29,7 @@ README = """南财课表本地抢课助手
 3. Windows 双击 selection-helper.exe；macOS/Linux 可运行“启动助手.command”，或在终端进入本目录后执行 ./selection-helper。
 4. 程序运行期间会持续领取并执行你的抢课计划，关闭窗口即可停止。
 5. 普通计划停止后由服务器接管；自动退备选并抢第一志愿需重新运行本助手。全部目标完成或批次结束后可删除本目录。
-6. 只有你在网页明确授权后，助手才会退掉备选课程；第一志愿未抢到也不会自动恢复备选。
+6. 只有你在网页明确授权后，助手才会在检测到第一志愿空位时退掉备选；未抢到会自动恢复备选，恢复失败会立即报错。
 
 注意：配置包含个人访问令牌，不要分享或上传。每次下载新配对包都会作废旧令牌。
 本助手使用本机网络直连学校；如果学校仅允许内网访问，请连接学校 VPN 后再运行。
@@ -158,6 +158,7 @@ def claim(uid: int, features: list[str] | None = None) -> dict:
             "attempts": row["attempts"], "pending_lesson_id": row["pending_lesson_id"],
             "pending_request_id": row["pending_request_id"], "pending_operation": row["pending_operation"],
             "monitoring": cs._monitoring(row),
+            "recovery_lesson_id": row["recovery_lesson_id"],
             "selected_lesson_ids": sorted(cs._selected_ids(row)),
             "mode": cs._mode(payload), "monitor_first": bool(payload.get("monitor_first")),
             "auto_drop": bool(payload.get("auto_drop")), "lessons": payload.get("lessons") or [],
@@ -178,7 +179,7 @@ def pending(uid: int, plan_id: int, lesson_id: int, request_id: str, operation: 
     _running_plan(uid, plan_id)
     if not request_id or len(request_id) > 256:
         raise cs.SelectionError("学校请求编号格式不正确", 422)
-    if operation not in ("add", "drop_predicate", "drop"):
+    if operation not in ("add", "drop_predicate", "drop", "restore"):
         raise cs.SelectionError("请求类型不正确", 422)
     cs._set_pending(plan_id, lesson_id, request_id, operation)
 
@@ -191,7 +192,7 @@ def clear_pending(uid: int, plan_id: int) -> None:
 def event(uid: int, plan_id: int, lesson_id: int | None, stage: str, outcome: str,
           message: str, request_id: str | None) -> None:
     _running_plan(uid, plan_id)
-    if stage not in ("submit", "poll", "result", "reconcile", "schedule", "internal", "drop"):
+    if stage not in ("submit", "poll", "result", "reconcile", "schedule", "internal", "drop", "restore"):
         raise cs.SelectionError("事件阶段不正确", 422)
     if outcome not in ("started", "accepted", "resume", "success", "retryable", "rejected", "retry", "failed"):
         raise cs.SelectionError("事件状态不正确", 422)
@@ -206,14 +207,14 @@ def finish(uid: int, plan_id: int, outcome: str, lesson_id: int | None, message:
     elif outcome == "failed":
         cs._record_event(plan_id, "result", "failed", lesson_id=lesson_id, message=message, request_id=request_id)
         cs._finish(plan_id, "failed", message=message or "本地助手执行失败")
-    elif outcome in ("success", "dropped"):
+    elif outcome in ("success", "dropped", "removed"):
         lesson = next((item for item in cs._payload(row).get("lessons") or [] if item["id"] == lesson_id), None)
         if not lesson:
             raise cs.SelectionError("结果课程不属于当前计划", 422)
-        if outcome == "dropped":
+        if outcome in ("dropped", "removed"):
             if not cs._monitoring(row):
                 raise cs.SelectionError("当前计划不允许自动退课", 409)
-            cs._record_drop(row, lesson, request_id)
+            cs._record_drop(row, lesson, request_id, track_recovery=outcome == "dropped")
             service.request_refresh(uid, "本地助手退选备选课程")
             return {"ok": True, "continue": True}
         status = cs._record_success(row, lesson, request_id)

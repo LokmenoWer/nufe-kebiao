@@ -14,7 +14,7 @@ const STATUS = {
   failed: ["需要处理", "failed"],
   cancelled: ["已取消", "cancelled"],
 };
-const EVENT_STAGE = { submit: "提交", poll: "查询", result: "结果", reconcile: "课表对账", schedule: "调度", internal: "内部错误", drop: "退课" };
+const EVENT_STAGE = { submit: "提交", poll: "查询", result: "结果", reconcile: "课表对账", schedule: "调度", internal: "内部错误", drop: "退课", restore: "恢复备选" };
 const EVENT_STATUS = {
   started: "发起", accepted: "已受理", resume: "续查", success: "成功",
   retryable: "等待重试", rejected: "未选中", retry: "自动重试", failed: "失败",
@@ -76,12 +76,12 @@ export function openCourseSelection({ onOpenSettings } = {}) {
   const chosenHost = h("div", { class: "selection-chosen" });
   const monitorFirst = h("input", { type: "checkbox" });
   const monitorNote = h("p", { class: "selection-monitor-note", hidden: true },
-    "备选成功后自动退课，再抢第一志愿；退课失败不会抢新课。");
+    "第一志愿有空位才退备选；未抢到会自动恢复备选。");
   const monitorOption = h("div", { class: "selection-monitor-wrap" },
     h("label", { class: "selection-monitor" }, monitorFirst,
-      h("span", {}, "自动退备选并抢第一志愿"), h("small", {}, "仅本地")),
+      h("span", {}, "有空位时自动换到第一志愿"), h("small", {}, "仅本地")),
     monitorNote);
-  monitorFirst.title = "授权本地助手自动退掉备选课程，再抢第一志愿";
+  monitorFirst.title = "授权本地助手在第一志愿有空位时退掉备选；未抢到会自动恢复备选";
   const saveBtn = h("button", { type: "button", class: "btn btn-primary", onClick: () => save() }, "保存并抢课");
   const saveBar = h("div", { class: "selection-save-bar" }, saveBtn);
   const editor = h("div", { class: "selection-editor", hidden: true },
@@ -192,7 +192,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
       const data = await api.get("api/course-selection/assistant");
       if (destroyed) return;
       const online = Boolean(data.last_seen_at && Date.now() / 1000 - data.last_seen_at < 45);
-      const outdated = online && !["multiple", "auto_drop"].every((feature) => (data.features || []).includes(feature));
+      const outdated = online && !["multiple", "seat_swap"].every((feature) => (data.features || []).includes(feature));
       assistantRevoke.hidden = !data.enabled;
       assistantTabDot.classList.toggle("is-online", online && !outdated);
       assistantStatus.className = `selection-assistant-status ${online && !outdated ? "is-online" : ""}`;
@@ -339,7 +339,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
             metric("下次尝试", plan.next_attempt_at ? T.formatDateTime(plan.next_attempt_at) : plan.status === "running" ? "正在进行" : plan.status === "monitoring" ? "等待本地助手" : "等待调度", plan.next_attempt_at ? "is-accent" : ""),
             metric("选课结果", plan.result_text || "尚未选中", plan.result_text ? "is-success" : "")),
           plan.status === "monitoring" ? h("div", { class: "selection-feedback" },
-            icon("info"), h("p", {}, plan.auto_drop ? "将自动退掉备选再抢第一志愿；退课失败不会抢新课。" : "旧监控计划不会自动退课，请取消后重新设置并授权。")) : null,
+            icon("info"), h("p", {}, plan.auto_drop ? "有空位才退备选；未抢到会自动恢复备选。" : "旧监控计划不会自动退课，请取消后重新设置并授权。")) : null,
           h("ol", { class: "selection-plan-lessons" },
             ...(plan.lessons || []).map((lesson, index) => h("li", {
               class: (plan.selected_lesson_ids || []).includes(lesson.id) || lesson.id === plan.selected_lesson_id ? "is-selected" : "",
@@ -519,7 +519,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
     if (mode === "single" && monitorFirst.checked) {
       const ok = await confirmDialog({
         title: "授权自动退备选？",
-        message: "备选成功后将自动退掉该课程，再抢第一志愿。如果第一志愿没有抢到，备选也已经退掉。退课失败时不会提交第一志愿。",
+        message: "检测到第一志愿空位后才会自动退掉备选并抢课；未抢到会自动恢复备选。如果备选也恢复失败，可能两门都未选中，需要立即手动处理。",
         confirmText: "同意自动退课",
         danger: true,
       });
