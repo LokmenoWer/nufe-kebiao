@@ -124,11 +124,11 @@ SESSION_DAYS_SHORT = _int("SESSION_DAYS_SHORT", 7, minimum=1)
 
 SCHEDULER_ENABLED = _bool("SCHEDULER_ENABLED", True)
 REFRESH_MAX_FAILS = _int("REFRESH_MAX_FAILS", 3, minimum=1)
-# 后台刷新每秒最多花掉多少次对学校的请求（全站硬上限是 1 次/秒，留出余量给登录和手动刷新）。
+# 后台刷新每秒最多花掉多少次对学校的请求（全站硬上限是 3 次/秒）。
 # 学校出错 / 变慢时调度器会自动减半，恢复后逐步加回这个值。
-REFRESH_BUDGET_RPS = _float("REFRESH_BUDGET_RPS", 0.65, minimum=0.05)
-if REFRESH_BUDGET_RPS > 0.9:
-    raise RuntimeError("REFRESH_BUDGET_RPS 不能超过 0.9（全站上限 1 次/秒，要给登录和手动刷新留余量）")
+REFRESH_BUDGET_RPS = _float("REFRESH_BUDGET_RPS", 3.0, minimum=0.05)
+if REFRESH_BUDGET_RPS > 3.0:
+    raise RuntimeError("REFRESH_BUDGET_RPS 不能超过 3.0（全站硬上限为 3 次/秒）")
 SCHEDULER_TICK = _int("SCHEDULER_TICK", 30, minimum=5)
 # 登录保活：每隔多少分钟碰一下认证中心和教务，让两边的登录态都别因为闲置过期（扫码登录的人优先）
 SSO_KEEPALIVE_MINUTES = _int("SSO_KEEPALIVE_MINUTES", 20, minimum=5)

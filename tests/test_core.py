@@ -110,11 +110,11 @@ def test_parse_qr_form():
 
 def test_upstream_rate_floor():
     from app import polite
-    assert polite.MIN_INTERVAL >= 1.0
-    assert polite._min_interval("0.2") == 1.0      # 配置不能把间隔调到 1 秒以下
+    assert polite.MIN_INTERVAL >= polite.HARD_MIN_INTERVAL
+    assert polite._min_interval("0.2") == polite.HARD_MIN_INTERVAL  # 配置不能把间隔调到硬下限以下
     assert polite._min_interval("2.5") == 2.5      # 只能调大
-    assert polite._min_interval("abc") == 1.0
-    assert polite._min_interval(None) == 1.0
+    assert polite._min_interval("abc") == polite.HARD_MIN_INTERVAL
+    assert polite._min_interval(None) == polite.HARD_MIN_INTERVAL
 
 
 def test_reauth_url_must_stay_on_auth_host():
@@ -216,7 +216,7 @@ def test_background_yields_when_interactive_waiting():
 
 
 def test_pace_spacing_across_threads():
-    """多个线程同时发请求：发起时刻两两间隔都 ≥ 1 秒（全站每秒最多 1 次）。"""
+    """多个线程同时发请求：发起时刻两两间隔都 ≥ 1/3 秒（全站每秒最多 3 次）。"""
     import threading
     import time
 
@@ -237,7 +237,7 @@ def test_pace_spacing_across_threads():
         th.join()
     stamps.sort()
     gaps = [b - a for a, b in zip(stamps, stamps[1:], strict=False)]
-    assert len(gaps) == 2 and all(g >= 1.0 for g in gaps), gaps
+    assert len(gaps) == 2 and all(g >= polite.HARD_MIN_INTERVAL for g in gaps), gaps
 
 
 # ---------- 回归：解析边界 ----------

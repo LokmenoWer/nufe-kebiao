@@ -1,4 +1,4 @@
-"""对学校服务器"克制"的 HTTP 会话：全站每秒最多 1 次请求 + 并发上限 + 少量随机抖动。
+"""对学校服务器"克制"的 HTTP 会话：全站每秒最多 3 次请求 + 并发上限 + 少量随机抖动。
 
 所有发往 authserver / jwxt 的请求（包括重定向的每一跳）都经过 _PoliteAdapter.send()，
 因此这里是唯一的节流点；名额按单跳占用，重定向时不会嵌套申请。另外按学校的反应自适应放慢：
@@ -37,7 +37,7 @@ def _env_number(name: str, default: float, *, integer: bool = False) -> float:
 
 
 MAX_CONCURRENCY = int(_env_number("UPSTREAM_MAX_CONCURRENCY", 2, integer=True))
-HARD_MIN_INTERVAL = 1.0  # 秒：任意两次请求的发起间隔下限，即全站每秒最多 1 次
+HARD_MIN_INTERVAL = 1 / 3  # 秒：任意两次请求的发起间隔下限，即全站每秒最多 3 次
 
 
 def _min_interval(raw: str | None) -> float:
