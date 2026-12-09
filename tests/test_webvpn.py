@@ -19,6 +19,7 @@ NOW = 1_800_000_000.0
 @pytest.fixture()
 def uid():
     db.init()
+    webvpn._pending.clear()
     with db.tx() as c:
         c.execute("DELETE FROM users")
         uid = c.execute("INSERT INTO users(student_id,created_at) VALUES('2120250000',?)", (NOW,)).lastrowid
@@ -146,6 +147,57 @@ def test_login_encrypts_password_and_stores_only_vpn_cookies(uid, monkeypatch):
     stored = db.connect().execute("SELECT enc_webvpn_cookies FROM users WHERE id=?", (uid,)).fetchone()[0]
     cookies = crypto.decrypt_json(stored, "webvpn_cookies", uid)
     assert [(c["name"], c["value"]) for c in cookies] == [("TWFID", "authorized")]
+    assert b"vpn-secret" not in Path(db.DB_PATH).read_bytes()
+
+
+def test_sms_challenge_can_complete_without_storing_password(uid, monkeypatch):
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public = private.public_key().public_numbers()
+
+    class Reply:
+        def __init__(self, text, status=200):
+            self.content = text.encode()
+            self.status_code = status
+            self.text = text
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.HTTPError()
+
+    class FakeSession:
+        def __init__(self):
+            self.cookies = requests.cookies.RequestsCookieJar()
+            self.headers = {}
+
+        def get(self, url, **_kwargs):
+            if "login_auth" in url:
+                return Reply(f"<Auth><TwfID>initial</TwfID><RSA_ENCRYPT_KEY>{public.n:X}</RSA_ENCRYPT_KEY>"
+                             f"<RSA_ENCRYPT_EXP>{public.e}</RSA_ENCRYPT_EXP><CSRF_RAND_CODE>csrf</CSRF_RAND_CODE>"
+                             "<RndImg>0</RndImg></Auth>")
+            assert "timequery" in url
+            return Reply("<Auth><ErrorCode>1</ErrorCode><data><![CDATA[3600]]></data></Auth>")
+
+        def post(self, url, **kwargs):
+            if "login_psw" in url:
+                return Reply("<Auth><NextService>auth/sms</NextService><TwfID>pending</TwfID></Auth>")
+            if "login_sms.csp" in url:
+                return Reply("<Auth><Message>验证码已发送到您的手机 138****0000</Message></Auth>")
+            assert "login_sms1" in url
+            assert kwargs["data"] == {"svpn_inputsms": "067525"}
+            return Reply("<Auth>Auth sms suc<TwfID>authorized</TwfID></Auth>")
+
+    monkeypatch.setattr(webvpn, "PoliteSession", FakeSession)
+    result = webvpn.login(uid, "2120250000", "vpn-secret")
+    assert result["need"] == "sms" and result["phone"] == "138****0000"
+    flow_id = result["flow_id"]
+    assert webvpn._pending[flow_id].sms_sends == 1
+    with pytest.raises(webvpn.VpnError, match="过期"):
+        webvpn.verify_sms(uid + 1, flow_id, "067525")
+    assert webvpn.verify_sms(uid, flow_id, "067525")["logged_in"] is True
+    assert flow_id not in webvpn._pending
+    stored = db.connect().execute("SELECT enc_webvpn_cookies FROM users WHERE id=?", (uid,)).fetchone()[0]
+    cookies = crypto.decrypt_json(stored, "webvpn_cookies", uid)
+    assert [c["value"] for c in cookies if c["name"] == "TWFID"] == ["authorized"]
     assert b"vpn-secret" not in Path(db.DB_PATH).read_bytes()
 
 

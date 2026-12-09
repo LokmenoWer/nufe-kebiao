@@ -657,6 +657,10 @@ class WebVpnPreferenceIn(BaseModel):
     enabled: bool
 
 
+class WebVpnSmsIn(FlowIn):
+    code: str = Field(min_length=4, max_length=10)
+
+
 def _webvpn_result(fn):
     try:
         return fn()
@@ -682,6 +686,18 @@ async def webvpn_login(body: WebVpnLoginIn, sess=Depends(csrf_protected)):
 @app.post("/api/webvpn/preference")
 def webvpn_preference(body: WebVpnPreferenceIn, sess=Depends(csrf_protected)):
     return _webvpn_result(lambda: webvpn.set_enabled(sess["id"], body.enabled))
+
+
+@app.post("/api/webvpn/sms/send")
+async def webvpn_sms_send(body: FlowIn, sess=Depends(csrf_protected)):
+    return await _upstream_call(lambda: _webvpn_result(
+        lambda: webvpn.send_sms(sess["id"], body.flow_id)))
+
+
+@app.post("/api/webvpn/sms/verify")
+async def webvpn_sms_verify(body: WebVpnSmsIn, sess=Depends(csrf_protected)):
+    return await _upstream_call(lambda: _webvpn_result(
+        lambda: webvpn.verify_sms(sess["id"], body.flow_id, body.code)))
 
 
 @app.post("/api/webvpn/disconnect")
