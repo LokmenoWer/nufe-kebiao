@@ -47,9 +47,9 @@ export function openCourseSelection({ onOpenSettings } = {}) {
   const mainView = h("div", { class: "selection-main-view" });
   const assistantView = h("div", { class: "selection-assistant-view", hidden: true });
   const planTab = h("button", { type: "button", class: "selection-tab is-active", role: "tab", "aria-selected": "true" },
-    icon("layers"), "抢课计划", planTabCount);
+    "抢课", planTabCount);
   const assistantTab = h("button", { type: "button", class: "selection-tab", role: "tab", "aria-selected": "false" },
-    icon("sparkles"), "本地助手", assistantTabDot);
+    "本地助手", assistantTabDot);
 
   const turnSelect = h("select", {
     id: "course-selection-turn", class: "select selection-turn-select", "aria-label": "选课批次",
@@ -58,36 +58,29 @@ export function openCourseSelection({ onOpenSettings } = {}) {
   const refreshBtn = h("button", { type: "button", class: "btn btn-sm selection-refresh", onClick: () => loadTurns(true) },
     icon("refresh"), "刷新");
   const turnMeta = h("div", { class: "selection-turn-meta", hidden: true });
-  const setupTitle = h("h3", {}, "创建抢课计划");
+  const setupTitle = h("h3", {}, "添加志愿");
   const search = h("input", {
-    type: "search", placeholder: "搜索课程、教师、上课时间或课程代码",
+    type: "search", placeholder: "搜索课程、教师或时间",
     "aria-label": "搜索可选教学班", onInput: () => renderLessons(),
   });
   const lessonCount = h("span", { class: "selection-section-count" });
   const lessonHost = h("div", { class: "selection-lessons" });
   const chosenCount = h("span", { class: "selection-section-count" }, "0 / 10");
   const chosenHost = h("div", { class: "selection-chosen" });
-  const saveBtn = h("button", { type: "button", class: "btn btn-primary", onClick: () => save() },
-    icon("sparkles"), "启动持续抢课");
-  const saveBar = h("div", { class: "selection-save-bar" },
-    h("p", { class: "hint" }, "按志愿顺序尝试，未选中会持续重试直到成功或批次结束。"), saveBtn);
+  const saveBtn = h("button", { type: "button", class: "btn btn-primary", onClick: () => save() }, "保存并抢课");
+  const saveBar = h("div", { class: "selection-save-bar" }, saveBtn);
   const editor = h("div", { class: "selection-editor", hidden: true },
     h("div", { class: "selection-search" }, icon("search"), search),
     h("div", { class: "selection-columns" },
       h("section", { class: "selection-browser" },
-        h("div", { class: "selection-section-head" },
-          h("div", {}, h("span", { class: "selection-step" }, "02"), h("h3", {}, "选择教学班")), lessonCount),
+        h("div", { class: "selection-section-head" }, h("h3", {}, "可选课程"), lessonCount),
         lessonHost),
       h("section", { class: "selection-priority" },
-        h("div", { class: "selection-section-head" },
-          h("div", {}, h("span", { class: "selection-step" }, "03"), h("h3", {}, "排定志愿")), chosenCount),
-        h("p", { class: "hint selection-priority-hint" }, "优先尝试第一志愿，可调整顺序，最多 10 项。"),
+        h("div", { class: "selection-section-head" }, h("h3", {}, "志愿顺序"), chosenCount),
         chosenHost,
         saveBar)));
   const setup = h("section", { class: "selection-setup" },
-    h("div", { class: "selection-setup-head" },
-      h("div", {}, h("span", { class: "selection-eyebrow" }, "NEW PLAN"), setupTitle),
-      h("span", { class: "selection-setup-note" }, "01 选择批次")),
+    h("div", { class: "selection-setup-head" }, setupTitle),
     h("div", { class: "selection-turn-row" },
       h("div", { class: "selection-turn-field" }, h("label", { for: turnSelect.id }, "选课批次"), turnSelect),
       refreshBtn),
@@ -101,50 +94,30 @@ export function openCourseSelection({ onOpenSettings } = {}) {
     h("option", { value: "macos-amd64" }, "macOS · Intel"),
     h("option", { value: "linux-amd64" }, "Linux · x86_64"),
     h("option", { value: "linux-arm64" }, "Linux · ARM64"));
-  const assistantStatus = h("span", { class: "selection-assistant-status" }, "正在读取状态…");
-  const assistantDownload = h("button", { type: "button", class: "btn btn-primary" }, icon("arrow-down"), "下载个人配对包");
-  const assistantRevoke = h("button", { type: "button", class: "btn btn-sm btn-ghost", hidden: true }, "解绑并作废配置");
+  const assistantStatus = h("span", { class: "selection-assistant-status" }, "未配对");
+  const assistantDownload = h("button", { type: "button", class: "btn btn-primary" }, icon("arrow-down"), "下载助手");
+  const assistantRevoke = h("button", { type: "button", class: "btn btn-sm btn-ghost", hidden: true }, "解绑");
   const assistant = h("section", { class: "selection-assistant" },
-    h("div", { class: "selection-assistant-hero" },
-      h("div", { class: "selection-assistant-icon" }, icon("sparkles")),
-      h("div", {},
-        h("span", { class: "selection-eyebrow" }, "LOCAL WORKER"),
-        h("h3", {}, "在你的电脑上，全速抢课"),
-        h("p", { class: "hint" }, "免安装、免运行库，本机直连学校。与服务器自动互斥，断线后无缝接管。")),
-      assistantStatus),
-    h("div", { class: "selection-assistant-features" },
-      h("div", {}, h("strong", {}, "6 并发"), h("span", {}, "独立高速限流")),
-      h("div", {}, h("strong", {}, "断点续查"), h("span", {}, "保留学校请求编号")),
-      h("div", {}, h("strong", {}, "自动接管"), h("span", {}, "离线约 45 秒恢复"))),
+    h("div", { class: "selection-assistant-head" }, h("h3", {}, "本地助手"), assistantStatus),
     h("div", { class: "selection-assistant-download" },
       h("div", { class: "selection-assistant-form" },
-        h("label", { class: "field" }, h("span", { class: "field-label" }, "选择运行系统"), assistantPlatform),
+        h("label", { class: "field" }, h("span", { class: "field-label" }, "系统"), assistantPlatform),
         assistantDownload),
-      h("p", { class: "hint" }, "每次下载都会作废旧配置。压缩包包含程序、个人配置与中文说明，请勿分享。"),
-      assistantRevoke),
-    h("ol", { class: "selection-assistant-steps" },
-      h("li", {}, h("span", {}, "1"), h("div", {}, h("strong", {}, "下载并完整解压"), h("p", { class: "hint" }, "程序与 JSON 配置必须留在同一目录。"))),
-      h("li", {}, h("span", {}, "2"), h("div", {}, h("strong", {}, "运行助手"), h("p", { class: "hint" }, "Windows 运行 exe；macOS / Linux 运行“启动助手.command”。"))),
-      h("li", {}, h("span", {}, "3"), h("div", {}, h("strong", {}, "保持窗口运行"), h("p", { class: "hint" }, "选中后可关闭；停止助手不影响服务器继续执行。")))));
+      h("p", { class: "hint" }, "解压后运行，保持窗口开启。配置文件请勿分享。"),
+      assistantRevoke));
 
   const vpnShortcut = createVpnShortcut({
     onOpenSettings: () => onOpenSettings?.("vpn"),
     onChanged: () => loadTurns(),
   });
   assistantView.append(assistant, h("section", { class: "selection-network" },
-    h("div", { class: "selection-section-head" }, h("div", {}, h("span", { class: "selection-step" }, "VPN"), h("h3", {}, "网络通道"))),
-    vpnShortcut.el));
+    h("div", { class: "selection-section-head" }, h("h3", {}, "VPN")), vpnShortcut.el));
   mainView.append(planHost, setup);
 
   const content = h("div", { class: "selection-body" },
     h("header", { class: "selection-head" },
-      h("div", { class: "selection-head-copy" },
-        h("span", { class: "selection-eyebrow" }, "COURSE ASSIST"),
-        h("h2", {}, "自动抢课"),
-        h("p", {}, "到点提交，持续重试，直到把课程收入课表。")),
-      h("div", { class: "selection-head-actions" },
-        h("span", { class: "selection-speed" }, h("i", {}), "6 并发 · 持续执行"),
-        h("button", { type: "button", class: "btn btn-icon btn-ghost selection-close", "aria-label": "关闭", onClick: () => dialog.close() }, icon("x")))),
+      h("h2", {}, "自动抢课"),
+      h("button", { type: "button", class: "btn btn-icon btn-ghost selection-close", "aria-label": "关闭", onClick: () => dialog.close() }, icon("x"))),
     h("nav", { class: "selection-tabs", role: "tablist", "aria-label": "抢课功能" }, planTab, assistantTab),
     mainView,
     assistantView);
@@ -179,12 +152,12 @@ export function openCourseSelection({ onOpenSettings } = {}) {
     try {
       const data = await api.get("api/course-selection/assistant");
       if (destroyed) return;
+      const online = Boolean(data.last_seen_at && Date.now() / 1000 - data.last_seen_at < 45);
       assistantRevoke.hidden = !data.enabled;
-      assistantTabDot.classList.toggle("is-online", Boolean(data.last_seen_at && Date.now() / 1000 - data.last_seen_at < 45));
-      assistantStatus.className = `selection-assistant-status ${data.enabled ? "is-paired" : ""}`;
-      assistantStatus.textContent = data.enabled
-        ? data.last_seen_at ? `最近在线 ${T.formatDateTime(data.last_seen_at)}` : "已配对 · 等待启动"
-        : "未配对";
+      assistantTabDot.classList.toggle("is-online", online);
+      assistantStatus.className = `selection-assistant-status ${online ? "is-online" : ""}`;
+      assistantStatus.textContent = online ? "运行中" : data.enabled ? "已配对" : "未配对";
+      assistantStatus.title = data.last_seen_at ? `最近在线 ${T.formatDateTime(data.last_seen_at)}` : "";
     } catch (error) {
       if (!destroyed) assistantStatus.textContent = error.message;
     }
@@ -193,7 +166,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
   assistantDownload.addEventListener("click", async () => {
     const platform = assistantPlatform.value;
     assistantDownload.disabled = true;
-    assistantDownload.textContent = "正在生成配对包…";
+    assistantDownload.textContent = "正在下载…";
     try {
       const response = await fetch(`api/course-selection/assistant/package/${platform}`, {
         method: "POST", headers: { "X-CSRF-Token": getCsrfToken() || "" }, credentials: "same-origin",
@@ -208,22 +181,22 @@ export function openCourseSelection({ onOpenSettings } = {}) {
       link.click();
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showToast("配对包已下载，完整解压后运行即可", { type: "success" });
+      showToast("助手已下载", { type: "success" });
       await loadAssistantStatus();
     } catch (error) {
       showToast(error.message, { type: "error" });
     } finally {
       assistantDownload.disabled = false;
-      replace(assistantDownload, icon("arrow-down"), "下载个人配对包");
+      replace(assistantDownload, icon("arrow-down"), "下载助手");
     }
   });
 
   assistantRevoke.addEventListener("click", async () => {
-    if (!await confirmDialog({ title: "解绑本地助手？", message: "已下载的配对配置会立即失效，服务器仍会继续执行抢课计划。", confirmText: "解绑" })) return;
+    if (!await confirmDialog({ title: "解绑本地助手？", message: "已下载的配置将失效。", confirmText: "解绑" })) return;
     try {
       await api.post("api/course-selection/assistant/revoke");
       await loadAssistantStatus();
-      showToast("本地助手已解绑", { type: "success" });
+      showToast("已解绑", { type: "success" });
     } catch (error) {
       showToast(error.message, { type: "error" });
     }
@@ -256,11 +229,10 @@ export function openCourseSelection({ onOpenSettings } = {}) {
 
   function runPlan(plan) {
     return async () => {
-      const first = plan.lessons?.[0];
       const ok = await confirmDialog({
-        title: "立即开始持续抢课？",
-        message: `将从第一志愿“${first?.name || "未设置"}”开始，未选中会持续重试直到成功或批次结束。`,
-        confirmText: "开始抢课",
+        title: "开始抢课？",
+        message: "将按志愿顺序尝试，直到选课成功或批次结束。",
+        confirmText: "开始",
       });
       if (!ok) return;
       try {
@@ -268,7 +240,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
         plans = plans.map((p) => p.id === plan.id ? result : p);
         renderPlans();
         schedulePoll();
-        showToast("已开始持续提交选课请求", { type: "success" });
+        showToast("抢课已开始", { type: "success" });
       } catch (error) {
         showToast(error.message, { type: "error" });
       }
@@ -281,7 +253,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
     const active = visible.filter((p) => ["scheduled", "running"].includes(p.status)).length;
     planTabCount.hidden = !active;
     planTabCount.textContent = active ? String(active) : "";
-    setupTitle.textContent = visible.length ? "创建或调整计划" : "创建抢课计划";
+    setupTitle.textContent = visible.length ? "调整志愿" : "添加志愿";
     if (!visible.length) {
       replace(planHost);
       return;
@@ -295,7 +267,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
         type: "button", class: "btn btn-sm", disabled: !canRun,
         title: canRun ? "立即按志愿顺序提交" : "到选课开放时间后可手动执行",
         onClick: () => runPlan(plan)(),
-      }, icon("sparkles"), plan.status === "failed" ? "重试" : "立即抢课");
+      }, plan.status === "failed" ? "重试" : "立即抢课");
       const cancelBtn = h("button", {
         type: "button", class: "btn btn-sm btn-ghost",
         onClick: async () => {
@@ -314,27 +286,25 @@ export function openCourseSelection({ onOpenSettings } = {}) {
       return h("article", { class: `selection-plan is-${tone}` },
         h("div", { class: "selection-plan-band" },
           h("span", { class: "selection-plan-status" }, h("i", {}), status),
-          h("span", { class: "selection-plan-attempts" }, `第 ${plan.attempts || 0} 轮执行`)),
+          h("span", { class: "selection-plan-attempts" }, `已尝试 ${plan.attempts || 0} 轮`)),
         h("div", { class: "selection-plan-content" },
           h("div", { class: "selection-plan-title" },
-            h("div", {}, h("span", { class: "selection-eyebrow" }, `TURN ${plan.turn_id}`), h("h3", {}, plan.turn_name || `批次 ${plan.turn_id}`)),
+            h("h3", {}, plan.turn_name || `批次 ${plan.turn_id}`),
             ["scheduled", "failed"].includes(plan.status) ? h("div", { class: "button-row" }, runBtn, cancelBtn) : null),
           h("div", { class: "selection-metrics" },
             metric("开放时间", T.formatDateTime(plan.start_at)),
-            metric("下一次执行", plan.next_attempt_at ? T.formatDateTime(plan.next_attempt_at) : plan.status === "running" ? "正在进行" : "等待调度", plan.next_attempt_at ? "is-accent" : ""),
-            metric("已选课程", plan.result_text || "尚未选中", plan.result_text ? "is-success" : "")),
+            metric("下次尝试", plan.next_attempt_at ? T.formatDateTime(plan.next_attempt_at) : plan.status === "running" ? "正在进行" : "等待调度", plan.next_attempt_at ? "is-accent" : ""),
+            metric("选课结果", plan.result_text || "尚未选中", plan.result_text ? "is-success" : "")),
           h("ol", { class: "selection-plan-lessons" },
             ...(plan.lessons || []).map((lesson, index) => h("li", {
               class: lesson.id === plan.selected_lesson_id ? "is-selected" : "",
             }, h("span", {}, index + 1), h("strong", {}, lesson.name), lesson.id === plan.selected_lesson_id ? icon("check") : null))),
           plan.last_error ? h("div", { class: `selection-feedback ${plan.status === "failed" ? "is-error" : ""}` },
-            icon(plan.status === "failed" ? "alert" : "info"),
-            h("div", {}, h("strong", {}, "最新学校反馈"), h("p", {}, plan.last_error))) : null,
+            icon(plan.status === "failed" ? "alert" : "info"), h("p", {}, plan.last_error)) : null,
           events.length ? h("details", {
             class: "selection-events", dataset: { planId: plan.id }, open: openEvents.has(String(plan.id)),
           },
-            h("summary", {}, h("span", {}, icon("list"), `执行时间线 · ${events.length} 条`),
-              events[0].message ? h("span", { class: "selection-events-latest" }, events[0].message) : null),
+            h("summary", {}, h("span", {}, icon("list"), `运行记录 · ${events.length}`)),
             h("ol", {}, ...events.map((event) => h("li", {},
               h("i", {}),
               h("div", { class: "selection-event-body" },
@@ -384,10 +354,8 @@ export function openCourseSelection({ onOpenSettings } = {}) {
     editor.hidden = true;
     currentTurn = null;
     catalog = null;
-    turnMeta.hidden = false;
-    replace(turnMeta, h("p", { class: "hint" }, turns.length
-      ? "批次开放状态与课程以学校实时返回为准。"
-      : "学校尚未发布当前账号可进入的批次，可稍后刷新。"));
+    turnMeta.hidden = turns.length > 0;
+    if (!turns.length) replace(turnMeta, h("p", { class: "hint" }, "暂无可选批次"));
   }
 
   async function selectTurn(turnId) {
@@ -432,7 +400,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
     ].join(" ").toLowerCase().includes(query));
     lessonCount.textContent = `${filtered.length} 个教学班`;
     if (!filtered.length) {
-      replace(lessonHost, h("div", { class: "selection-empty" }, icon("search"), h("strong", {}, "没有匹配的教学班"), h("p", { class: "hint" }, "试试课程名、教师或上课时间。")));
+      replace(lessonHost, h("div", { class: "selection-empty" }, "没有匹配的课程"));
       return;
     }
     replace(lessonHost, ...filtered.map((lesson) => {
@@ -464,8 +432,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
     chosen = chosen.filter((id) => byId.has(id) || !catalog);
     chosenCount.textContent = `${chosen.length} / 10`;
     if (!chosen.length) {
-      replace(chosenHost, h("div", { class: "selection-empty selection-chosen-empty" },
-        icon("layers"), h("strong", {}, "志愿列表还是空的"), h("p", { class: "hint" }, "从左侧加入课程，第一志愿优先。")));
+      replace(chosenHost, h("div", { class: "selection-empty selection-chosen-empty" }, "从左侧添加课程"));
     } else {
       replace(chosenHost, ...chosen.map((id, index) => {
         const lesson = byId.get(id) || { name: `教学班 ${id}` };
@@ -499,7 +466,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
     if (!currentTurn || !chosen.length || saving) return;
     saving = true;
     saveBtn.disabled = true;
-    saveBtn.textContent = "正在验证志愿…";
+    saveBtn.textContent = "正在保存…";
     try {
       const plan = await api.request("api/course-selection/plans", {
         method: "PUT",
@@ -510,12 +477,12 @@ export function openCourseSelection({ onOpenSettings } = {}) {
       saveBar.hidden = false;
       setView("plans");
       planHost.scrollIntoView({ behavior: "smooth", block: "start" });
-      showToast(`计划已启用，将在 ${T.formatDateTime(plan.start_at)} 开始持续抢课`, { type: "success" });
+      showToast("志愿已保存", { type: "success" });
     } catch (error) {
       showToast(error.message, { type: "error" });
     } finally {
       saving = false;
-      replace(saveBtn, icon("sparkles"), "启动持续抢课");
+      saveBtn.textContent = "保存并抢课";
       renderChosen();
     }
   }
