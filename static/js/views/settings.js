@@ -11,6 +11,7 @@ import { getThemeMode, setThemeMode } from "../theme.js";
 import { createEmailSection } from "./settings-email.js";
 import { createWidgetSection } from "./settings-widget.js";
 import { createAndroidSection } from "./settings-android.js";
+import { createVpnSection } from "./settings-vpn.js";
 
 const STATUS = {
   ok: { label: "正常", tone: "ok" },
@@ -54,6 +55,7 @@ function keepaliveRows(me) {
 
 export function openSettings({
   me,
+  initialSection = null,
   onUpdated,
   onThemeChange,
   onLogout,
@@ -62,6 +64,7 @@ export function openSettings({
 } = {}) {
   let current = { ...me };
   let icsUrl = current.ics_url || null;
+  let highlightTimer = 0;
 
   const closeBtn = iconButton("关闭设置", "x", () => dialog.close("close"));
 
@@ -159,6 +162,16 @@ export function openSettings({
     onChange: onLinksChange,
   });
   const androidSection = createAndroidSection({ mobileUrl: current.mobile_url, onChange: onLinksChange });
+  const vpnSection = createVpnSection({
+    vpn: current.webvpn,
+    studentId: current.student_id,
+    onChange: (webvpn) => {
+      current.webvpn = webvpn;
+      onUpdated?.(current);
+    },
+  });
+  const vpnCard = section("学校 VPN", vpnSection.el);
+  vpnCard.id = "settings-vpn";
 
   const content = h("div", { class: "settings-body" },
     h("header", { class: "settings-head" },
@@ -173,6 +186,8 @@ export function openSettings({
       credText,
       forgetBtn,
       h("div", { class: "button-row" }, logoutBtn, logoutAllBtn)),
+
+    vpnCard,
 
     section("自动刷新",
       refreshInfo,
@@ -208,8 +223,21 @@ export function openSettings({
     className: "settings-dialog",
     label: "账号与设置",
     content,
-    onClose: () => emailSection?.destroy(),
+    onClose: () => {
+      window.clearTimeout(highlightTimer);
+      vpnSection.destroy();
+      emailSection?.destroy();
+    },
   });
+
+  if (initialSection === "vpn") {
+    window.requestAnimationFrame(() => {
+      vpnCard.scrollIntoView({ behavior: "smooth", block: "start" });
+      vpnCard.classList.add("is-highlight");
+      vpnSection.focus();
+      highlightTimer = window.setTimeout(() => vpnCard.classList.remove("is-highlight"), 1800);
+    });
+  }
 
   // ---- 渲染 ----
   function tone() {

@@ -222,6 +222,32 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .danger-zone { border-color: color-mix(in srgb, var(--danger) 32%, var(--line)); }
 .danger-zone h3 { color: var(--danger); }
 
+/* ---------- 学校 VPN ---------- */
+.settings-card.is-highlight { animation: settings-highlight 1.8s ease-out; }
+@keyframes settings-highlight {
+  0%, 35% { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+}
+.vpn-settings { display: flex; flex-direction: column; gap: 10px; }
+.vpn-settings [hidden] { display: none; }
+.vpn-status { display: flex; align-items: flex-start; gap: 9px; }
+.vpn-status .pill { flex: none; margin-top: 1px; }
+.vpn-status .hint { margin: 0; }
+.vpn-settings .vpn-details { margin-top: 0; grid-template-columns: 68px minmax(0, 1fr); gap: 5px 10px; }
+.vpn-settings .vpn-details dt { font-size: 12px; }
+.vpn-settings .vpn-details dd { font-size: 12.5px; }
+.vpn-settings .vpn-actions { margin-top: 2px; }
+.vpn-login { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); }
+.vpn-login h4 { font-size: 13px; }
+.vpn-account { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 13px; }
+.vpn-account strong { font-variant-numeric: tabular-nums; letter-spacing: 0.2px; }
+.vpn-login .field { margin: 0; }
+.vpn-login .hint { margin: 0; }
+.vpn-sms-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+.vpn-sms-row .btn { height: 40px; }
+.vpn-help { border-top: 1px solid var(--line); padding-top: 8px; }
+.vpn-help summary { width: fit-content; color: var(--text-2); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.vpn-help p { margin: 7px 0 0; color: var(--text-2); font-size: 12px; line-height: 1.65; }
+
 /* ---------- 小屏：底部抽屉 ---------- */
 @media (max-width: 640px) {
   .modal {
@@ -307,14 +333,12 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .selection-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
 .selection-head h2 { font-size: 22px; }
 .selection-head .hint { margin-top: 4px; }
-.selection-vpn { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; padding: 13px 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2); }
-.selection-vpn-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.selection-vpn-title strong { font-size: 13.5px; }
-.selection-vpn-login { display: flex; flex-direction: column; gap: 10px; padding-top: 4px; }
-.selection-vpn-fields { display: grid; grid-template-columns: minmax(140px, 0.7fr) minmax(220px, 1.3fr); gap: 8px; }
-.selection-vpn-fields input { width: 100%; height: 38px; padding: 0 11px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); }
-.selection-vpn-fields .btn { height: 38px; }
-.selection-vpn [hidden] { display: none; }
+.selection-vpn-shortcut { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2); }
+.selection-vpn-shortcut-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.selection-vpn-shortcut-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.selection-vpn-shortcut-title strong { font-size: 13.5px; }
+.selection-vpn-shortcut .hint { margin: 0; }
+.selection-vpn-open { flex: none; }
 .selection-turn-row { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
 .selection-turn-select { max-width: min(560px, 100%); flex: 1; }
 .selection-turn-meta { margin-top: 8px; }
@@ -357,7 +381,8 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
   .selection-dialog { width: 100vw; }
   .selection-body { padding: 18px 16px 24px; }
   .selection-columns { grid-template-columns: 1fr; }
-  .selection-vpn-fields { grid-template-columns: 1fr; }
+  .selection-vpn-shortcut-head { align-items: flex-start; flex-direction: column; }
+  .selection-vpn-open { align-self: flex-start; }
   .selection-lessons { max-height: 360px; }
   .selection-turn-row { align-items: stretch; flex-direction: column; }
   .selection-turn-select { max-width: 100%; }

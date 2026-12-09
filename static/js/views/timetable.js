@@ -178,7 +178,9 @@ class TimetableController {
       onClick: () => this.selectWeek(this.state.week + 1),
     }, icon("chevron-right"));
 
-    this.selectionBtn = actionButton("抢课", "sparkles", () => openCourseSelection());
+    this.selectionBtn = actionButton("抢课", "sparkles", () => openCourseSelection({
+      onOpenSettings: (section = "vpn") => this.openSettings(section),
+    }));
     this.selectionBtn.classList.add("selection-btn");
     this.todayBtn = actionButton("今天", "calendar", () => this.jumpToday());
     this.todayBtn.classList.add("today-btn");
@@ -1211,10 +1213,11 @@ class TimetableController {
 
   // ---------- 设置 ----------
 
-  openSettings() {
+  openSettings(initialSection = null) {
     if (!this.me) return;
     openSettings({
       me: this.me,
+      initialSection,
       onUpdated: (me) => {
         this.me = me;
         this.renderUser();
