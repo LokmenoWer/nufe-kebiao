@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from . import crypto, db, jwxt, service
+from . import crypto, db, jwxt, service, webvpn
 from .polite import PoliteSession, dump_cookies, load_cookies
 
 log = logging.getLogger("kebiao.course_selection")
@@ -53,7 +53,9 @@ def _epoch(value: str | None) -> float | None:
 
 def entry_token(session: PoliteSession) -> str:
     r = jwxt._check(session.get(ENTRY_URL))
-    match = re.search(r"https://jwxt\.nufe\.edu\.cn/course-selection/\?token=[^'\"<> ]+", r.text)
+    match = re.search(
+        r"(?:https://jwxt\.nufe\.edu\.cn|https://vpn\.nufe\.edu\.cn/web/1/https/0/jwxt\.nufe\.edu\.cn)"
+        r"/course-selection/\?token=[^'\"<> ]+", r.text)
     if not match:
         raise SelectionError("选课入口结构已变化，请稍后再试", 502)
     token = parse_qs(urlparse(match.group(0)).query).get("token", [""])[0]
@@ -92,15 +94,21 @@ def _session(uid: int) -> PoliteSession:
     cookies = service._stored_cookies(uid)
     if not row or not cookies:
         raise SelectionError("学校登录态已失效，请重新登录", 401)
+    vpn_session = webvpn.enabled_session(uid, cookies)
+    if vpn_session is not None:
+        return vpn_session
     session = PoliteSession()
     load_cookies(session, cookies)
     return session
 
 
 def _save_session(uid: int, session: PoliteSession) -> None:
+    cookies = [c for c in dump_cookies(session)
+               if not isinstance(session, webvpn.WebVpnSession) or c["domain"].lstrip(".") != webvpn.VPN_HOST]
     with db.tx() as c:
         c.execute("UPDATE users SET enc_cookies=? WHERE id=?",
-                  (crypto.encrypt_json(dump_cookies(session), "cookies", uid), uid))
+                  (crypto.encrypt_json(cookies, "cookies", uid), uid))
+    webvpn.save_session(uid, session)
 
 
 def _token(uid: int, session: PoliteSession) -> tuple[PoliteSession, str]:
@@ -111,11 +119,13 @@ def _token(uid: int, session: PoliteSession) -> tuple[PoliteSession, str]:
     if service._renew_with_tgc(session, uid):
         return session, entry_token(session)
     try:
-        result = service.refresh_user(uid, "scheduled")
+        result = service.refresh_user(uid, "scheduled", session=session if isinstance(session, webvpn.WebVpnSession) else None)
     except service.Busy:
         raise SelectionError("学校登录态正在续期，请稍后再试", 409) from None
     if not result.get("ok"):
         raise SelectionError("学校登录态已失效，请重新登录", 401)
+    if isinstance(session, webvpn.WebVpnSession):
+        _save_session(uid, session)
     session = _session(uid)
     return session, entry_token(session)
 
@@ -434,7 +444,10 @@ def _succeed(row, session: PoliteSession, lesson: dict) -> None:
     _finish(plan_id, "success", lesson_id=lesson["id"], message=f"已选中 {lesson['name']}")
     _save_session(uid, session)
     try:
-        service.refresh_user(uid, "scheduled", row["semester_id"])
+        service.refresh_user(uid, "scheduled", row["semester_id"],
+                             session=session if isinstance(session, webvpn.WebVpnSession) else None)
+        if isinstance(session, webvpn.WebVpnSession):
+            _save_session(uid, session)
     except Exception as error:
         log.info("selection plan=%s timetable refresh deferred: %s", plan_id, type(error).__name__)
         service.request_refresh(uid, "抢课成功")
@@ -445,6 +458,8 @@ def _execute(row) -> None:
     try:
         _execute_guarded(row)
     except SelectionUncertain as error:
+        _finish(row["id"], "failed", message=str(error))
+    except webvpn.VpnError as error:
         _finish(row["id"], "failed", message=str(error))
     except Exception as error:
         log.warning("selection plan=%s crashed: %s", row["id"], type(error).__name__)

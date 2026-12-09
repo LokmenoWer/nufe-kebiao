@@ -38,6 +38,7 @@ from . import (
     reloader,
     scheduler,
     service,
+    webvpn,
     widget,
 )
 from .config import (
@@ -592,6 +593,7 @@ def me(request: Request, response: Response, sess=Depends(current_session)):
         "mail": notify.snapshot(uid),
         **_widget_links(_widget_token(uid, row=row)),
         "widget_fetch": bool(row and row["widget_fetch"]),
+        "webvpn": webvpn.snapshot(uid),
     }
 
 
@@ -641,6 +643,53 @@ def refresh_log(sess=Depends(current_session)):
     return [dict(r) for r in rows]
 
 
+# ---------- 学校官方 VPN（仅选课链路） ----------
+
+webvpn_login_by_user = RateLimiter(5, 900, prev=globals().get("webvpn_login_by_user"))
+
+
+class WebVpnLoginIn(BaseModel):
+    username: str = Field(min_length=4, max_length=20)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class WebVpnPreferenceIn(BaseModel):
+    enabled: bool
+
+
+def _webvpn_result(fn):
+    try:
+        return fn()
+    except webvpn.VpnError as e:
+        raise HTTPException(e.status, str(e)) from None
+
+
+@app.get("/api/webvpn")
+def webvpn_status(sess=Depends(current_session)):
+    return webvpn.snapshot(sess["id"])
+
+
+@app.post("/api/webvpn/login")
+async def webvpn_login(body: WebVpnLoginIn, sess=Depends(csrf_protected)):
+    if not re.fullmatch(r"[0-9A-Za-z]+", body.username):
+        raise HTTPException(400, "VPN 学号格式不正确")
+    if not webvpn_login_by_user.hit(str(sess["id"])):
+        raise HTTPException(429, "VPN 登录尝试过于频繁，请 15 分钟后再试")
+    return await _upstream_call(lambda: _webvpn_result(
+        lambda: webvpn.login(sess["id"], body.username, body.password)))
+
+
+@app.post("/api/webvpn/preference")
+def webvpn_preference(body: WebVpnPreferenceIn, sess=Depends(csrf_protected)):
+    return _webvpn_result(lambda: webvpn.set_enabled(sess["id"], body.enabled))
+
+
+@app.post("/api/webvpn/disconnect")
+async def webvpn_disconnect(sess=Depends(csrf_protected)):
+    await _upstream_call(lambda: webvpn.disconnect(sess["id"]))
+    return {"ok": True, "webvpn": webvpn.snapshot(sess["id"])}
+
+
 # ---------- 抢课 ----------
 
 class SelectionPlanIn(BaseModel):
@@ -653,6 +702,8 @@ def _selection_result(fn):
     try:
         return fn()
     except course_selection.SelectionError as e:
+        raise HTTPException(e.status, str(e)) from None
+    except webvpn.VpnError as e:
         raise HTTPException(e.status, str(e)) from None
 
 

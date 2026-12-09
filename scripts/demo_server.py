@@ -192,6 +192,14 @@ def _install_demo_patches():
     cs._token = lambda uid, session: (session, "demo-token")
     cs._save_session = lambda uid, session: None
     cs._api = demo_selection_api
+    from app import webvpn
+    state = {"enabled": False, "logged_in": False, "student_id": "demo", "updated_at": None,
+             "official_url": webvpn.OFFICIAL_URL}
+    webvpn.snapshot = lambda uid: dict(state)
+    webvpn.login = lambda uid, username, password: state.update(
+        enabled=True, logged_in=True, student_id=username, updated_at=time.time()) or dict(state)
+    webvpn.set_enabled = lambda uid, enabled: state.update(enabled=enabled) or dict(state)
+    webvpn.disconnect = lambda uid: state.update(enabled=False, logged_in=False, updated_at=None)
 
 
 def demo_selection_api(_session, token, method, path, *, payload=None, params=None):

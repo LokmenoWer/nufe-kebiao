@@ -307,6 +307,13 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .selection-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
 .selection-head h2 { font-size: 22px; }
 .selection-head .hint { margin-top: 4px; }
+.selection-vpn { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; padding: 13px 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-2); }
+.selection-vpn-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.selection-vpn-title strong { font-size: 13.5px; }
+.selection-vpn-login { display: flex; flex-direction: column; gap: 10px; padding-top: 4px; }
+.selection-vpn-fields { display: grid; grid-template-columns: minmax(140px, 0.7fr) minmax(220px, 1.3fr); gap: 8px; }
+.selection-vpn-fields input { width: 100%; height: 38px; padding: 0 11px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); }
+.selection-vpn [hidden] { display: none; }
 .selection-turn-row { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
 .selection-turn-select { max-width: min(560px, 100%); flex: 1; }
 .selection-turn-meta { margin-top: 8px; }
@@ -349,6 +356,7 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
   .selection-dialog { width: 100vw; }
   .selection-body { padding: 18px 16px 24px; }
   .selection-columns { grid-template-columns: 1fr; }
+  .selection-vpn-fields { grid-template-columns: 1fr; }
   .selection-lessons { max-height: 360px; }
   .selection-turn-row { align-items: stretch; flex-direction: column; }
   .selection-turn-select { max-width: 100%; }

@@ -3,6 +3,7 @@ import { h, replace } from "../dom.js";
 import { icon } from "../icons.js";
 import { openDialog, confirmDialog } from "../components/dialog.js";
 import { showToast } from "../components/toast.js";
+import { createWebVpnPanel } from "../components/webvpn-panel.js";
 import * as T from "../time.js";
 
 const STATUS = {
@@ -52,12 +53,14 @@ export function openCourseSelection() {
         chosenHost,
         saveBtn)));
   const message = h("p", { class: "form-error", role: "status" });
+  const vpnPanel = createWebVpnPanel({ onChanged: () => loadTurns() });
   const content = h("div", { class: "selection-body" },
     h("header", { class: "selection-head" },
       h("div", {},
         h("h2", {}, "抢课"),
         h("p", { class: "hint" }, "服务器到点直接提交最终选课请求，无需保持页面在线。")),
       h("button", { type: "button", class: "btn btn-icon btn-ghost", "aria-label": "关闭", onClick: () => dialog.close() }, icon("x"))),
+    vpnPanel.el,
     planHost,
     h("div", { class: "selection-turn-row" }, turnSelect, refreshBtn),
     turnMeta,
