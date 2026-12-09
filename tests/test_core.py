@@ -935,6 +935,64 @@ def test_captcha_always_shown_when_bad_credentials_count_is_zero():
     assert not cas.captcha_always_shown("")
 
 
+_LOGIN_PAGE = """<form id="pwdFromId">
+<input id="pwdEncryptSalt" value="AAAAAAAAAAAAAAAA"><input name="execution" value="e1s1"><input name="lt" value="">
+</form><script>var _badCredentialsCount = "3";</script>"""
+
+
+@pytest.mark.parametrize(("known_account", "expected"), [(True, "done"), (False, "captcha")])
+def test_captcha_precheck_only_for_new_accounts(monkeypatch, known_account, expected):
+    flow = cas.LoginFlow(_FakeSession([]), "2023001", "pw", skip_captcha_check=known_account)
+    monkeypatch.setattr(flow, "_open_login_page", lambda: _LOGIN_PAGE)
+    checks = []
+    monkeypatch.setattr(cas, "need_captcha", lambda _s, username: checks.append(username) or True)
+
+    def submit(captcha):
+        assert captcha == ""
+        flow.stage = "done"
+        return flow.stage
+
+    monkeypatch.setattr(flow, "submit", submit)
+    assert flow.start() == expected
+    assert checks == ([] if known_account else ["2023001"])
+
+
+def test_direct_login_falls_back_when_school_requires_captcha(monkeypatch):
+    page = _LOGIN_PAGE + '<div id="showErrorTip">请输入验证码</div>'
+    response = _FakeResp(cas.AUTH_BASE + "/login?service=x", page)
+    session = _FakeSession([response])
+    flow = cas.LoginFlow(session, "2023001", "pw", skip_captcha_check=True)
+
+    def open_page():
+        flow.login_url = response.url
+        return _LOGIN_PAGE
+
+    monkeypatch.setattr(flow, "_open_login_page", open_page)
+    monkeypatch.setattr(cas, "need_captcha", lambda *_a: pytest.fail("老账号不应请求验证码预检"))
+    with pytest.raises(cas.CaptchaError, match="验证码"):
+        flow.start()
+    assert flow.stage == "captcha"
+    assert session.posts[0][1]["captcha"] == ""
+
+
+def test_background_login_auto_solves_after_direct_submit_fallback(monkeypatch):
+    calls = []
+
+    def start(flow):
+        flow.stage = "captcha"
+        raise cas.CaptchaError("请输入验证码")
+
+    def auto_solve(flow):
+        calls.append(flow.username)
+        return flow.stage
+
+    monkeypatch.setattr(cas.LoginFlow, "start", start)
+    monkeypatch.setattr(cas.LoginFlow, "auto_solve", auto_solve)
+    with pytest.raises(cas.CaptchaRequired):
+        cas.login(_FakeSession([]), "2023001", "pw")
+    assert calls == ["2023001"]
+
+
 def _sms_flow(sleep_account: str):
     page = _REAUTH_OTP_PAGE.replace('"reAuthType":"10"', f'"reAuthType":"3", "isSleepAccount":"{sleep_account}"')
     s = _FakeSession([])

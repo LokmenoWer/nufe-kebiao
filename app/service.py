@@ -153,11 +153,13 @@ def login_start(student_id: str, password: str, remember_password: bool, keep_lo
 
     只有这个浏览器的 kb_dev 指向同一用户时才复用已信任的设备指纹。
     否则学校会把这次登录当成新设备（密码对了也仍可能要短信）。
+    只要学号在本站成功登录过，就先跳过验证码预检并直接提交；学校退回验证码时再回退。
     """
     _purge_pending()
+    device_id, known_account = _device_for_login(student_id, hint_uid)
     p = PendingLogin(
         flow_id=secrets.token_urlsafe(24),
-        flow=cas.LoginFlow(PoliteSession(), student_id, password, device_id=_device_for_login(student_id, hint_uid)),
+        flow=cas.LoginFlow(PoliteSession(), student_id, password, device_id=device_id, skip_captcha_check=known_account),
         password_to_store=password if (remember_password and PASSWORD_STORAGE_ENABLED) else None,
         expires_at=db.now() + PENDING_TTL,
         keep_login=keep_login,
@@ -166,7 +168,10 @@ def login_start(student_id: str, password: str, remember_password: bool, keep_lo
     with p.lock:
 
         def step():
-            stage = p.flow.start()
+            try:
+                stage = p.flow.start()
+            except cas.CaptchaError:
+                stage = p.flow.stage  # 老账号直接提交后被学校退回验证码：同样先尝试自动识别
             if stage in ("captcha", "slider"):
                 # 先试自动识别，失败则保留当前阶段给真人重做
                 with contextlib.suppress(cas.CaptchaError):
@@ -412,13 +417,13 @@ def qr_waiting() -> bool:
         return any(p.flow.stage == "qr" and p.flow.qr_status != "expired" for p in _pending.values())
 
 
-def _device_for_login(student_id: str, hint_uid: int | None) -> str:
-    """kb_dev 解出的用户与该学号是同一人时，才复用已信任的设备指纹。"""
+def _device_for_login(student_id: str, hint_uid: int | None) -> tuple[str, bool]:
+    """返回设备指纹和账号是否登录过；设备仍只在同浏览器同学号时复用，验证码预检则对所有老账号跳过。"""
     row = db.connect().execute(
         "SELECT id, enc_device_id FROM users WHERE student_id=?", (student_id,)).fetchone()
     if row and hint_uid is not None and row["id"] == hint_uid:
-        return _stored_device_id(row)
-    return cas.new_device_id()
+        return _stored_device_id(row), True
+    return cas.new_device_id(), bool(row)
 
 
 def _device_id_for_uid(uid: int | None) -> str:

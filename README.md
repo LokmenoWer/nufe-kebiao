@@ -140,7 +140,7 @@ deploy/deploy.sh
 1. `GET /student/for-std/course-table`：未登录时**先落到教务系统自身的 `/student/login`**，不会直接跳转 CAS。
 2. `GET /student/sso/login` → 302 跳转至 `authserver/login?service=https://jwxt.nufe.edu.cn/student/sso/login`，该 URL 即为后续表单 POST 的目标地址。
 3. 从 `#pwdFromId` 表单提取 `pwdEncryptSalt` / `execution` / `lt`（页面共有 5 个表单，`execution` 通常为 `e1s1`）。
-4. 请求 `checkNeedCaptcha.htl`：若要求填写验证码则暂停并交由用户完成，不尝试自动识别或绕过。验证类型由登录页的 `captchaSwitch` 决定：
+4. 新账号请求 `checkNeedCaptcha.htl`：若要求填写验证码则进入人机验证；已有成功登录记录的账号不请求该预检，先直接提交空验证码，学校明确退回验证码时再进入同一验证流程。验证类型由登录页的 `captchaSwitch` 决定：
    - `1` 图形验证码 → 进入 `captcha` 阶段：先调用纯 Python 点阵 OCR 自动识别；失败时将 `getCaptcha.htl` 返回的图片原样展示给用户，用户填写后随登录表单一并提交；
    - `2` 滑块拼图 → 进入 `slider` 阶段（兼容 `ids-sliderCaptcha.js` / `longbow.slidercaptcha.js`）：调用 `common/openSliderCaptcha.htl` 获取背景图与拼图块，先以 alpha 掩膜与 NCC 匹配自动求缺口位置；失败时前端按学校插件一致的 280×155 坐标系渲染，**由用户本人拖动滑块**；采集到的位移与轨迹（采样规则与原插件一致，小屏缩放后自动换算回 280 宽坐标）使用拼图块末尾附带的 16 位密钥加密为 `sign`，POST 至 `common/verifySliderCaptcha.htl`，返回 `errorCode=1` 后再提交账号密码。每张拼图仅校验一次，失败自动刷新图片，签名密钥仅保留在服务端内存中。
 5. POST 提交加密后的密码（`randomString(64)+pwd`，采用 AES-CBC 加密，`key=salt`，随机 IV 无需回传）。

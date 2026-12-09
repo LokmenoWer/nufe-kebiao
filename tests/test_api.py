@@ -47,6 +47,7 @@ class FakeUpstream:
         self.slider_submissions = []
         self.sms_sent = 0
         self.devices = []
+        self.skip_captcha_checks = []
         self.qr = "waiting"       # waiting | scanned | expired | <学号>（= 该学号已在手机上确认）
         self.qr_mfa = False
         self.tgc_alive = set()    # 教务会话过期但 CASTGC 仍有效：可以静默续期
@@ -114,10 +115,12 @@ class FakeFlow:
     up: "FakeUpstream"
     can_trust_device = True
 
-    def __init__(self, session, username, password, device_id="DEV", debug_dir=None):
+    def __init__(self, session, username, password, device_id="DEV", skip_captcha_check=False, debug_dir=None):
         self.session, self.username, self.password = session, username, password
         self.device_id = device_id
+        self.skip_captcha_check = skip_captcha_check
         self.up.devices.append(device_id)
+        self.up.skip_captcha_checks.append(skip_captcha_check)
         self.stage = "init"
         self.reauth = {"phone": "138****0000"}
 
@@ -125,7 +128,7 @@ class FakeFlow:
         self.password = ""
 
     def start(self):
-        if self.username in self.up.flow_captcha:
+        if self.username in self.up.flow_captcha and not self.skip_captcha_check:
             self.stage = "captcha"
             return self.stage
         if self.username in self.up.flow_slider:
@@ -193,7 +196,7 @@ class FakeFlow:
     def submit(self, captcha):
         if self.username in self.up.flow_captcha and captcha != "abcd":
             self.stage = "captcha"
-            raise cas.CasError("验证码错误")
+            raise cas.CaptchaError("验证码错误")
         if PASSWORDS.get(self.username) != self.password:
             self.stage = "init"
             raise cas.CasError("您提供的用户名或者密码有误")
@@ -710,6 +713,32 @@ def test_device_id_is_stable_per_user(up):
     assert len(up.devices) == 3 and len(set(up.devices)) == 1  # 两次站点登录 + 一次后台重登，同一设备
     _login(TestClient(app), "2023002")
     assert up.devices[-1] != up.devices[0]
+
+
+def test_known_account_skips_captcha_check_on_any_browser(up):
+    first = TestClient(app)
+    _login(first, "2023001")
+    _login(first, "2023001")
+    _login(TestClient(app), "2023001")
+    assert up.skip_captcha_checks == [False, True, True]
+    assert up.devices[1] == up.devices[0]  # 同浏览器继续复用设备
+    assert up.devices[2] != up.devices[0]  # 换浏览器也跳过验证码预检，但不串用设备
+
+
+def test_known_account_captcha_fallback_still_auto_solves(up, monkeypatch):
+    _login(TestClient(app), "2023001")
+    up.flow_captcha.add("2023001")
+    calls = []
+    original = FakeFlow.auto_solve
+
+    def auto_solve(self, max_rounds=4):
+        calls.append(self.username)
+        return original(self, max_rounds)
+
+    monkeypatch.setattr(FakeFlow, "auto_solve", auto_solve)
+    result = _login(TestClient(app), "2023001").json()
+    assert result["need"] == "captcha"
+    assert calls == ["2023001"]
 
 
 def _qr_start(c, keep=False):

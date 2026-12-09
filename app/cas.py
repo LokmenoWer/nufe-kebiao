@@ -338,6 +338,7 @@ class LoginFlow:
     slider_page_loaded: bool = False  # 页面每次点登录先取 toSliderCaptcha.htl，换图只调 openSliderCaptcha
     sms_ready_at: float = 0.0
     device_id: str = field(default_factory=new_device_id)
+    skip_captcha_check: bool = False  # 老账号先直接登录；学校退回验证码时再进入验证流程
     qr_uuid: str = ""
     qr_fields: dict = field(default_factory=dict)
     qr_status: str = ""            # waiting | scanned | expired
@@ -399,7 +400,7 @@ class LoginFlow:
             return self.stage
         self.fields = parse_login_form(html)
         self.captcha_kind = "slider" if parse_captcha_switch(html) == "2" else "image"
-        if captcha_always_shown(html) or need_captcha(self.session, self.username):
+        if not self.skip_captcha_check and (captcha_always_shown(html) or need_captcha(self.session, self.username)):
             self.stage = self._captcha_stage()
             return self.stage
         return self.submit("")
@@ -787,8 +788,11 @@ def touch_sso(session: requests.Session) -> bool:
 
 def login(session: requests.Session, username: str, password: str, device_id: str | None = None) -> None:
     """非交互登录（后台刷新用）：先尝试自动求解人机验证，仍卡住才抛异常要真人。"""
-    flow = LoginFlow(session, username, password, device_id=device_id or new_device_id())
-    stage = flow.start()
+    flow = LoginFlow(session, username, password, device_id=device_id or new_device_id(), skip_captcha_check=True)
+    try:
+        stage = flow.start()
+    except CaptchaError:
+        stage = flow.stage
     if stage in ("captcha", "slider"):
         with contextlib.suppress(CaptchaError):  # 多次识别失败时保持当前阶段，交给真人
             stage = flow.auto_solve()
