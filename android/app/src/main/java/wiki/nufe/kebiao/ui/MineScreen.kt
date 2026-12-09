@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,7 +42,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -73,8 +77,13 @@ internal fun MineScreen(
     onRemove: () -> Unit,
     rhythmClock12h: Boolean = true,
     onRhythmClockChange: (Boolean) -> Unit = {},
+    focusVpn: Boolean = false,
+    onVpnFocusHandled: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val scroll = rememberScrollState()
+    var vpnOffset by remember { mutableIntStateOf(0) }
     var hostingVersion by remember { mutableIntStateOf(0) }
     val hostingState = remember(hostingVersion) { wiki.nufe.kebiao.data.Hosting.state(context) }
     val liveName = liveUpdateName()
@@ -91,6 +100,14 @@ internal fun MineScreen(
     fun openExternal(intent: Intent) {
         runCatching { context.startActivity(intent) }
             .onFailure { Toast.makeText(context, "没有可用的应用", Toast.LENGTH_SHORT).show() }
+    }
+
+    LaunchedEffect(focusVpn, vpnOffset) {
+        if (focusVpn && vpnOffset > 0) {
+            val margin = with(density) { 24.dp.roundToPx() }
+            scroll.animateScrollTo((vpnOffset - margin).coerceAtLeast(0))
+            onVpnFocusHandled()
+        }
     }
 
     fun exportDiagnostics() {
@@ -114,7 +131,7 @@ internal fun MineScreen(
         modifier = Modifier
             .fillMaxSize()
             .safeDrawingPadding()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .padding(horizontal = 24.dp, vertical = 24.dp),
     ) {
         Text(
@@ -237,6 +254,10 @@ internal fun MineScreen(
         }
         Spacer(Modifier.height(14.dp))
         AssistSection(repo = repo, onLogin = onLogin, onHostingChanged = { hostingVersion++ })
+        Spacer(Modifier.height(14.dp))
+        Box(Modifier.onGloballyPositioned { vpnOffset = it.positionInParent().y.toInt() }) {
+            VpnSection(hosted = hostingState.hosted)
+        }
         Spacer(Modifier.height(14.dp))
         WidgetSection()
         Spacer(Modifier.height(14.dp))

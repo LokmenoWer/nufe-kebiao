@@ -51,9 +51,10 @@ import wiki.nufe.kebiao.data.SelectionCatalog
 import wiki.nufe.kebiao.data.SelectionLesson
 import wiki.nufe.kebiao.data.SelectionPlan
 import wiki.nufe.kebiao.data.SelectionTurn
+import wiki.nufe.kebiao.data.VpnClient
 
 @Composable
-internal fun CourseSelectionScreen(onNeedHosting: () -> Unit) {
+internal fun CourseSelectionScreen(onNeedHosting: () -> Unit, onOpenVpnSettings: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val hosted = Hosting.state(context).hosted
@@ -69,6 +70,11 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit) {
     var refreshPulse by remember { mutableIntStateOf(0) }
     var confirmRun by remember { mutableStateOf<SelectionPlan?>(null) }
     var confirmCancel by remember { mutableStateOf<SelectionPlan?>(null) }
+    var vpn by remember { mutableStateOf<VpnClient.Status?>(null) }
+
+    LaunchedEffect(hosted, refreshPulse) {
+        if (hosted) vpn = withContext(Dispatchers.IO) { runCatching { VpnClient.status(context) }.getOrNull() }
+    }
 
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
 
@@ -181,6 +187,10 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit) {
             }
             Spacer(Modifier.height(110.dp))
             return@Column
+        }
+        vpn?.let {
+            VpnShortcut(it, onOpenVpnSettings)
+            Spacer(Modifier.height(12.dp))
         }
         error?.let {
             Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
@@ -339,6 +349,45 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { confirmCancel = null }) { Text("保留") } },
         )
+    }
+}
+
+@Composable
+private fun VpnShortcut(vpn: VpnClient.Status, onOpen: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+        ),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    when {
+                        vpn.enabled -> "学校 VPN 已启用"
+                        vpn.loggedIn -> "学校 VPN 已登录 · 当前直连"
+                        else -> "学校 VPN 未登录"
+                    },
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    when {
+                        vpn.enabled -> "刷新与抢课都经 VPN 隧道访问教务系统。"
+                        vpn.loggedIn -> "内网选课时请到设置里启用 VPN 通道。"
+                        else -> "学校限制内网访问时，请先登录学校 VPN。"
+                    },
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(onClick = onOpen) { Text("设置", fontSize = 12.sp) }
+        }
     }
 }
 

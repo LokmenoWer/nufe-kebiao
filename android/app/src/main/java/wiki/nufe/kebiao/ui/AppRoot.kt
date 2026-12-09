@@ -93,6 +93,7 @@ internal fun AppRoot(
     var widgetWeek by remember { mutableStateOf(false) }
     var widgetPulse by remember { mutableIntStateOf(0) }
     var rhythmClock12h by remember { mutableStateOf(repo.rhythmClock12h) }
+    var focusVpn by remember { mutableStateOf(false) }
     var notificationsOk by remember { mutableStateOf(Reminders.canNotify(context)) }
     var exactOk by remember {
         mutableStateOf(Build.VERSION.SDK_INT < 31 || exactAlarms?.canScheduleExactAlarms() == true)
@@ -357,7 +358,10 @@ internal fun AppRoot(
                             rhythmClock12h = rhythmClock12h,
                         )
                         Tab.CourseSelection -> EnterUp {
-                            CourseSelectionScreen(onNeedHosting = { tab = Tab.Mine })
+                            CourseSelectionScreen(
+                                onNeedHosting = { tab = Tab.Mine },
+                                onOpenVpnSettings = { focusVpn = true; tab = Tab.Mine },
+                            )
                         }
                         Tab.Mine -> EnterUp {
                             MineScreen(
@@ -377,6 +381,8 @@ internal fun AppRoot(
                                     rhythmClock12h = twelve
                                     repo.rhythmClock12h = twelve
                                 },
+                                focusVpn = focusVpn,
+                                onVpnFocusHandled = { focusVpn = false },
                             )
                         }
                         Tab.About -> EnterUp {

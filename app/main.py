@@ -198,6 +198,7 @@ def _widget_post(request: Request) -> bool:
             and ((path.startswith("/widget/") and path.endswith(("/upload", "/calendar")))
                  or (path.startswith("/mobile/") and path.endswith(("/pair", "/upload", "/leave", "/push", "/forget-session")))
                  or (path.startswith("/mobile/") and "/course-selection/" in path)
+                 or (path.startswith("/mobile/") and "/vpn/" in path)
                  or path in _APP_POSTS))
 
 
@@ -1519,38 +1520,11 @@ def mobile_timetable(token: str, request: Request):
     return JSONResponse(service.app_timetable(user["id"]), headers={"Cache-Control": "no-store", **_WIDGET_HEADERS})
 
 
-def _mobile_selection_json(data):
+def _mobile_json(data):
     return JSONResponse(data, headers={"Cache-Control": "no-store", **_WIDGET_HEADERS})
 
 
-@app.get("/mobile/{token}/course-selection/turns")
-async def mobile_selection_turns(token: str, request: Request):
-    user, denied = _signed_device(token, request)
-    if denied:
-        return denied
-    result = await _upstream_call(lambda: _selection_result(lambda: course_selection.turns(user["id"])))
-    return _mobile_selection_json(result)
-
-
-@app.get("/mobile/{token}/course-selection/turns/{turn_id}/lessons")
-async def mobile_selection_lessons(token: str, turn_id: int, request: Request, student_id: int = Query(ge=1)):
-    user, denied = _signed_device(token, request)
-    if denied:
-        return denied
-    result = await _upstream_call(lambda: _selection_result(
-        lambda: course_selection.lessons(user["id"], student_id, turn_id)))
-    return _mobile_selection_json(result)
-
-
-@app.get("/mobile/{token}/course-selection/plans")
-def mobile_selection_plans(token: str, request: Request):
-    user, denied = _signed_device(token, request)
-    if denied:
-        return denied
-    return _mobile_selection_json({"plans": course_selection.plans(user["id"]), "server_time": db.now()})
-
-
-async def _mobile_selection_write(token: str, request: Request):
+async def _mobile_write(token: str, request: Request):
     raw = await request.body()
     user, denied = _signed_device(token, request, hashlib.sha256(raw).hexdigest())
     if denied:
@@ -1566,9 +1540,128 @@ async def _mobile_selection_write(token: str, request: Request):
     return user, body
 
 
+# ---------- 学校官方 VPN（手机端） ----------
+
+class MobileVpnLoginIn(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+
+
+class MobileVpnPreferenceIn(BaseModel):
+    enabled: bool
+
+
+@app.get("/mobile/{token}/vpn")
+def mobile_vpn_status(token: str, request: Request):
+    user, denied = _signed_device(token, request)
+    if denied:
+        return denied
+    return _mobile_json(vpn.snapshot(user["id"]))
+
+
+@app.post("/mobile/{token}/vpn/login")
+async def mobile_vpn_login(token: str, request: Request):
+    user, body = await _mobile_write(token, request)
+    if isinstance(body, JSONResponse):
+        return body
+    if body is None:
+        raise HTTPException(422, "请求参数不正确")
+    try:
+        data = MobileVpnLoginIn(**body)
+    except ValueError:
+        raise HTTPException(422, "请求参数不正确") from None
+    uid = user["id"]
+    row = db.connect().execute("SELECT student_id FROM users WHERE id=?", (uid,)).fetchone()
+    if not row:
+        raise HTTPException(401, "本站会话已失效，请重新登录")
+    if not webvpn_login_by_user.hit(str(uid)):
+        raise HTTPException(429, "VPN 登录尝试过于频繁，请 15 分钟后再试")
+    return await _upstream_call(lambda: _webvpn_result(
+        lambda: vpn.login(uid, row["student_id"], data.password)))
+
+
+@app.post("/mobile/{token}/vpn/preference")
+async def mobile_vpn_preference(token: str, request: Request):
+    user, body = await _mobile_write(token, request)
+    if isinstance(body, JSONResponse):
+        return body
+    if body is None:
+        raise HTTPException(422, "请求参数不正确")
+    try:
+        data = MobileVpnPreferenceIn(**body)
+    except ValueError:
+        raise HTTPException(422, "请求参数不正确") from None
+    return _mobile_json(_webvpn_result(lambda: vpn.set_enabled(user["id"], data.enabled)))
+
+
+@app.post("/mobile/{token}/vpn/sms/send")
+async def mobile_vpn_sms_send(token: str, request: Request):
+    user, body = await _mobile_write(token, request)
+    if isinstance(body, JSONResponse):
+        return body
+    if body is None:
+        raise HTTPException(422, "请求参数不正确")
+    try:
+        data = FlowIn(**body)
+    except ValueError:
+        raise HTTPException(422, "请求参数不正确") from None
+    return _mobile_json(await _upstream_call(lambda: _webvpn_result(
+        lambda: vpn.send_sms(user["id"], data.flow_id))))
+
+
+@app.post("/mobile/{token}/vpn/sms/verify")
+async def mobile_vpn_sms_verify(token: str, request: Request):
+    user, body = await _mobile_write(token, request)
+    if isinstance(body, JSONResponse):
+        return body
+    if body is None:
+        raise HTTPException(422, "请求参数不正确")
+    try:
+        data = WebVpnSmsIn(**body)
+    except ValueError:
+        raise HTTPException(422, "请求参数不正确") from None
+    return _mobile_json(await _upstream_call(lambda: _webvpn_result(
+        lambda: vpn.verify_sms(user["id"], data.flow_id, data.code))))
+
+
+@app.post("/mobile/{token}/vpn/disconnect")
+async def mobile_vpn_disconnect(token: str, request: Request):
+    user, denied = _signed_device(token, request)
+    if denied:
+        return denied
+    await _upstream_call(lambda: vpn.disconnect(user["id"]))
+    return _mobile_json({"ok": True, "webvpn": vpn.snapshot(user["id"])})
+
+
+@app.get("/mobile/{token}/course-selection/turns")
+async def mobile_selection_turns(token: str, request: Request):
+    user, denied = _signed_device(token, request)
+    if denied:
+        return denied
+    result = await _upstream_call(lambda: _selection_result(lambda: course_selection.turns(user["id"])))
+    return _mobile_json(result)
+
+
+@app.get("/mobile/{token}/course-selection/turns/{turn_id}/lessons")
+async def mobile_selection_lessons(token: str, turn_id: int, request: Request, student_id: int = Query(ge=1)):
+    user, denied = _signed_device(token, request)
+    if denied:
+        return denied
+    result = await _upstream_call(lambda: _selection_result(
+        lambda: course_selection.lessons(user["id"], student_id, turn_id)))
+    return _mobile_json(result)
+
+
+@app.get("/mobile/{token}/course-selection/plans")
+def mobile_selection_plans(token: str, request: Request):
+    user, denied = _signed_device(token, request)
+    if denied:
+        return denied
+    return _mobile_json({"plans": course_selection.plans(user["id"]), "server_time": db.now()})
+
+
 @app.post("/mobile/{token}/course-selection/plans")
 async def mobile_selection_save(token: str, request: Request):
-    user, body = await _mobile_selection_write(token, request)
+    user, body = await _mobile_write(token, request)
     if isinstance(body, JSONResponse):
         return body
     if body is None:
@@ -1581,27 +1674,27 @@ async def mobile_selection_save(token: str, request: Request):
         raise HTTPException(422, "课程参数不正确")
     result = await _upstream_call(lambda: _selection_result(lambda: course_selection.save_plan(
         user["id"], data.student_id, data.turn_id, data.lesson_ids)))
-    return _mobile_selection_json(result)
+    return _mobile_json(result)
 
 
 @app.post("/mobile/{token}/course-selection/plans/{plan_id}/cancel")
 async def mobile_selection_cancel(token: str, plan_id: int, request: Request):
-    user, body = await _mobile_selection_write(token, request)
+    user, body = await _mobile_write(token, request)
     if isinstance(body, JSONResponse):
         return body
     _selection_result(lambda: course_selection.cancel_plan(user["id"], plan_id))
-    return _mobile_selection_json({"ok": True})
+    return _mobile_json({"ok": True})
 
 
 @app.post("/mobile/{token}/course-selection/plans/{plan_id}/run")
 async def mobile_selection_run(token: str, plan_id: int, request: Request):
-    user, body = await _mobile_selection_write(token, request)
+    user, body = await _mobile_write(token, request)
     if isinstance(body, JSONResponse):
         return body
     result = _selection_result(lambda: course_selection.enqueue(plan_id, user["id"], manual=True))
     if not result:
         raise HTTPException(409, "计划正在执行或当前状态不可执行")
-    return _mobile_selection_json(result)
+    return _mobile_json(result)
 
 
 DEVICE_PUSH_MAX = 1024 * 1024

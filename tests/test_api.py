@@ -3014,6 +3014,51 @@ def test_app_timetable_requires_device_signature(up):
     assert TestClient(app).get(f"/mobile/{phone.token}/timetable", headers=other.signed()).status_code == 401
 
 
+def test_mobile_vpn_settings_are_device_signed(up, monkeypatch):
+    phone = HostedApp()
+    assert phone.enroll("2023001").status_code == 200
+    c = TestClient(app)
+    status_path = f"/mobile/{phone.token}/vpn"
+    assert c.get(status_path).status_code == 401
+    assert c.get(status_path, headers=phone.signed(path=status_path)).json()["logged_in"] is False
+
+    def post(path, body):
+        raw = json.dumps(body).encode()
+        return c.post(path, content=raw, headers=phone.signed(method="POST", path=path, body=raw))
+
+    main.webvpn_login_by_user._hits.clear()
+    seen = []
+    monkeypatch.setattr(main.vpn, "login", lambda uid, username, password: seen.append((username, password)) or {
+        "need": "sms", "flow_id": "flow-1", "phone": "138****0000", "retry_after": 60, "error": None})
+    login_path = f"/mobile/{phone.token}/vpn/login"
+    reply = post(login_path, {"password": "vpn-pw"})
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["need"] == "sms"
+    assert seen == [("2023001", "vpn-pw")]
+
+    monkeypatch.setattr(main.vpn, "send_sms", lambda uid, flow: {"message": "VPN 短信验证码已发送", "retry_after": 60})
+    assert post(f"/mobile/{phone.token}/vpn/sms/send", {"flow_id": "flow-1"}).json()["message"].startswith("VPN")
+
+    snapshot = {"enabled": True, "logged_in": True, "student_id": "2023001", "updated_at": 1800000000.0,
+                "official_url": "https://vpn.nufe.edu.cn/portal"}
+    monkeypatch.setattr(main.vpn, "verify_sms", lambda uid, flow, code: snapshot)
+    assert post(f"/mobile/{phone.token}/vpn/sms/verify",
+                {"flow_id": "flow-1", "code": "123456"}).json()["enabled"] is True
+
+    monkeypatch.setattr(main.vpn, "set_enabled", lambda uid, enabled: {**snapshot, "enabled": enabled})
+    assert post(f"/mobile/{phone.token}/vpn/preference", {"enabled": False}).json()["enabled"] is False
+
+    monkeypatch.setattr(main.vpn, "disconnect", lambda uid: None)
+    disconnect_path = f"/mobile/{phone.token}/vpn/disconnect"
+    reply = c.post(disconnect_path, headers=phone.signed(method="POST", path=disconnect_path)).json()
+    assert reply["ok"] is True and reply["webvpn"]["logged_in"] is False
+
+    # 请求体也在签名里：签名一份、送另一份会被拒绝
+    raw = json.dumps({"password": "vpn-pw"}).encode()
+    headers = phone.signed(method="POST", path=login_path, body=raw)
+    assert c.post(login_path, content=json.dumps({"password": "other"}).encode(), headers=headers).status_code == 401
+
+
 def test_app_leave_forgets_school_session(up):
     phone = HostedApp()
     phone.enroll("2023001")
