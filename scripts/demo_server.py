@@ -202,7 +202,11 @@ def _install_demo_patches():
     vpn.disconnect = lambda uid: state.update(enabled=False, logged_in=False, updated_at=None)
 
 
+_demo_count_tick = 0
+
+
 def demo_selection_api(_session, token, method, path, *, payload=None, params=None):
+    global _demo_count_tick
     assert token == "demo-token"
     start = time.time() + 86400
     if path == "/students":
@@ -217,6 +221,11 @@ def demo_selection_api(_session, token, method, path, *, payload=None, params=No
         return {"semester": {"id": 181, "nameZh": "2026-2027-2"}}
     if path.startswith("/selected-lessons/"):
         return []
+    if path == "/std-count":
+        _demo_count_tick += 1
+        base = {118785: 12, 118786: 34, 118787: 27}
+        return {lesson_id: f"{base.get(int(lesson_id), 0) + (_demo_count_tick - 1 if int(lesson_id) == 118785 else 0)}-0"
+                for lesson_id in (params or {}).get("lessonIds", "").split(",") if lesson_id}
     if path.startswith("/query-lesson/"):
         names = [("瑜伽2", "马老师"), ("网球2", "李老师"), ("篮球2", "王老师")]
         return {"lessons": [{"id": 118785 + i, "nameZh": "体育2-4", "code": f"62A1640.0{14 + i}",

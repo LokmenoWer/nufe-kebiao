@@ -430,6 +430,8 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .selection-code { padding: 2px 5px; border-radius: 5px; background: var(--surface-2); color: var(--text-3); font-family: var(--font-mono); font-size: 9px; overflow-wrap: anywhere; }
 .selection-course-name { color: var(--text-2); font-size: 11px; }
 .selection-lesson-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--text-3); font-size: 10px; line-height: 1.5; }
+.selection-enrollment { color: var(--text-2); font-variant-numeric: tabular-nums; font-weight: 600; }
+.selection-enrollment.is-full { color: var(--danger); }
 .selection-lesson .btn { flex: none; min-width: 62px; }
 .selection-monitor-wrap { display: grid; gap: 6px; margin: -2px 0 11px; }
 .selection-monitor-wrap[hidden], .selection-monitor-note[hidden] { display: none; }

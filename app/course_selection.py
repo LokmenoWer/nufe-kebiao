@@ -24,6 +24,7 @@ API_BASE = "https://jwxt.nufe.edu.cn/course-selection-api/api/v1/student/course-
 PREPARE_SECONDS = 20
 ASSISTANT_ONLINE_SECONDS = 45
 MAX_LESSONS = 500
+STD_COUNT_BATCH = 200
 FINAL_RETRIES = 3
 RESULT_POLLS = 8
 RESULT_POLL_SECONDS = 0.25
@@ -245,6 +246,7 @@ def _lesson(raw: dict, selected: set[int]) -> dict | None:
         "time": str((raw.get("dateTimePlace") or {}).get("textZh") or ""),
         "campus": str(campus.get("nameZh") or ""),
         "limit_count": raw.get("limitCount"),
+        "selected_count": None,
         "credits": course.get("credits"),
         "schedule_group_id": default.get("id") if default else None,
         "schedule_groups": [{"id": g["id"], "no": g.get("no"), "default": bool(g.get("default"))} for g in groups],
@@ -266,6 +268,13 @@ def _lessons(session: PoliteSession, token: str, student_id: int, turn_id: int) 
     data = _api(session, token, "POST", f"/query-lesson/{student_id}/{turn_id}", payload=payload) or {}
     raw_lessons = data.get("lessons") or []
     lessons = [item for raw in raw_lessons if isinstance(raw, dict) if (item := _lesson(raw, selected))]
+    try:
+        counts = _lesson_counts(session, token, [lesson["id"] for lesson in lessons])
+    except (requests.RequestException, SelectionError, jwxt.SessionExpired) as error:
+        log.info("lesson counts unavailable for turn=%s: %s", turn_id, type(error).__name__)
+        counts = {}
+    for lesson in lessons:
+        lesson["selected_count"] = counts.get(lesson["id"])
     page = data.get("pageInfo") or {}
     total = int(page.get("totalRows") or len(lessons))
     return {"semester_id": semester_id, "semester_name": str(semester.get("nameZh") or semester_id),
@@ -560,6 +569,30 @@ def _taken_count(value) -> int | None:
         if head.isdigit():
             return int(head)
     return None
+
+
+def _lesson_counts(session: PoliteSession, token: str, lesson_ids: list[int]) -> dict[int, int | None]:
+    result = {}
+    for offset in range(0, len(lesson_ids), STD_COUNT_BATCH):
+        batch = lesson_ids[offset:offset + STD_COUNT_BATCH]
+        data = _api(session, token, "GET", "/std-count",
+                    params={"lessonIds": ",".join(str(lesson_id) for lesson_id in batch)}) or {}
+        if not isinstance(data, dict):
+            raise SelectionError("学校人数接口格式异常", 502, retryable=True)
+        for lesson_id in batch:
+            result[lesson_id] = _taken_count(data.get(str(lesson_id)))
+    return result
+
+
+def lesson_counts(uid: int, lesson_ids: list[int]) -> dict:
+    if (not 1 <= len(lesson_ids) <= MAX_LESSONS or len(set(lesson_ids)) != len(lesson_ids)
+            or any(isinstance(value, bool) or not isinstance(value, int) or value < 1 for value in lesson_ids)):
+        raise SelectionError("课程人数查询参数不正确", 422)
+    session = _session(uid)
+    session, token = _token(uid, session)
+    counts = _lesson_counts(session, token, lesson_ids)
+    _save_session(uid, session)
+    return {"counts": {str(lesson_id): count for lesson_id, count in counts.items()}, "server_time": db.now()}
 
 
 def _lesson_limit(row, session: PoliteSession, token: str, lesson: dict) -> int | None:

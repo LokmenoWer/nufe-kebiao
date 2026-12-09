@@ -80,6 +80,9 @@ def _mock_catalog(monkeypatch, selected=None):
             assert payload["canSelect"] is True
             return {"lessons": [_lesson_raw(), _lesson_raw(118784, 120266, minorCourse={"nameZh": "网球2"})],
                     "pageInfo": {"totalRows": 2}}
+        if path == "/std-count":
+            assert params["lessonIds"] == "118785,118784"
+            return {"118785": "12-0", "118784": 34}
         raise AssertionError(path)
 
     monkeypatch.setattr(cs, "_api", api)
@@ -98,6 +101,13 @@ def test_save_plan_validates_and_stores_final_payload(uid, monkeypatch):
     }
     assert "request" not in plan["lessons"][0]
     assert cs.plans(uid)[0]["turn_name"] == "2026-2027-2 体育2选课"
+
+
+def test_lessons_include_live_selected_counts(uid, monkeypatch):
+    _mock_catalog(monkeypatch)
+    result = cs.lessons(uid, 122385, 1321)
+    assert [lesson["selected_count"] for lesson in result["lessons"]] == [12, 34]
+    assert [lesson["limit_count"] for lesson in result["lessons"]] == [34, 34]
 
 
 def test_save_plan_rejects_unknown_duplicate_and_already_selected(uid, monkeypatch):
@@ -490,6 +500,26 @@ def test_taken_count_parses_school_capacity_values(value, expected):
     assert cs._taken_count(value) == expected
 
 
+def test_lesson_counts_batches_two_hundred_ids(uid, monkeypatch):
+    session = object()
+    monkeypatch.setattr(cs, "_session", lambda uid: session)
+    monkeypatch.setattr(cs, "_token", lambda uid, current: (current, "token"))
+    monkeypatch.setattr(cs, "_save_session", lambda uid, current: None)
+    batches = []
+
+    def api(_session, _token, method, path, *, payload=None, params=None):
+        ids = [int(value) for value in params["lessonIds"].split(",")]
+        batches.append(ids)
+        return {str(lesson_id): f"{lesson_id % 40}-0" for lesson_id in ids}
+
+    monkeypatch.setattr(cs, "_api", api)
+    result = cs.lesson_counts(uid, list(range(1, 202)))
+    assert [len(batch) for batch in batches] == [200, 1]
+    assert result["counts"]["1"] == 1 and result["counts"]["201"] == 1
+    with pytest.raises(cs.SelectionError, match="参数"):
+        cs.lesson_counts(uid, [1, 1])
+
+
 def test_first_choice_vacancy_uses_std_count_and_saved_limit(uid, monkeypatch):
     row = _running_plan(uid, monkeypatch, monitor_first=True, auto_drop=True)
     lesson = {**cs._payload(row)["lessons"][0], "limit_count": 80}
@@ -724,6 +754,18 @@ def test_web_plan_api_uses_session_and_csrf(uid, monkeypatch):
     assert response.json()["id"] == 9
     assert client.put("/api/course-selection/plans", headers={"Origin": "http://testserver"},
                       json={"student_id": 122385, "turn_id": 1321, "lesson_ids": [118785]}).status_code == 403
+
+
+def test_web_lesson_counts_requires_session_and_returns_counts(uid, monkeypatch):
+    client, _ = _web_client(uid)
+    monkeypatch.setattr(cs, "lesson_counts", lambda user, ids: {
+        "counts": {str(lesson_id): 7 for lesson_id in ids}, "server_time": 123,
+    })
+    response = client.get("/api/course-selection/lesson-counts", params={"lesson_ids": "118785,118784"})
+    assert response.status_code == 200
+    assert response.json()["counts"] == {"118785": 7, "118784": 7}
+    assert client.get("/api/course-selection/lesson-counts", params={"lesson_ids": "bad"}).status_code == 422
+    assert TestClient(app).get("/api/course-selection/lesson-counts", params={"lesson_ids": "1"}).status_code == 401
 
 
 def test_mobile_plan_api_requires_device_signature(uid):

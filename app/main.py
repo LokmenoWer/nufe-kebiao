@@ -741,6 +741,16 @@ async def selection_lessons(turn_id: int, student_id: int = Query(ge=1), sess=De
         lambda: course_selection.lessons(sess["id"], student_id, turn_id)))
 
 
+@app.get("/api/course-selection/lesson-counts")
+async def selection_lesson_counts(lesson_ids: str = Query(min_length=1, max_length=4000),
+                                  sess=Depends(current_session)):
+    try:
+        ids = [int(value) for value in lesson_ids.split(",")]
+    except ValueError:
+        raise HTTPException(422, "课程人数查询参数不正确") from None
+    return await _upstream_call(lambda: _selection_result(lambda: course_selection.lesson_counts(sess["id"], ids)))
+
+
 @app.get("/api/course-selection/plans")
 def selection_plan_list(sess=Depends(current_session)):
     return {"plans": course_selection.plans(sess["id"]), "server_time": db.now()}

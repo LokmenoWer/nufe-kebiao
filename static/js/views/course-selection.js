@@ -34,6 +34,8 @@ function metric(label, value, tone = "") {
 export function openCourseSelection({ onOpenSettings } = {}) {
   let destroyed = false;
   let pollTimer = 0;
+  let countTimer = 0;
+  let countsLoading = false;
   let turns = [];
   let plans = [];
   let currentTurn = null;
@@ -142,6 +144,8 @@ export function openCourseSelection({ onOpenSettings } = {}) {
     onClose: () => {
       destroyed = true;
       window.clearTimeout(pollTimer);
+      window.clearTimeout(countTimer);
+      document.removeEventListener("visibilitychange", handleVisibility);
       vpnShortcut.destroy();
     },
   });
@@ -154,7 +158,12 @@ export function openCourseSelection({ onOpenSettings } = {}) {
       button.classList.toggle("is-active", active);
       button.setAttribute("aria-selected", String(active));
     }
-    if (assistantActive) loadAssistantStatus();
+    if (assistantActive) {
+      loadAssistantStatus();
+      window.clearTimeout(countTimer);
+    } else {
+      refreshLessonCounts();
+    }
   }
   planTab.addEventListener("click", () => setView("plans"));
   assistantTab.addEventListener("click", () => setView("assistant"));
@@ -405,6 +414,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
   }
 
   async function selectTurn(turnId) {
+    window.clearTimeout(countTimer);
     currentTurn = turns.find((turn) => turn.id === turnId) || null;
     catalog = null;
     chosen = [];
@@ -437,11 +447,58 @@ export function openCourseSelection({ onOpenSettings } = {}) {
       catalog = data;
       renderLessons();
       renderChosen();
+      scheduleLessonCounts();
       message.textContent = data.truncated ? "课程较多，目前只显示前 500 个教学班，请使用搜索缩小范围。" : "";
     } catch (error) {
       if (!destroyed) message.textContent = error.message;
       lessonHost.textContent = "读取失败，请重新选择批次重试。";
     }
+  }
+
+  function updateEnrollment(node, lesson) {
+    const count = Number.isInteger(lesson.selected_count) ? lesson.selected_count : null;
+    const limit = Number.isInteger(lesson.limit_count) ? lesson.limit_count : null;
+    const full = count !== null && limit !== null && count >= limit;
+    node.className = `selection-enrollment ${full ? "is-full" : count !== null ? "is-available" : ""}`;
+    node.textContent = `已选 ${count ?? "—"} / ${limit ?? "—"}${full ? " · 已满" : ""}`;
+  }
+
+  function scheduleLessonCounts() {
+    window.clearTimeout(countTimer);
+    if (!destroyed && catalog && currentTurn && !mainView.hidden && !document.hidden) {
+      countTimer = window.setTimeout(() => refreshLessonCounts(), 5000);
+    }
+  }
+
+  async function refreshLessonCounts() {
+    if (countsLoading || destroyed || !catalog || !currentTurn || mainView.hidden || document.hidden) return;
+    const turnId = currentTurn.id;
+    const ids = catalog.lessons.map((lesson) => lesson.id);
+    if (!ids.length) return;
+    countsLoading = true;
+    try {
+      const data = await api.get(withQuery("api/course-selection/lesson-counts", { lesson_ids: ids.join(",") }));
+      if (destroyed || currentTurn?.id !== turnId || !catalog) return;
+      for (const lesson of catalog.lessons) {
+        if (Object.hasOwn(data.counts || {}, String(lesson.id))) lesson.selected_count = data.counts[lesson.id];
+      }
+      const byId = new Map(catalog.lessons.map((lesson) => [lesson.id, lesson]));
+      for (const node of lessonHost.querySelectorAll("[data-lesson-count]")) {
+        const lesson = byId.get(Number(node.dataset.lessonCount));
+        if (lesson) updateEnrollment(node, lesson);
+      }
+      lessonCount.title = "已选人数每 5 秒自动更新";
+    } catch {
+      lessonCount.title = "人数更新失败，将自动重试";
+    } finally {
+      countsLoading = false;
+      scheduleLessonCounts();
+    }
+  }
+
+  function handleVisibility() {
+    if (document.hidden) window.clearTimeout(countTimer);
+    else refreshLessonCounts();
   }
 
   function renderLessons() {
@@ -466,6 +523,8 @@ export function openCourseSelection({ onOpenSettings } = {}) {
           renderChosen();
         },
       }, lesson.selected ? "教务已选" : added ? (mode === "multiple" ? "已添加" : `第 ${index + 1} 志愿`) : "+ 加入");
+      const enrollment = h("span", { dataset: { lessonCount: lesson.id }, title: "已选人数每 5 秒自动更新" });
+      updateEnrollment(enrollment, lesson);
       return h("article", { class: `selection-lesson ${added ? "is-added" : ""}` },
         h("div", { class: "selection-lesson-main" },
           h("div", { class: "selection-lesson-title" }, h("strong", {}, lesson.name), h("span", { class: "selection-code" }, lesson.code)),
@@ -473,7 +532,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
           h("div", { class: "selection-lesson-meta" },
             h("span", {}, (lesson.teachers || []).join("、") || "教师待定"),
             h("span", {}, lesson.time || "时间待定"),
-            h("span", {}, `${lesson.campus || "校区待定"}${lesson.limit_count != null ? ` · 容量 ${lesson.limit_count}` : ""}`))),
+            h("span", {}, lesson.campus || "校区待定"), enrollment)),
         addBtn);
     }));
   }
@@ -553,6 +612,7 @@ export function openCourseSelection({ onOpenSettings } = {}) {
     }
   }
 
+  document.addEventListener("visibilitychange", handleVisibility);
   renderTurns();
   loadAssistantStatus();
   loadPlans();
