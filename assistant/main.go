@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const version = "1.1.0"
+const version = "1.2.0"
 
 var errAuthentication = errors.New("学校登录态已失效，请在网页重新登录后下载新配对包")
 
@@ -61,9 +61,12 @@ type Plan struct {
 	Attempts          int      `json:"attempts"`
 	PendingLessonID   *int     `json:"pending_lesson_id"`
 	PendingRequestID  string   `json:"pending_request_id"`
+	PendingOperation  string   `json:"pending_operation"`
+	Monitoring        bool     `json:"monitoring"`
 	SelectedLessonIDs []int    `json:"selected_lesson_ids"`
 	Mode              string   `json:"mode"`
 	MonitorFirst      bool     `json:"monitor_first"`
+	AutoDrop          bool     `json:"auto_drop"`
 	Lessons           []Lesson `json:"lessons"`
 }
 
@@ -188,7 +191,7 @@ func (w *Worker) run(ctx context.Context) {
 	for {
 		for active < w.config.Workers && ctx.Err() == nil {
 			var claim Claim
-			err := w.rpc("claim", map[string]any{"features": []string{"multiple", "monitor_first"}}, &claim)
+			err := w.rpc("claim", map[string]any{"features": []string{"multiple", "monitor_first", "auto_drop"}}, &claim)
 			if err != nil {
 				w.log.Printf("领取计划失败：%v", err)
 				time.Sleep(time.Second)
@@ -489,7 +492,7 @@ func (s *School) knownSelected() map[int]bool {
 
 func (s *School) monitoring() bool {
 	return s.plan.Mode != "multiple" && s.plan.MonitorFirst && len(s.plan.Lessons) > 0 &&
-		len(s.plan.SelectedLessonIDs) > 0 && !s.knownSelected()[s.plan.Lessons[0].ID]
+		(s.plan.Monitoring || len(s.plan.SelectedLessonIDs) > 0) && !s.knownSelected()[s.plan.Lessons[0].ID]
 }
 
 func (s *School) activeLessons(selected map[int]bool) []Lesson {
@@ -512,6 +515,23 @@ func (s *School) markSelected(lessonID int) {
 	if s.plan.PendingLessonID != nil && *s.plan.PendingLessonID == lessonID {
 		s.plan.PendingLessonID = nil
 		s.plan.PendingRequestID = ""
+		s.plan.PendingOperation = ""
+	}
+}
+
+func (s *School) markDropped(lessonID int) {
+	selected := s.plan.SelectedLessonIDs[:0]
+	for _, id := range s.plan.SelectedLessonIDs {
+		if id != lessonID {
+			selected = append(selected, id)
+		}
+	}
+	s.plan.SelectedLessonIDs = selected
+	s.plan.Monitoring = true
+	if s.plan.PendingLessonID != nil && *s.plan.PendingLessonID == lessonID {
+		s.plan.PendingLessonID = nil
+		s.plan.PendingRequestID = ""
+		s.plan.PendingOperation = ""
 	}
 }
 
@@ -579,9 +599,47 @@ func (s *School) submit(lesson *Lesson) (string, error) {
 	return "", errors.New("学校没有返回选课请求编号")
 }
 
+func (s *School) submitDrop(lesson *Lesson, predicate bool) (string, error) {
+	path := "/drop-request"
+	payload := map[string]any{
+		"studentAssoc": s.plan.StudentID, "courseSelectTurnAssoc": s.plan.TurnID,
+		"lessonAssocs": []int{lesson.ID}, "coursePackAssoc": nil,
+	}
+	if predicate {
+		path = "/drop-predicate"
+		payload = map[string]any{
+			"studentAssoc": s.plan.StudentID, "courseSelectTurnAssoc": s.plan.TurnID,
+			"lessonAssocSet": []int{lesson.ID},
+		}
+	}
+	data, err := s.api(http.MethodPost, path, payload)
+	if err != nil {
+		return "", err
+	}
+	var text string
+	if json.Unmarshal(data, &text) == nil && strings.TrimSpace(text) != "" {
+		return text, nil
+	}
+	var number json.Number
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(&number); err == nil && number.String() != "" {
+		return number.String(), nil
+	}
+	return "", errors.New("学校没有返回退课请求编号")
+}
+
 func (s *School) result(requestID string) (map[string]any, error) {
+	return s.resultOperation(requestID, "add")
+}
+
+func (s *School) resultOperation(requestID, operation string) (map[string]any, error) {
+	endpoint := "add-drop-response"
+	if operation == "drop_predicate" {
+		endpoint = "predicate-response"
+	}
 	for attempt := 0; attempt < 8; attempt++ {
-		data, err := s.api(http.MethodGet, fmt.Sprintf("/add-drop-response/%d/%s", s.plan.StudentID, url.PathEscape(requestID)), nil)
+		data, err := s.api(http.MethodGet, fmt.Sprintf("/%s/%d/%s", endpoint, s.plan.StudentID, url.PathEscape(requestID)), nil)
 		if err != nil {
 			return nil, err
 		}
@@ -623,12 +681,82 @@ func (s *School) event(lessonID *int, stage, outcome, message, requestID string)
 	}
 }
 
-func (s *School) pending(lessonID int, requestID string) error {
-	return s.worker.rpc("pending", map[string]any{"plan_id": s.plan.ID, "lesson_id": lessonID, "request_id": requestID}, nil)
+func (s *School) pending(lessonID int, requestID, operation string) error {
+	return s.worker.rpc("pending", map[string]any{
+		"plan_id": s.plan.ID, "lesson_id": lessonID, "request_id": requestID, "operation": operation,
+	}, nil)
 }
 
 func (s *School) clearPending() {
 	_ = s.worker.rpc("pending/clear", map[string]any{"plan_id": s.plan.ID}, nil)
+}
+
+func (s *School) dropFallback(lesson *Lesson) (string, error) {
+	plan := s.plan
+	operation := ""
+	requestID := ""
+	if plan.PendingLessonID != nil && *plan.PendingLessonID == lesson.ID {
+		operation = plan.PendingOperation
+		requestID = plan.PendingRequestID
+	}
+	if operation != "" && operation != "drop_predicate" && operation != "drop" {
+		s.clearPending()
+		plan.PendingLessonID = nil
+		plan.PendingRequestID = ""
+		plan.PendingOperation = ""
+		operation = ""
+	}
+	if operation == "" {
+		operation = "drop_predicate"
+		s.event(&lesson.ID, "drop", "started", "提交退课意向", "")
+		var err error
+		requestID, err = s.submitDrop(lesson, true)
+		if err != nil {
+			return "", err
+		}
+		if err := s.pending(lesson.ID, requestID, operation); err != nil {
+			return "", err
+		}
+		s.event(&lesson.ID, "drop", "accepted", "退课意向已受理", requestID)
+	} else {
+		s.event(&lesson.ID, "drop", "resume", "继续查询上次退课请求", requestID)
+	}
+	for {
+		s.heartbeat()
+		result, err := s.resultOperation(requestID, operation)
+		if err != nil {
+			return "", err
+		}
+		if !successValue(result["success"]) {
+			message := messageValue(result)
+			if message == "" {
+				message = "学校未返回退课结果"
+			}
+			s.clearPending()
+			plan.PendingLessonID = nil
+			plan.PendingRequestID = ""
+			plan.PendingOperation = ""
+			s.event(&lesson.ID, "drop", "rejected", message, requestID)
+			return message, nil
+		}
+		if operation == "drop" {
+			if !s.worker.finish(plan.ID, "dropped", &lesson.ID, "已退掉 "+lesson.Name, requestID) {
+				return "stop", nil
+			}
+			s.markDropped(lesson.ID)
+			return "done", nil
+		}
+		s.event(&lesson.ID, "drop", "accepted", "退课意向已确认，提交正式退课", requestID)
+		operation = "drop"
+		requestID, err = s.submitDrop(lesson, false)
+		if err != nil {
+			return "", err
+		}
+		if err := s.pending(lesson.ID, requestID, operation); err != nil {
+			return "", err
+		}
+		s.event(&lesson.ID, "drop", "accepted", "正式退课已受理", requestID)
+	}
 }
 
 func (s *School) run(ctx context.Context) {
@@ -659,6 +787,20 @@ func (s *School) run(ctx context.Context) {
 		}
 		s.heartbeat()
 		selected, reconcileErr := s.selected()
+		schoolSelected := selected
+		selected = make(map[int]bool, len(schoolSelected))
+		for id := range schoolSelected {
+			selected[id] = true
+		}
+		var fallback *Lesson
+		if reconcileErr == nil && len(plan.Lessons) > 1 {
+			for index := 1; index < len(plan.Lessons); index++ {
+				if schoolSelected[plan.Lessons[index].ID] {
+					fallback = &plan.Lessons[index]
+					break
+				}
+			}
+		}
 		if reconcileErr == nil {
 			for id := range s.knownSelected() {
 				selected[id] = true
@@ -677,6 +819,46 @@ func (s *School) run(ctx context.Context) {
 			s.worker.log.Printf("计划 %d 已选课程核对失败：%v", plan.ID, reconcileErr)
 			time.Sleep(time.Duration(s.worker.config.RetryMilliseconds) * time.Millisecond)
 			continue
+		}
+		if s.monitoring() {
+			for index := 1; index < len(plan.Lessons); index++ {
+				lesson := &plan.Lessons[index]
+				if s.knownSelected()[lesson.ID] && !schoolSelected[lesson.ID] && lesson != fallback {
+					if !s.worker.finish(plan.ID, "dropped", &lesson.ID, "已退掉 "+lesson.Name, "") {
+						return
+					}
+					s.markDropped(lesson.ID)
+				}
+			}
+			if fallback != nil && !plan.AutoDrop {
+				s.worker.finish(plan.ID, "retry", nil, "旧监控计划不会自动退课；请取消后重新设置并明确授权自动退备选", "")
+				return
+			}
+			if fallback != nil {
+				outcome, err := s.dropFallback(fallback)
+				if err != nil {
+					if errors.Is(err, errAuthentication) {
+						s.authToken = ""
+					}
+					s.worker.finish(plan.ID, "retry", nil, "退课请求结果待确认："+shortText(err.Error(), 300), plan.PendingRequestID)
+					return
+				}
+				if outcome == "stop" {
+					return
+				}
+				if outcome != "done" {
+					s.worker.finish(plan.ID, "retry", nil, "备选退课失败："+shortText(outcome, 300)+"；不会提交第一志愿，将持续重试退课", "")
+					return
+				}
+				selected, err = s.selected()
+				if err != nil || selected[fallback.ID] {
+					s.worker.finish(plan.ID, "retry", nil, "等待教务系统确认备选已退选", plan.PendingRequestID)
+					return
+				}
+				for id := range s.knownSelected() {
+					selected[id] = true
+				}
+			}
 		}
 		lessons := s.activeLessons(selected)
 		requestID := plan.PendingRequestID
@@ -716,7 +898,7 @@ func (s *School) run(ctx context.Context) {
 					var err error
 					currentID, err = s.submit(lesson)
 					if err == nil {
-						if err = s.pending(lesson.ID, currentID); err != nil {
+						if err = s.pending(lesson.ID, currentID, "add"); err != nil {
 							s.worker.log.Printf("计划 %d 保存请求编号失败：%v", plan.ID, err)
 						}
 						s.event(&lesson.ID, "submit", "accepted", "学校已受理，等待处理结果", currentID)
@@ -748,6 +930,7 @@ func (s *School) run(ctx context.Context) {
 					s.clearPending()
 					plan.PendingLessonID = nil
 					plan.PendingRequestID = ""
+					plan.PendingOperation = ""
 					s.event(&lesson.ID, "result", "rejected", message, currentID)
 					messages = append(messages, lesson.Name+"："+shortText(message, 300))
 					definite = true

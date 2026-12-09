@@ -718,6 +718,7 @@ class SelectionPlanIn(BaseModel):
     lesson_ids: list[int] = Field(min_length=1, max_length=10)
     mode: str = Field(default="single", max_length=20)
     monitor_first: bool = False
+    auto_drop: bool = False
 
 
 def _selection_result(fn):
@@ -750,7 +751,7 @@ async def selection_plan_save(body: SelectionPlanIn, sess=Depends(csrf_protected
     if any(x < 1 for x in body.lesson_ids):
         raise HTTPException(422, "课程参数不正确")
     return await _upstream_call(lambda: _selection_result(lambda: course_selection.save_plan(
-        sess["id"], body.student_id, body.turn_id, body.lesson_ids, body.mode, body.monitor_first)))
+        sess["id"], body.student_id, body.turn_id, body.lesson_ids, body.mode, body.monitor_first, body.auto_drop)))
 
 
 @app.post("/api/course-selection/plans/{plan_id}/cancel")
@@ -779,6 +780,7 @@ class AssistantPlanIn(BaseModel):
 class AssistantPendingIn(AssistantPlanIn):
     lesson_id: int = Field(ge=1)
     request_id: str = Field(min_length=1, max_length=256)
+    operation: str = Field(default="add", max_length=20)
 
 
 class AssistantEventIn(AssistantPlanIn):
@@ -847,7 +849,8 @@ def assistant_heartbeat(body: AssistantPlanIn, request: Request):
 @app.post("/assistant/pending")
 def assistant_pending(body: AssistantPendingIn, request: Request):
     uid = _selection_result(lambda: _assistant_user(request))
-    _selection_result(lambda: selection_assistant.pending(uid, body.plan_id, body.lesson_id, body.request_id))
+    _selection_result(lambda: selection_assistant.pending(
+        uid, body.plan_id, body.lesson_id, body.request_id, body.operation))
     return {"ok": True}
 
 
@@ -1784,7 +1787,7 @@ async def mobile_selection_save(token: str, request: Request):
     if any(x < 1 for x in data.lesson_ids):
         raise HTTPException(422, "课程参数不正确")
     result = await _upstream_call(lambda: _selection_result(lambda: course_selection.save_plan(
-        user["id"], data.student_id, data.turn_id, data.lesson_ids, data.mode, data.monitor_first)))
+        user["id"], data.student_id, data.turn_id, data.lesson_ids, data.mode, data.monitor_first, data.auto_drop)))
     return _mobile_json(result)
 
 

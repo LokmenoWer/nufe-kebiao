@@ -154,6 +154,8 @@ CREATE TABLE IF NOT EXISTS selection_plans (
     next_attempt_at REAL,
     pending_lesson_id INTEGER,
     pending_request_id TEXT,
+    pending_operation TEXT,
+    monitor_started INTEGER NOT NULL DEFAULT 0,
     UNIQUE (user_id, turn_id)
 );
 CREATE INDEX IF NOT EXISTS idx_selection_plans_due ON selection_plans(status, start_at);
@@ -292,7 +294,8 @@ def init() -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_slots_course ON lesson_slots(semester_id, course_key)")
     selection_cols = {r["name"] for r in conn.execute("PRAGMA table_info(selection_plans)")}
     for col, typ in (("next_attempt_at", "REAL"), ("pending_lesson_id", "INTEGER"),
-                     ("pending_request_id", "TEXT"), ("selected_lesson_ids", "TEXT NOT NULL DEFAULT '[]'")):
+                     ("pending_request_id", "TEXT"), ("selected_lesson_ids", "TEXT NOT NULL DEFAULT '[]'"),
+                     ("pending_operation", "TEXT"), ("monitor_started", "INTEGER NOT NULL DEFAULT 0")):
         if col not in selection_cols:
             conn.execute(f"ALTER TABLE selection_plans ADD COLUMN {col} {typ}")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_selection_assistant ON users(selection_assistant_hash)")

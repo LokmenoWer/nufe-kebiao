@@ -314,7 +314,9 @@ def _required_features(payload: dict) -> set[str]:
     required = set()
     if _mode(payload) == "multiple":
         required.add("multiple")
-    if payload.get("monitor_first"):
+    if payload.get("auto_drop"):
+        required.add("auto_drop")
+    elif payload.get("monitor_first"):
         required.add("monitor_first")
     return required
 
@@ -324,7 +326,7 @@ def _monitoring(row, payload: dict | None = None) -> bool:
     lessons = data.get("lessons") or []
     selected = _selected_ids(row)
     return bool(_mode(data) == "single" and data.get("monitor_first") and lessons
-                and selected and lessons[0]["id"] not in selected)
+                and (selected or row["monitor_started"]) and lessons[0]["id"] not in selected)
 
 
 def _events(plan_id: int) -> list[dict]:
@@ -354,6 +356,8 @@ def _plan(row, payload: dict | None = None) -> dict:
                                 if lesson["id"] in _selected_ids(row)],
         "mode": _mode(data),
         "monitor_first": bool(data.get("monitor_first")),
+        "auto_drop": bool(data.get("auto_drop")),
+        "monitor_started": bool(row["monitor_started"]),
         "result_text": row["result_text"],
         "last_error": row["last_error"],
         "created_at": row["created_at"],
@@ -380,9 +384,11 @@ def plans(uid: int) -> list[dict]:
 
 
 def save_plan(uid: int, student_id: int, turn_id: int, lesson_ids: list[int],
-              mode: str = "single", monitor_first: bool = False) -> dict:
+              mode: str = "single", monitor_first: bool = False, auto_drop: bool = False) -> dict:
     if mode not in ("single", "multiple"):
         raise SelectionError("选课模式不正确")
+    if auto_drop and not monitor_first:
+        raise SelectionError("自动退课授权与第一志愿监控状态不一致")
     if mode == "multiple" and monitor_first:
         raise SelectionError("多门课程模式不包含备选志愿")
     if not 1 <= len(lesson_ids) <= 10 or len(set(lesson_ids)) != len(lesson_ids):
@@ -422,7 +428,7 @@ def save_plan(uid: int, student_id: int, turn_id: int, lesson_ids: list[int],
         raise SelectionError("最多设置 10 门课程")
     now = db.now()
     payload = {"turn_name": turn["name"], "lessons": chosen, "mode": mode,
-               "monitor_first": bool(monitor_first)}
+               "monitor_first": bool(monitor_first), "auto_drop": bool(auto_drop)}
     existing = db.connect().execute("SELECT status,pending_request_id FROM selection_plans WHERE user_id=? AND turn_id=?",
                                     (uid, turn_id)).fetchone()
     if existing and existing["status"] in ("running", "monitoring", "success"):
@@ -441,7 +447,7 @@ def save_plan(uid: int, student_id: int, turn_id: int, lesson_ids: list[int],
                          status='scheduled',attempts=0,selected_lesson_id=NULL,selected_lesson_ids='[]',
                          result_text=NULL,last_error=NULL,
                          updated_at=excluded.updated_at,started_at=NULL,finished_at=NULL,next_attempt_at=NULL,
-                         pending_lesson_id=NULL,pending_request_id=NULL""",
+                         pending_lesson_id=NULL,pending_request_id=NULL,pending_operation=NULL,monitor_started=0""",
                   (uid, student_id, turn_id, catalog["semester_id"], turn["start_at"], turn["end_at"],
                    crypto.encrypt_json(payload, "selection_plan", uid), now, now))
         c.execute("""DELETE FROM selection_events WHERE plan_id=(
@@ -540,18 +546,36 @@ def _school_selected_ids(session: PoliteSession, token: str, student_id: int, tu
     return {x["id"] for x in data if isinstance(x, dict) and isinstance(x.get("id"), int)}
 
 
+def _request_id(data, operation: str):
+    if isinstance(data, bool) or not isinstance(data, str | int) or not str(data).strip():
+        raise SelectionError(f"学校没有返回{operation}请求编号", 502, retryable=True)
+    return data
+
+
 def _submit(session: PoliteSession, token: str, student_id: int, turn_id: int, request_data: dict):
     payload = {"studentAssoc": student_id, "courseSelectTurnAssoc": turn_id,
                "requestMiddleDtos": [request_data], "coursePackAssoc": None}
-    request_id = _api(session, token, "POST", "/add-request", payload=payload)
-    if isinstance(request_id, bool) or not isinstance(request_id, str | int) or not str(request_id).strip():
-        raise SelectionError("学校没有返回选课请求编号", 502, retryable=True)
-    return request_id
+    return _request_id(_api(session, token, "POST", "/add-request", payload=payload), "选课")
 
 
-def _wait_result(session: PoliteSession, token: str, student_id: int, request_id) -> dict:
+def _submit_drop(session: PoliteSession, token: str, student_id: int, turn_id: int, lesson_id: int,
+                 predicate: bool):
+    if predicate:
+        payload = {"studentAssoc": student_id, "courseSelectTurnAssoc": turn_id,
+                   "lessonAssocSet": [lesson_id]}
+        path = "/drop-predicate"
+    else:
+        payload = {"studentAssoc": student_id, "courseSelectTurnAssoc": turn_id,
+                   "lessonAssocs": [lesson_id], "coursePackAssoc": None}
+        path = "/drop-request"
+    return _request_id(_api(session, token, "POST", path, payload=payload), "退课")
+
+
+def _wait_result(session: PoliteSession, token: str, student_id: int, request_id,
+                 operation: str = "add") -> dict:
+    endpoint = "predicate-response" if operation == "drop_predicate" else "add-drop-response"
     for index in range(RESULT_POLLS):
-        data = _api(session, token, "GET", f"/add-drop-response/{student_id}/{request_id}")
+        data = _api(session, token, "GET", f"/{endpoint}/{student_id}/{request_id}")
         if isinstance(data, dict) and data.get("success") is None and not _upstream_message(data):
             data = None
         if data and not isinstance(data, dict):
@@ -575,16 +599,16 @@ def _record_event(plan_id: int, stage: str, outcome: str, *, lesson_id: int | No
                   (plan_id, plan_id, MAX_EVENTS * 2))
 
 
-def _set_pending(plan_id: int, lesson_id: int, request_id) -> None:
+def _set_pending(plan_id: int, lesson_id: int, request_id, operation: str = "add") -> None:
     with db.tx() as c:
-        c.execute("""UPDATE selection_plans SET pending_lesson_id=?,pending_request_id=?,updated_at=?
-                     WHERE id=? AND status='running'""", (lesson_id, str(request_id), db.now(), plan_id))
+        c.execute("""UPDATE selection_plans SET pending_lesson_id=?,pending_request_id=?,pending_operation=?,updated_at=?
+                     WHERE id=? AND status='running'""", (lesson_id, str(request_id), operation, db.now(), plan_id))
 
 
 def _clear_pending(plan_id: int) -> None:
     with db.tx() as c:
-        c.execute("""UPDATE selection_plans SET pending_lesson_id=NULL,pending_request_id=NULL,updated_at=?
-                     WHERE id=? AND status='running'""", (db.now(), plan_id))
+        c.execute("""UPDATE selection_plans SET pending_lesson_id=NULL,pending_request_id=NULL,pending_operation=NULL,
+                     updated_at=? WHERE id=? AND status='running'""", (db.now(), plan_id))
 
 
 def _touch_running(plan_id: int) -> None:
@@ -599,12 +623,14 @@ def _finish(plan_id: int, status: str, *, lesson_id: int | None = None, message:
         if status in ("success", "monitoring"):
             c.execute("""UPDATE selection_plans SET status=?,selected_lesson_id=COALESCE(?,selected_lesson_id),
                          result_text=?,last_error=NULL,updated_at=?,finished_at=?,next_attempt_at=NULL,
-                         pending_lesson_id=NULL,pending_request_id=NULL WHERE id=? AND status='running'""",
+                         pending_lesson_id=NULL,pending_request_id=NULL,pending_operation=NULL,
+                         monitor_started=CASE WHEN ?='monitoring' THEN 1 ELSE monitor_started END
+                         WHERE id=? AND status='running'""",
                       (status, lesson_id, message or "选课成功", now,
-                       now if status == "success" else None, plan_id))
+                       now if status == "success" else None, status, plan_id))
         else:
             c.execute("""UPDATE selection_plans SET status='failed',last_error=?,updated_at=?,finished_at=?,
-                         next_attempt_at=NULL,pending_lesson_id=NULL,pending_request_id=NULL
+                         next_attempt_at=NULL,pending_lesson_id=NULL,pending_request_id=NULL,pending_operation=NULL
                          WHERE id=? AND status='running'""", (message or "未能选中目标课程", now, now, plan_id))
 
 
@@ -642,10 +668,11 @@ def _record_success(row, lesson: dict, request_id=None) -> str:
     with db.tx() as c:
         c.execute("""UPDATE selection_plans SET selected_lesson_ids=?,result_text=?,last_error=NULL,updated_at=?,
                      pending_lesson_id=CASE WHEN pending_lesson_id=? THEN NULL ELSE pending_lesson_id END,
-                     pending_request_id=CASE WHEN pending_lesson_id=? THEN NULL ELSE pending_request_id END
+                     pending_request_id=CASE WHEN pending_lesson_id=? THEN NULL ELSE pending_request_id END,
+                     pending_operation=CASE WHEN pending_lesson_id=? THEN NULL ELSE pending_operation END
                      WHERE id=? AND status='running'""",
                   (json.dumps(sorted(selected)), _result_text(payload, selected), now,
-                   lesson["id"], lesson["id"], plan_id))
+                   lesson["id"], lesson["id"], lesson["id"], plan_id))
     if is_new:
         _record_event(plan_id, "result", "success", lesson_id=lesson["id"], message="选课成功",
                       request_id=request_id if request_id is not None else row["pending_request_id"])
@@ -667,6 +694,31 @@ def _record_success(row, lesson: dict, request_id=None) -> str:
     log.info("selection plan=%s user=%s selected lesson=%s status=%s",
              plan_id, row["user_id"], lesson["id"], status)
     return status
+
+
+def _record_drop(row, lesson: dict, request_id=None) -> None:
+    plan_id = row["id"]
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
+    selected = _selected_ids(fresh)
+    is_new = lesson["id"] in selected
+    selected.discard(lesson["id"])
+    payload = _payload(row)
+    message = f"已退掉 {lesson['name']}，正在抢第一志愿"
+    now = db.now()
+    with db.tx() as c:
+        c.execute("""UPDATE selection_plans SET selected_lesson_ids=?,
+                     selected_lesson_id=CASE WHEN selected_lesson_id=? THEN NULL ELSE selected_lesson_id END,
+                     result_text=?,last_error=NULL,updated_at=?,
+                     pending_lesson_id=CASE WHEN pending_lesson_id=? THEN NULL ELSE pending_lesson_id END,
+                     pending_request_id=CASE WHEN pending_lesson_id=? THEN NULL ELSE pending_request_id END,
+                     pending_operation=CASE WHEN pending_lesson_id=? THEN NULL ELSE pending_operation END
+                     WHERE id=? AND status='running'""",
+                  (json.dumps(sorted(selected)), lesson["id"], message, now,
+                   lesson["id"], lesson["id"], lesson["id"], plan_id))
+    if is_new:
+        _record_event(plan_id, "drop", "success", lesson_id=lesson["id"], message="备选课程已退选",
+                      request_id=request_id)
+    log.info("selection plan=%s user=%s dropped fallback lesson=%s", plan_id, row["user_id"], lesson["id"])
 
 
 def _succeed(row, session: PoliteSession, lesson: dict, request_id=None) -> str:
@@ -713,7 +765,7 @@ def _execute(row) -> None:
         _finish(row["id"], "failed", message=f"执行异常（{type(error).__name__}），请查看事件记录后重试")
 
 
-def _reconcile(row, session: PoliteSession, token: str, lessons: list[dict], request_id=None) -> tuple[bool, set[int]]:
+def _reconcile(row, session: PoliteSession, token: str, lessons: list[dict], request_id=None) -> tuple[bool, set[int], set[int]]:
     school_selected = _school_selected_ids(session, token, row["student_assoc"], row["turn_id"])
     selected = set(school_selected)
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
@@ -726,8 +778,48 @@ def _reconcile(row, session: PoliteSession, token: str, lessons: list[dict], req
         if lesson["id"] in school_selected and lesson["id"] not in known:
             _record_event(row["id"], "reconcile", "success", lesson_id=lesson["id"], message="教务系统已包含该课程")
         if _succeed(row, session, lesson, request_id) != "running":
-            return True, selected
-    return False, selected
+            return True, selected, school_selected
+    return False, selected, school_selected
+
+
+def _drop_fallback(row, session: PoliteSession, token: str, lesson: dict) -> bool:
+    plan_id = row["id"]
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
+    operation = fresh["pending_operation"] if fresh["pending_lesson_id"] == lesson["id"] else None
+    request_id = fresh["pending_request_id"] if operation else None
+    if operation not in (None, "drop_predicate", "drop"):
+        _clear_pending(plan_id)
+        operation = None
+    elif request_id:
+        _record_event(plan_id, "drop", "resume", lesson_id=lesson["id"],
+                      message="继续查询上次退课请求", request_id=request_id)
+    if operation is None:
+        operation = "drop_predicate"
+        _record_event(plan_id, "drop", "started", lesson_id=lesson["id"], message="提交退课意向")
+        request_id = _submit_drop(session, token, row["student_assoc"], row["turn_id"], lesson["id"], True)
+        _set_pending(plan_id, lesson["id"], request_id, operation)
+        _record_event(plan_id, "drop", "accepted", lesson_id=lesson["id"],
+                      message="退课意向已受理", request_id=request_id)
+    while True:
+        _touch_running(plan_id)
+        result = _wait_result(session, token, row["student_assoc"], request_id, operation)
+        if result.get("success") not in (True, 1, "1", "true"):
+            message = _error_message(result)
+            _clear_pending(plan_id)
+            _record_event(plan_id, "drop", "rejected", lesson_id=lesson["id"],
+                          message=message, request_id=request_id)
+            _retry(plan_id, f"{lesson['name']}退课失败：{message}；不会提交第一志愿，将持续重试退课")
+            return False
+        if operation == "drop":
+            _record_drop(row, lesson, request_id)
+            return True
+        _record_event(plan_id, "drop", "accepted", lesson_id=lesson["id"],
+                      message="退课意向已确认，提交正式退课", request_id=request_id)
+        operation = "drop"
+        request_id = _submit_drop(session, token, row["student_assoc"], row["turn_id"], lesson["id"], False)
+        _set_pending(plan_id, lesson["id"], request_id, operation)
+        _record_event(plan_id, "drop", "accepted", lesson_id=lesson["id"],
+                      message="正式退课已受理", request_id=request_id)
 
 
 def _execute_guarded(row) -> None:
@@ -744,9 +836,22 @@ def _execute_guarded(row) -> None:
         while (remaining := row["start_at"] - db.now()) > 0:
             time.sleep(min(remaining, 0.5))
         _touch_running(plan_id)
-        stop, selected = _reconcile(row, session, token, lessons)
+        stop, selected, school_selected = _reconcile(row, session, token, lessons)
         if stop:
             return
+        if payload.get("monitor_first") and selected:
+            if not payload.get("auto_drop") and any(lesson["id"] in school_selected for lesson in lessons[1:]):
+                _retry(plan_id, "旧监控计划不会自动退课；请取消后重新设置并明确授权自动退备选")
+                return
+            if payload.get("auto_drop"):
+                while fallback := next((lesson for lesson in lessons[1:] if lesson["id"] in school_selected), None):
+                    if not _drop_fallback(row, session, token, fallback):
+                        return
+                    school_selected = _school_selected_ids(session, token, student_id, turn_id)
+            fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
+            for fallback in lessons[1:]:
+                if fallback["id"] in _selected_ids(fresh) and fallback["id"] not in school_selected:
+                    _record_drop(row, fallback)
 
         pending_id = row["pending_lesson_id"]
         if _mode(payload) == "multiple":
@@ -793,7 +898,7 @@ def _execute_guarded(row) -> None:
                         raise SelectionFailed(_error_message(result), _capacity_error(_error_message(result)))
                     except jwxt.SessionExpired:
                         session, token = _token(uid, session)
-                        stop, reconciled = _reconcile(row, session, token, lessons, request_id)
+                        stop, reconciled, _ = _reconcile(row, session, token, lessons, request_id)
                         if stop:
                             return
                         if lesson_id in reconciled:
@@ -806,7 +911,7 @@ def _execute_guarded(row) -> None:
                             _clear_pending(plan_id)
                             message = str(error)
                             raise SelectionFailed(message, _capacity_error(message)) from None
-                        stop, reconciled = _reconcile(row, session, token, lessons, request_id)
+                        stop, reconciled, _ = _reconcile(row, session, token, lessons, request_id)
                         if stop:
                             return
                         if lesson_id in reconciled:

@@ -301,7 +301,13 @@ func TestSchoolRunMonitorsFirstChoiceAfterFallback(t *testing.T) {
 	defer schoolServer.Close()
 	rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true,"continue":false}`))
+		continueRun := false
+		if r.URL.Path == "/assistant/finish" {
+			var input map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&input)
+			continueRun = input["outcome"] == "dropped"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "continue": continueRun})
 	}))
 	defer rpcServer.Close()
 	worker := &Worker{
@@ -323,5 +329,146 @@ func TestSchoolRunMonitorsFirstChoiceAfterFallback(t *testing.T) {
 	defer mu.Unlock()
 	if fmt.Sprint(submissions) != "[1 2 1]" {
 		t.Fatalf("unexpected submissions: %v", submissions)
+	}
+}
+
+func TestSchoolMonitorWaitsForFallbackDrop(t *testing.T) {
+	var submissions atomic.Int32
+	schoolServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/selected-lessons/2/1":
+			_, _ = w.Write([]byte(`{"result":0,"data":[{"id":2}]}`))
+		case "/drop-predicate":
+			_, _ = w.Write([]byte(`{"result":0,"data":"drop-1"}`))
+		case "/predicate-response/1/drop-1":
+			_, _ = w.Write([]byte(`{"result":0,"data":{"success":false,"errorMessage":"当前不允许退课"}}`))
+		case "/add-request":
+			submissions.Add(1)
+			_, _ = w.Write([]byte(`{"result":0,"data":"unexpected"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer schoolServer.Close()
+	outcome := ""
+	message := ""
+	rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/assistant/finish" {
+			var input map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&input)
+			outcome, _ = input["outcome"].(string)
+			message, _ = input["message"].(string)
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"continue":false}`))
+	}))
+	defer rpcServer.Close()
+	worker := &Worker{
+		config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000, RetryMilliseconds: 200},
+		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6),
+	}
+	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, StartAt: 0, EndAt: float64(time.Now().Add(10 * time.Second).Unix()), MonitorFirst: true, AutoDrop: true, SelectedLessonIDs: []int{2}, Lessons: []Lesson{
+		{ID: 1, Name: "瑜伽2", Request: map[string]any{"lessonAssoc": 1}},
+		{ID: 2, Name: "网球2", Request: map[string]any{"lessonAssoc": 2}},
+	}}
+	school := &School{worker: worker, plan: plan, client: schoolServer.Client(), base: schoolServer.URL, authToken: "jwt"}
+	school.run(context.Background())
+	if submissions.Load() != 0 {
+		t.Fatalf("fallback must be dropped before submitting, got %d submissions", submissions.Load())
+	}
+	if outcome != "retry" || !strings.Contains(message, "不会提交第一志愿") {
+		t.Fatalf("unexpected finish: %q %q", outcome, message)
+	}
+}
+
+func TestSchoolDropsFallbackBeforeAddingFirstChoice(t *testing.T) {
+	var mu sync.Mutex
+	requests := []string{}
+	selectedCalls := 0
+	outcomes := []string{}
+	schoolServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/selected-lessons/2/1":
+			selectedCalls++
+			if selectedCalls == 1 {
+				_, _ = w.Write([]byte(`{"result":0,"data":[{"id":2}]}`))
+			} else {
+				_, _ = w.Write([]byte(`{"result":0,"data":[]}`))
+			}
+		case "/drop-predicate":
+			body, _ := io.ReadAll(r.Body)
+			var payload map[string]any
+			_ = json.Unmarshal(body, &payload)
+			if _, ok := payload["lessonAssocSet"]; !ok {
+				t.Errorf("drop predicate payload: %s", body)
+			}
+			mu.Lock()
+			requests = append(requests, "predicate")
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"result":0,"data":"drop-1"}`))
+		case "/predicate-response/1/drop-1":
+			_, _ = w.Write([]byte(`{"result":0,"data":{"success":true}}`))
+		case "/drop-request":
+			body, _ := io.ReadAll(r.Body)
+			var payload map[string]any
+			_ = json.Unmarshal(body, &payload)
+			if _, ok := payload["lessonAssocs"]; !ok {
+				t.Errorf("drop request payload: %s", body)
+			}
+			mu.Lock()
+			requests = append(requests, "drop")
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"result":0,"data":"drop-2"}`))
+		case "/add-drop-response/1/drop-2":
+			_, _ = w.Write([]byte(`{"result":0,"data":{"success":true}}`))
+		case "/add-request":
+			mu.Lock()
+			requests = append(requests, "add")
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"result":0,"data":"add-1"}`))
+		case "/add-drop-response/1/add-1":
+			_, _ = w.Write([]byte(`{"result":0,"data":{"success":true}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer schoolServer.Close()
+	rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		continueRun := false
+		if r.URL.Path == "/assistant/finish" {
+			var input map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&input)
+			outcome, _ := input["outcome"].(string)
+			mu.Lock()
+			outcomes = append(outcomes, outcome)
+			mu.Unlock()
+			continueRun = outcome == "dropped"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "continue": continueRun})
+	}))
+	defer rpcServer.Close()
+	worker := &Worker{
+		config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000, PollMilliseconds: 0, RetryMilliseconds: 200},
+		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6),
+	}
+	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, StartAt: 0, EndAt: float64(time.Now().Add(10 * time.Second).Unix()), MonitorFirst: true, AutoDrop: true, Monitoring: true, SelectedLessonIDs: []int{2}, Lessons: []Lesson{
+		{ID: 1, Name: "瑜伽2", Request: map[string]any{"lessonAssoc": 1}},
+		{ID: 2, Name: "网球2", Request: map[string]any{"lessonAssoc": 2}},
+	}}
+	school := &School{worker: worker, plan: plan, client: schoolServer.Client(), base: schoolServer.URL, authToken: "jwt"}
+	school.run(context.Background())
+	mu.Lock()
+	defer mu.Unlock()
+	if fmt.Sprint(requests) != "[predicate drop add]" {
+		t.Fatalf("unexpected request order: %v", requests)
+	}
+	if fmt.Sprint(outcomes) != "[dropped success]" {
+		t.Fatalf("unexpected outcomes: %v", outcomes)
+	}
+	if len(plan.SelectedLessonIDs) != 1 || plan.SelectedLessonIDs[0] != 1 {
+		t.Fatalf("unexpected selected courses: %v", plan.SelectedLessonIDs)
 	}
 }

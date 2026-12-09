@@ -37,7 +37,7 @@ def _package(uid, tmp_path, monkeypatch):
         return json.loads(archive.read("selection-helper.json"))
 
 
-def _plan(uid, mode="single", monitor_first=False):
+def _plan(uid, mode="single", monitor_first=False, auto_drop=False):
     lessons = [
         {"id": 1, "name": "瑜伽2", "request": {"lessonAssoc": 1, "virtualCost": None, "scheduleGroupAssoc": 11}},
     ]
@@ -45,7 +45,8 @@ def _plan(uid, mode="single", monitor_first=False):
         lessons.append(
             {"id": 2, "name": "网球2", "request": {"lessonAssoc": 2, "virtualCost": None, "scheduleGroupAssoc": 22}},
         )
-    payload = {"turn_name": "体育2选课", "mode": mode, "monitor_first": monitor_first, "lessons": lessons}
+    payload = {"turn_name": "体育2选课", "mode": mode, "monitor_first": monitor_first,
+               "auto_drop": auto_drop, "lessons": lessons}
     with db.tx() as c:
         c.execute("UPDATE users SET enc_cookies=? WHERE id=?", (crypto.encrypt_json([
             {"name": "SESSION", "value": "school-session", "domain": "jwxt.nufe.edu.cn", "path": "/", "secure": True},
@@ -121,7 +122,7 @@ def test_claim_resume_and_finish_round_trip(uid, monkeypatch):
 def test_multiple_course_finish_reports_continue_until_all_selected(uid, monkeypatch):
     plan_id = _plan(uid, mode="multiple")
     monkeypatch.setattr(sa.service, "request_refresh", lambda *args: None)
-    assert sa.claim(uid, ["multiple", "monitor_first"])["plan"]["mode"] == "multiple"
+    assert sa.claim(uid, ["multiple", "auto_drop"])["plan"]["mode"] == "multiple"
     assert sa.finish(uid, plan_id, "success", 1, "已选中 瑜伽2", "request-1")["continue"] is True
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
     assert fresh["status"] == "running" and cs._selected_ids(fresh) == {1}
@@ -131,25 +132,29 @@ def test_multiple_course_finish_reports_continue_until_all_selected(uid, monkeyp
 
 
 def test_first_choice_monitor_is_claimable_only_by_assistant(uid, monkeypatch):
-    plan_id = _plan(uid, monitor_first=True)
+    plan_id = _plan(uid, monitor_first=True, auto_drop=True)
     monkeypatch.setattr(sa.service, "request_refresh", lambda *args: None)
-    claimed = sa.claim(uid, ["multiple", "monitor_first"])
+    claimed = sa.claim(uid, ["multiple", "auto_drop"])
     assert claimed["plan"]["monitor_first"] is True
     assert sa.finish(uid, plan_id, "success", 2, "已选中 网球2", "request-2")["continue"] is False
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
     assert fresh["status"] == "monitoring" and cs._selected_ids(fresh) == {2}
     assert cs._claim(plan_id, uid, manual=False) is None
 
-    claimed = sa.claim(uid, ["multiple", "monitor_first"])
+    claimed = sa.claim(uid, ["multiple", "auto_drop"])
     assert claimed["plan"]["selected_lesson_ids"] == [2]
     assert sa.finish(uid, plan_id, "retry", None, "继续监控", None)["continue"] is False
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
     assert fresh["status"] == "monitoring"
-    monkeypatch.setattr(db, "now", lambda: fresh["next_attempt_at"])
-    assert sa.claim(uid, ["multiple", "monitor_first"])["plan"]["id"] == plan_id
+    next_at = fresh["next_attempt_at"]
+    monkeypatch.setattr(db, "now", lambda: next_at)
+    assert sa.claim(uid, ["multiple", "auto_drop"])["plan"]["id"] == plan_id
+    assert sa.finish(uid, plan_id, "dropped", 2, "已退掉 网球2", "drop-2")["continue"] is True
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
+    assert fresh["status"] == "running" and cs._selected_ids(fresh) == set() and fresh["monitor_started"] == 1
     sa.finish(uid, plan_id, "success", 1, "已选中 瑜伽2", "request-1")
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
-    assert fresh["status"] == "success" and cs._selected_ids(fresh) == {1, 2}
+    assert fresh["status"] == "success" and cs._selected_ids(fresh) == {1}
 
 
 def test_legacy_assistant_skips_new_plan_and_server_can_execute(uid, monkeypatch):
@@ -162,7 +167,7 @@ def test_legacy_assistant_skips_new_plan_and_server_can_execute(uid, monkeypatch
     with db.tx() as c:
         c.execute("UPDATE users SET selection_assistant_last_seen=? WHERE id=?", (NOW, uid))
     assert cs.run_due() == 1 and claimed == [plan_id]
-    assert sa.claim(uid, ["multiple", "monitor_first"])["plan"]["id"] == plan_id
+    assert sa.claim(uid, ["multiple", "auto_drop"])["plan"]["id"] == plan_id
 
 
 def test_online_assistant_has_priority_and_server_resumes_after_timeout(uid, monkeypatch):

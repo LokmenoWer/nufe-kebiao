@@ -126,6 +126,14 @@ def test_save_multiple_courses_validates_turn_limit(uid, monkeypatch):
         cs.save_plan(uid, 122385, 1321, [118785], mode="multiple", monitor_first=True)
 
 
+def test_auto_drop_requires_explicit_consistent_authorization(uid, monkeypatch):
+    _mock_catalog(monkeypatch)
+    with pytest.raises(cs.SelectionError, match="授权"):
+        cs.save_plan(uid, 122385, 1321, [118785], auto_drop=True)
+    plan = cs.save_plan(uid, 122385, 1321, [118785], monitor_first=True, auto_drop=True)
+    assert plan["monitor_first"] is True and plan["auto_drop"] is True
+
+
 def test_save_plan_rejects_other_student_id(uid, monkeypatch):
     _mock_catalog(monkeypatch)
     with pytest.raises(cs.SelectionError, match="不在当前学校账号") as error:
@@ -164,8 +172,9 @@ def test_submit_uses_final_add_request_without_predicate(monkeypatch):
     }
 
 
-def _running_plan(uid, monkeypatch, mode="single", monitor_first=False):
-    payload = {"turn_name": "体育2选课", "mode": mode, "monitor_first": monitor_first, "lessons": [
+def _running_plan(uid, monkeypatch, mode="single", monitor_first=False, auto_drop=False):
+    payload = {"turn_name": "体育2选课", "mode": mode, "monitor_first": monitor_first,
+               "auto_drop": auto_drop, "lessons": [
         {"id": 1, "name": "瑜伽2", "request": {"lessonAssoc": 1, "virtualCost": None, "scheduleGroupAssoc": 11}},
         {"id": 2, "name": "网球2", "request": {"lessonAssoc": 2, "virtualCost": None, "scheduleGroupAssoc": 22}},
     ]}
@@ -271,8 +280,91 @@ def test_fallback_success_moves_first_choice_monitor_to_assistant_only(uid, monk
     cs._execute(monitor)
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
     assert fresh["status"] == "success"
-    assert cs._selected_ids(fresh) == {1, 2}
+    assert cs._selected_ids(fresh) == {1}
     assert submissions == [1, 2, 1, 1]
+
+
+def test_legacy_monitor_requires_new_drop_authorization(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch, monitor_first=True)
+    payload = cs._payload(row)
+    assert cs._record_success(row, payload["lessons"][1]) == "monitoring"
+    row = cs._claim(row["id"], uid, manual=False, assistant=True)
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: {2})
+    monkeypatch.setattr(cs, "_submit_drop", lambda *args: pytest.fail("旧计划没有自动退课授权"))
+    monkeypatch.setattr(cs, "_submit", lambda *args: pytest.fail("备选未退时不应提交第一志愿"))
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "monitoring"
+    assert "重新设置" in fresh["last_error"]
+
+
+def test_first_choice_monitor_does_not_add_when_drop_fails(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch, monitor_first=True, auto_drop=True)
+    payload = cs._payload(row)
+    assert cs._record_success(row, payload["lessons"][1]) == "monitoring"
+    row = cs._claim(row["id"], uid, manual=False, assistant=True)
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: {2})
+    monkeypatch.setattr(cs, "_submit_drop", lambda *args: "drop-request-1")
+    monkeypatch.setattr(cs, "_wait_result", lambda *args: {"success": False, "errorMessage": "当前不允许退课"})
+    monkeypatch.setattr(cs, "_submit", lambda *args: pytest.fail("退课失败时不应提交第一志愿"))
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "monitoring"
+    assert cs._selected_ids(fresh) == {2}
+    assert "退课失败" in fresh["last_error"] and "不会提交第一志愿" in fresh["last_error"]
+
+
+def test_first_choice_monitor_drops_with_two_step_payload_then_adds(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch, monitor_first=True, auto_drop=True)
+    payload = cs._payload(row)
+    assert cs._record_success(row, payload["lessons"][1]) == "monitoring"
+    row = cs._claim(row["id"], uid, manual=False, assistant=True)
+    selected = iter([{2}, set()])
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: next(selected, set()))
+    drops = []
+    operations = []
+
+    def api(_session, token, method, path, *, payload=None, params=None):
+        drops.append((path, payload))
+        return f"drop-{len(drops)}"
+
+    monkeypatch.setattr(cs, "_api", api)
+    monkeypatch.setattr(cs, "_wait_result", lambda *args: operations.append(args[4] if len(args) > 4 else "add") or {"success": True})
+    submissions = []
+    monkeypatch.setattr(cs, "_submit", lambda *args: submissions.append(args[4]["lessonAssoc"]) or "add-1")
+    cs._execute(row)
+    assert [path for path, _ in drops] == ["/drop-predicate", "/drop-request"]
+    assert drops[0][1] == {"studentAssoc": 122385, "courseSelectTurnAssoc": 1321, "lessonAssocSet": [2]}
+    assert drops[1][1] == {"studentAssoc": 122385, "courseSelectTurnAssoc": 1321,
+                           "lessonAssocs": [2], "coursePackAssoc": None}
+    assert operations == ["drop_predicate", "drop", "add"]
+    assert submissions == [1]
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "success" and cs._selected_ids(fresh) == {1}
+    assert fresh["pending_operation"] is None
+
+
+def test_drop_predicate_resumes_without_duplicate_intent(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch, monitor_first=True, auto_drop=True)
+    payload = cs._payload(row)
+    assert cs._record_success(row, payload["lessons"][1]) == "monitoring"
+    row = cs._claim(row["id"], uid, manual=False, assistant=True)
+    cs._set_pending(row["id"], 2, "saved-predicate", "drop_predicate")
+    paths = []
+
+    def api(_session, token, method, path, *, payload=None, params=None):
+        paths.append(path)
+        assert path == "/drop-request"
+        assert payload["lessonAssocs"] == [2]
+        return "formal-drop"
+
+    monkeypatch.setattr(cs, "_api", api)
+    monkeypatch.setattr(cs, "_wait_result", lambda *args: {"success": True})
+    assert cs._drop_fallback(row, object(), "token", payload["lessons"][1]) is True
+    assert paths == ["/drop-request"]
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert cs._selected_ids(fresh) == set()
+    assert fresh["pending_request_id"] is None and fresh["pending_operation"] is None
 
 
 def test_failed_first_choice_monitor_cannot_run_on_server(uid, monkeypatch):
@@ -483,7 +575,7 @@ def _web_client(uid):
 def test_web_plan_api_uses_session_and_csrf(uid, monkeypatch):
     client, csrf = _web_client(uid)
     assert client.get("/api/course-selection/plans").json()["plans"] == []
-    monkeypatch.setattr(cs, "save_plan", lambda uid, student, turn, ids, mode, monitor: {
+    monkeypatch.setattr(cs, "save_plan", lambda uid, student, turn, ids, mode, monitor, auto_drop: {
         "id": 9, "student_id": student, "turn_id": turn, "lessons": [], "status": "scheduled",
     })
     headers = {"Origin": "http://testserver", "X-CSRF-Token": csrf}
