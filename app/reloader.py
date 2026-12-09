@@ -49,6 +49,7 @@ _RELOAD_ORDER = (
     "app.crypto",
     "app.db",
     "app.polite",
+    "app.vpn_tunnel",
     "app.webvpn",
     "app.presence",
     "app.mailer",

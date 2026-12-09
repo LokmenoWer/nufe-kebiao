@@ -52,7 +52,7 @@ chmod 755 "$SRC"  # rsync 会把这个权限带给 APP_DIR；mktemp 默认的 70
 rsync -az --delete -e "ssh ${SSH_OPTS[*]}" \
   --exclude .venv --exclude data --exclude .env --exclude debug --exclude my.json \
   --exclude .nufe_device_id --exclude __pycache__ --exclude .pytest_cache --exclude .git \
-  --exclude deploy/deploy.env --exclude .DS_Store \
+  --exclude deploy/deploy.env --exclude .DS_Store --exclude vendor \
   --exclude node_modules --exclude test-results --exclude playwright-report \
   --exclude .ruff_cache --exclude .claude \
   "$SRC/" "$HOST:$APP_DIR/"
@@ -142,6 +142,33 @@ if ! sha256sum -c "$APP_DIR/.venv/.requirements.sha256" >/dev/null 2>&1; then
   DEPS_CHANGED=1
 fi
 chmod -R go+rX "$APP_DIR/.venv" "$APP_DIR/app" "$APP_DIR/static" "$APP_DIR/scriptable"
+
+# 学校 WebVPN 只开放 EasyConnect 隧道，不开放 /web/ 网页代理。zju-connect 作为
+# 用户级隧道的本地连接器由服务进程按需启动；固定版本并校验二进制哈希。
+CONNECTOR_VERSION=v1.3.1
+CONNECTOR_SHA256=7655bc4a76ce50dc860898d8a0a83770ef8e29fae8c160e465478e3433d0ab14
+CONNECTOR="$APP_DIR/vendor/zju-connect"
+if [ ! -x "$CONNECTOR" ] || ! printf '%s  %s\n' "$CONNECTOR_SHA256" "$CONNECTOR" | sha256sum -c - >/dev/null 2>&1; then
+  mkdir -p "$APP_DIR/vendor"
+  CONNECTOR_TMP=$(mktemp -d)
+  if curl -fsSL --max-time 120 -o "$CONNECTOR_TMP/zju-connect.zip" \
+      "https://github.com/Mythologyli/zju-connect/releases/download/$CONNECTOR_VERSION/zju-connect-linux-amd64.zip"; then
+    python3 - "$CONNECTOR_TMP/zju-connect.zip" "$CONNECTOR_TMP" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    archive.extract("zju-connect", sys.argv[2])
+PY
+    if printf '%s  %s\n' "$CONNECTOR_SHA256" "$CONNECTOR_TMP/zju-connect" | sha256sum -c - >/dev/null 2>&1; then
+      install -m 755 "$CONNECTOR_TMP/zju-connect" "$CONNECTOR"
+      echo "webvpn connector: installed $CONNECTOR_VERSION"
+    else
+      echo "警告：VPN 隧道组件哈希校验失败，选课 VPN 功能将不可用" >&2
+    fi
+  else
+    echo "警告：无法下载 VPN 隧道组件，选课 VPN 功能将不可用" >&2
+  fi
+  rm -rf "$CONNECTOR_TMP"
+fi
 
 # 先确认新代码能在服务器的 Python 上编译、导入，再重载/重启服务；失败则保留旧进程
 cd "$APP_DIR"

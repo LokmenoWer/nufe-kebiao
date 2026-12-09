@@ -8,13 +8,11 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit, urlunsplit
 
 import requests
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
-from requests.cookies import get_cookie_header
 
-from . import crypto, db
+from . import crypto, db, vpn_tunnel
 from .polite import PoliteSession, dump_cookies, load_cookies
 
 log = logging.getLogger("kebiao.webvpn")
@@ -22,7 +20,6 @@ log = logging.getLogger("kebiao.webvpn")
 VPN_HOST = "vpn.nufe.edu.cn"
 VPN_BASE = f"https://{VPN_HOST}"
 OFFICIAL_URL = f"{VPN_BASE}/portal"
-ALLOWED_TARGET_HOSTS = frozenset({"jwxt.nufe.edu.cn", "authserver.nufe.edu.cn"})
 MAX_XML_BYTES = 64 * 1024
 PENDING_TTL = 300
 MAX_PENDING = 100
@@ -54,11 +51,6 @@ class VpnError(Exception):
     def __init__(self, message: str, status: int = 400):
         super().__init__(message)
         self.status = status
-
-
-class VpnSessionExpired(VpnError):
-    def __init__(self):
-        super().__init__("学校 VPN 登录态已失效或当前账号没有教务资源权限，请重新登录 VPN", 409)
 
 
 def _xml(response: requests.Response) -> ET.Element:
@@ -190,8 +182,14 @@ def _save_login_session(uid: int, session: PoliteSession) -> dict:
     if remaining <= 0:
         raise VpnError("学校 VPN 未确认登录状态，请稍后重试", 502)
     cookies = _vpn_cookies(session)
-    if not any(c["name"] == "TWFID" for c in cookies):
+    twfid = next((c["value"] for c in cookies if c["name"] == "TWFID"), "")
+    if not twfid:
         raise VpnError("学校 VPN 未返回可用会话，请重新登录", 502)
+    try:
+        vpn_tunnel.start(uid, twfid)
+    except vpn_tunnel.TunnelError as error:
+        log.warning("user %s: webvpn tunnel verification failed: %s", uid, error)
+        raise VpnError(str(error), 502) from None
     with db.tx() as c:
         changed = c.execute(
             "UPDATE users SET enc_webvpn_cookies=?, webvpn_enabled=1, webvpn_updated_at=? WHERE id=?",
@@ -320,6 +318,7 @@ def set_enabled(uid: int, enabled: bool) -> dict:
 
 def disconnect(uid: int) -> None:
     _drop_user_pending(uid)
+    vpn_tunnel.stop(uid)
     session = PoliteSession()
     load_cookies(session, _stored_cookies(uid))
     try:
@@ -340,67 +339,17 @@ def enabled_session(uid: int, school_cookies: list[dict]) -> PoliteSession | Non
     if not row or not row["webvpn_enabled"]:
         return None
     vpn_cookies = _stored_cookies(uid)
-    if not vpn_cookies:
+    twfid = next((c["value"] for c in vpn_cookies if c["name"] == "TWFID"), "")
+    if not twfid:
         raise VpnError("请先登录学校 VPN，再使用内网选课通道", 409)
-    session = WebVpnSession()
+    try:
+        session = vpn_tunnel.session(uid, twfid)
+    except vpn_tunnel.TunnelError as error:
+        log.warning("user %s: webvpn tunnel unavailable: %s", uid, error)
+        raise VpnError("学校 VPN 登录态已失效或隧道无法建立，请重新登录 VPN", 409) from None
     load_cookies(session, school_cookies)
-    load_cookies(session, vpn_cookies)
     return session
 
 
-def save_session(uid: int, session: requests.Session) -> None:
-    if not isinstance(session, WebVpnSession):
-        return
-    with db.tx() as c:
-        c.execute(
-            "UPDATE users SET enc_webvpn_cookies=?, webvpn_updated_at=? WHERE id=?",
-            (crypto.encrypt_json(_vpn_cookies(session), "webvpn_cookies", uid), db.now(), uid),
-        )
-
-
-def proxy_url(url: str) -> str:
-    parts = urlsplit(url)
-    if parts.scheme != "https" or parts.hostname not in ALLOWED_TARGET_HOSTS:
-        raise VpnError("VPN 通道只允许访问学校教务与统一身份认证服务", 502)
-    target = parts.netloc + parts.path
-    return urlunsplit(("https", VPN_HOST, f"/web/1/https/0/{target}", parts.query, parts.fragment))
-
-
-def _cookie_header(jar, request: requests.PreparedRequest) -> str:
-    clean = request.copy()
-    clean.headers.pop("Cookie", None)
-    return get_cookie_header(jar, clean) or ""
-
-
-class WebVpnSession(PoliteSession):
-    """把学校 URL 映射到官方 WebVPN，并分别计算原站与 VPN 网关的 Cookie。"""
-
-    def send(self, request: requests.PreparedRequest, **kwargs):  # type: ignore[override]
-        parts = urlsplit(request.url or "")
-        if parts.hostname not in ALLOWED_TARGET_HOSTS:
-            return super().send(request, **kwargs)
-        original_url = request.url
-        school_cookie = _cookie_header(self.cookies, request)
-        forwarded = request.copy()
-        forwarded.url = proxy_url(original_url)
-        forwarded.headers.pop("Host", None)
-        vpn_cookie = _cookie_header(self.cookies, forwarded)
-        forwarded.headers["Cookie"] = "; ".join(x for x in (school_cookie, vpn_cookie) if x)
-        response = super().send(forwarded, **kwargs)
-        responses = [*response.history, response]
-        expired = False
-        for item in responses:
-            actual = urlsplit(item.url)
-            item.webvpn_original_url = getattr(item, "webvpn_original_url", original_url)
-            item.url = item.webvpn_original_url
-            if actual.hostname != VPN_HOST:
-                continue
-            login_page = actual.path.startswith(("/portal", "/por/login"))
-            denied_page = (item.status_code in (401, 403)
-                           and "text/html" in item.headers.get("Content-Type", "").lower())
-            expired = expired or login_page or denied_page
-        if expired:
-            if response.raw is not None:
-                response.close()
-            raise VpnSessionExpired()
-        return response
+def vpn_session(session) -> bool:
+    return bool(getattr(session, "via_vpn", False))

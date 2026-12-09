@@ -38,6 +38,7 @@ from . import (
     reloader,
     scheduler,
     service,
+    vpn_tunnel,
     webvpn,
     widget,
 )
@@ -133,6 +134,7 @@ async def lifespan(_app):
         reloader.stop_watcher()
         scheduler.stop()
         mailer.stop()
+        vpn_tunnel.stop_all()
         _upstream.shutdown(wait=False, cancel_futures=True)
 
 

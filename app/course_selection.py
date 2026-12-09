@@ -103,12 +103,9 @@ def _session(uid: int) -> PoliteSession:
 
 
 def _save_session(uid: int, session: PoliteSession) -> None:
-    cookies = [c for c in dump_cookies(session)
-               if not isinstance(session, webvpn.WebVpnSession) or c["domain"].lstrip(".") != webvpn.VPN_HOST]
     with db.tx() as c:
         c.execute("UPDATE users SET enc_cookies=? WHERE id=?",
-                  (crypto.encrypt_json(cookies, "cookies", uid), uid))
-    webvpn.save_session(uid, session)
+                  (crypto.encrypt_json(dump_cookies(session), "cookies", uid), uid))
 
 
 def _token(uid: int, session: PoliteSession) -> tuple[PoliteSession, str]:
@@ -119,12 +116,12 @@ def _token(uid: int, session: PoliteSession) -> tuple[PoliteSession, str]:
     if service._renew_with_tgc(session, uid):
         return session, entry_token(session)
     try:
-        result = service.refresh_user(uid, "scheduled", session=session if isinstance(session, webvpn.WebVpnSession) else None)
+        result = service.refresh_user(uid, "scheduled", session=session if webvpn.vpn_session(session) else None)
     except service.Busy:
         raise SelectionError("学校登录态正在续期，请稍后再试", 409) from None
     if not result.get("ok"):
         raise SelectionError("学校登录态已失效，请重新登录", 401)
-    if isinstance(session, webvpn.WebVpnSession):
+    if webvpn.vpn_session(session):
         _save_session(uid, session)
     session = _session(uid)
     return session, entry_token(session)
@@ -445,8 +442,8 @@ def _succeed(row, session: PoliteSession, lesson: dict) -> None:
     _save_session(uid, session)
     try:
         service.refresh_user(uid, "scheduled", row["semester_id"],
-                             session=session if isinstance(session, webvpn.WebVpnSession) else None)
-        if isinstance(session, webvpn.WebVpnSession):
+                             session=session if webvpn.vpn_session(session) else None)
+        if webvpn.vpn_session(session):
             _save_session(uid, session)
     except Exception as error:
         log.info("selection plan=%s timetable refresh deferred: %s", plan_id, type(error).__name__)

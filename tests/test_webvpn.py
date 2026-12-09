@@ -8,9 +8,8 @@ from fastapi import Response
 from fastapi.testclient import TestClient
 
 from app import course_selection as cs
-from app import crypto, db, main, webvpn
+from app import crypto, db, main, vpn_tunnel, webvpn
 from app.main import app
-from app.polite import load_cookies
 from app.security import create_session
 
 NOW = 1_800_000_000.0
@@ -20,6 +19,7 @@ NOW = 1_800_000_000.0
 def uid():
     db.init()
     webvpn._pending.clear()
+    vpn_tunnel.stop_all()
     with db.tx() as c:
         c.execute("DELETE FROM users")
         uid = c.execute("INSERT INTO users(student_id,created_at) VALUES('2120250000',?)", (NOW,)).lastrowid
@@ -27,6 +27,13 @@ def uid():
                    "path": "/student", "secure": True, "expires": None}]
         c.execute("UPDATE users SET enc_cookies=? WHERE id=?", (crypto.encrypt_json(school, "cookies", uid), uid))
         return uid
+
+
+@pytest.fixture(autouse=True)
+def tunnel_ok(monkeypatch):
+    calls = []
+    monkeypatch.setattr(webvpn.vpn_tunnel, "start", lambda uid, twfid: calls.append((uid, twfid)))
+    return calls
 
 
 def _set_vpn_session(uid, enabled=True):
@@ -48,65 +55,14 @@ def _web_client(uid):
     return client, headers
 
 
-def test_proxy_url_preserves_query_and_rejects_other_hosts():
-    url = cs.API_BASE + "/students?x=1&y=%20"
-    assert webvpn.proxy_url(url) == (
-        "https://vpn.nufe.edu.cn/web/1/https/0/jwxt.nufe.edu.cn/"
-        "course-selection-api/api/v1/student/course-select/students?x=1&y=%20")
-    for bad in ("https://example.com/a", "http://jwxt.nufe.edu.cn/a", "https://127.0.0.1/a"):
-        with pytest.raises(webvpn.VpnError):
-            webvpn.proxy_url(bad)
+def test_tunnel_session_uses_local_proxy():
+    session = vpn_tunnel.TunnelSession("http://127.0.0.1:19081")
+    assert session.via_vpn is True
+    assert session.proxies["http"] == "http://127.0.0.1:19081"
+    assert session.proxies["https"] == "http://127.0.0.1:19081"
 
 
-def test_webvpn_session_rewrites_url_and_merges_both_cookie_scopes(monkeypatch):
-    session = webvpn.WebVpnSession()
-    load_cookies(session, [
-        {"name": "SESSION", "value": "jw-cookie", "domain": "jwxt.nufe.edu.cn", "path": "/student",
-         "secure": True, "expires": None},
-        {"name": "TWFID", "value": "vpn-cookie", "domain": webvpn.VPN_HOST, "path": "/",
-         "secure": True, "expires": None},
-    ])
-    captured = {}
-
-    def upstream(_self, request, **kwargs):
-        captured["url"] = request.url
-        captured["cookie"] = request.headers.get("Cookie")
-        response = requests.Response()
-        response.status_code = 200
-        response.url = request.url
-        response.request = request
-        response.headers["Content-Type"] = "application/json"
-        response._content = b'{"result":0,"data":[]}'
-        response.history = []
-        return response
-
-    monkeypatch.setattr(type(session).__mro__[1], "send", upstream)
-    response = session.get("https://jwxt.nufe.edu.cn/student/for-std/course-select")
-    assert captured["url"].startswith("https://vpn.nufe.edu.cn/web/1/https/0/jwxt.nufe.edu.cn/")
-    assert "SESSION=jw-cookie" in captured["cookie"] and "TWFID=vpn-cookie" in captured["cookie"]
-    assert response.url == "https://jwxt.nufe.edu.cn/student/for-std/course-select"
-
-
-def test_webvpn_login_page_or_gateway_403_requires_relogin(monkeypatch):
-    for status, url in ((200, "https://vpn.nufe.edu.cn/portal/"),
-                        (403, "https://vpn.nufe.edu.cn/web/1/https/0/jwxt.nufe.edu.cn/student")):
-        def upstream(_self, request, _status=status, _url=url, **_kwargs):
-            response = requests.Response()
-            response.status_code = _status
-            response.url = _url
-            response.request = request
-            response.headers["Content-Type"] = "text/html"
-            response._content = b"login"
-            response.history = []
-            return response
-
-        session = webvpn.WebVpnSession()
-        monkeypatch.setattr(type(session).__mro__[1], "send", upstream)
-        with pytest.raises(webvpn.VpnSessionExpired):
-            session.get("https://jwxt.nufe.edu.cn/student")
-
-
-def test_login_encrypts_password_and_stores_only_vpn_cookies(uid, monkeypatch):
+def test_login_encrypts_password_and_stores_only_vpn_cookies(uid, monkeypatch, tunnel_ok):
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public = private.public_key().public_numbers()
     calls = []
@@ -148,9 +104,10 @@ def test_login_encrypts_password_and_stores_only_vpn_cookies(uid, monkeypatch):
     cookies = crypto.decrypt_json(stored, "webvpn_cookies", uid)
     assert [(c["name"], c["value"]) for c in cookies] == [("TWFID", "authorized")]
     assert b"vpn-secret" not in Path(db.DB_PATH).read_bytes()
+    assert tunnel_ok == [(uid, "authorized")]
 
 
-def test_sms_challenge_can_complete_without_storing_password(uid, monkeypatch):
+def test_sms_challenge_can_complete_without_storing_password(uid, monkeypatch, tunnel_ok):
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public = private.public_key().public_numbers()
 
@@ -199,6 +156,7 @@ def test_sms_challenge_can_complete_without_storing_password(uid, monkeypatch):
     cookies = crypto.decrypt_json(stored, "webvpn_cookies", uid)
     assert [c["value"] for c in cookies if c["name"] == "TWFID"] == ["authorized"]
     assert b"vpn-secret" not in Path(db.DB_PATH).read_bytes()
+    assert tunnel_ok == [(uid, "authorized")]
 
 
 def test_login_rejects_other_account_and_does_not_replace_session(uid, monkeypatch):
@@ -209,18 +167,19 @@ def test_login_rejects_other_account_and_does_not_replace_session(uid, monkeypat
     assert webvpn.snapshot(uid)["enabled"] is True
 
 
-def test_selection_session_uses_vpn_and_saves_cookies_separately(uid):
+def test_selection_session_uses_vpn_and_saves_cookies_separately(uid, monkeypatch):
     _set_vpn_session(uid)
+    proxied = vpn_tunnel.TunnelSession("http://127.0.0.1:19081")
+    monkeypatch.setattr(vpn_tunnel, "session", lambda _uid, twfid: proxied if twfid == "authorized-session" else None)
     session = cs._session(uid)
-    assert isinstance(session, webvpn.WebVpnSession)
+    assert webvpn.vpn_session(session) is True
     session.cookies.set("SESSION", "jw-new", domain="jwxt.nufe.edu.cn", path="/student", secure=True)
     cs._save_session(uid, session)
     row = db.connect().execute("SELECT enc_cookies,enc_webvpn_cookies FROM users WHERE id=?", (uid,)).fetchone()
     school = crypto.decrypt_json(row["enc_cookies"], "cookies", uid)
     gateway = crypto.decrypt_json(row["enc_webvpn_cookies"], "webvpn_cookies", uid)
     assert [c["name"] for c in school] == ["SESSION"]
-    assert all(c["domain"] == webvpn.VPN_HOST for c in gateway)
-    assert any(c["name"] == "TWFID" for c in gateway)
+    assert any(c["name"] == "TWFID" and c["value"] == "authorized-session" for c in gateway)
 
 
 def test_selection_falls_back_to_direct_when_vpn_disabled(uid):
@@ -236,7 +195,7 @@ def test_selection_background_preserves_vpn_error(uid, monkeypatch):
             VALUES(?,1,2,3,?,?,?,'running',1,?,?)""",
             (uid, NOW - 10, NOW + 1000, crypto.encrypt_json({"lessons": []}, "selection_plan", uid), NOW, NOW),
         ).lastrowid
-    monkeypatch.setattr(cs, "_session", lambda _uid: (_ for _ in ()).throw(webvpn.VpnSessionExpired()))
+    monkeypatch.setattr(cs, "_session", lambda _uid: (_ for _ in ()).throw(webvpn.VpnError("VPN 登录态已失效", 409)))
     row = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
     cs._execute(row)
     fresh = db.connect().execute("SELECT status,last_error FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
