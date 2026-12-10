@@ -200,7 +200,7 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit, onOpenVpnSettings:
             Spacer(Modifier.height(110.dp))
             return@Column
         }
-        vpn?.let {
+        vpn?.takeUnless { it.active }?.let {
             VpnShortcut(it, onOpenVpnSettings)
             Spacer(Modifier.height(12.dp))
         }
