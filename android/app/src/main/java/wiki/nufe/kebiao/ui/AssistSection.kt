@@ -127,8 +127,6 @@ internal fun AssistSection(repo: Repository, onLogin: () -> Unit, onHostingChang
 
     SectionCard {
         Text("互助与同步", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(4.dp))
-        Hint("人人为我，我为人人：全部可选，随时可关；开启后才会联网协作，不影响本机课表使用。")
         Spacer(Modifier.height(12.dp))
 
         // ---- 服务器托管（人人为我）----
@@ -234,7 +232,7 @@ internal fun AssistSection(repo: Repository, onLogin: () -> Unit, onHostingChang
                 Spacer(Modifier.height(2.dp))
                 Hint(
                     when {
-                        !hosting.dataSource -> "没有另一台 iOS 设备请忽略本条。有的话，可把课表推给 iPhone 的 Scriptable 小组件与日历订阅。"
+                        !hosting.dataSource -> "向另一台 iPhone 的 Scriptable 小组件与日历订阅同步课表。"
                         hosting.pushedAtMs > 0 -> "最近推送 ${clock(hosting.pushedAtMs)}；手机刷到新课表即转发。"
                         else -> "已开启，等待第一次推送。"
                     },

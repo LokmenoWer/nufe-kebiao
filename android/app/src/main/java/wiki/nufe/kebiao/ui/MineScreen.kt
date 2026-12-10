@@ -79,6 +79,9 @@ internal fun MineScreen(
     onRhythmClockChange: (Boolean) -> Unit = {},
     focusVpn: Boolean = false,
     onVpnFocusHandled: () -> Unit = {},
+    appVersion: String = "",
+    availableUpdateVersion: String? = null,
+    onOpenAbout: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -181,10 +184,8 @@ internal fun MineScreen(
             Spacer(Modifier.height(4.dp))
             Hint(
                 when {
-                    hostingState.hosted ->
-                        "当前已连接 nufe课表 服务器：学校登录状态与课表会加密同步到服务器，可在「互助与同步」里取消。"
-                    hostingState.dataSource ->
-                        "当前已连接 nufe课表 服务器：课表会推送到服务器供 iOS 小组件与日历使用，服务器不保存学校登录状态，可在「互助与同步」里取消。"
+                    hostingState.hosted -> "已连接服务器托管，可在「互助与同步」管理。"
+                    hostingState.dataSource -> "已连接 iOS 数据源，可在「互助与同步」管理。"
                     else -> "所有个人信息仅保存在本地"
                 },
             )
@@ -200,22 +201,11 @@ internal fun MineScreen(
                     if (needsLogin || snapshot?.offline == true) WarmOrange else MaterialTheme.colorScheme.primary,
                 )
             }
-            Spacer(Modifier.height(6.dp))
-            Hint(if (needsLogin) "请在本机重新登录学校账号以恢复刷新；离线课表与提醒仍可使用。"
-                else "登录会话只保存在本机，后台刷新由手机直接访问学校。")
+            if (needsLogin) {
+                Spacer(Modifier.height(6.dp))
+                Hint("请在本机重新登录学校账号以恢复刷新；离线课表与提醒仍可使用。")
+            }
             ConnectionRow("重新前往教务系统导入课表", onLogin)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
-            ConnectionRow(
-                "应用设置",
-                {
-                    context.startActivity(
-                        Intent(
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.parse("package:${context.packageName}"),
-                        ),
-                    )
-                },
-            )
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = { confirmRemove = true },
@@ -234,15 +224,7 @@ internal fun MineScreen(
             Text("首页显示", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("今日节奏表盘", fontSize = 14.sp)
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        if (rhythmClock12h) "和钟表一样，显示接下来半天的课" else "一圈是一整天，0 点在正上方",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text("今日节奏表盘", fontSize = 14.sp, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(8.dp))
                 SlidingToggle(
                     firstLabel = "12 小时",
@@ -294,7 +276,6 @@ internal fun MineScreen(
             Spacer(Modifier.height(4.dp))
             PermissionRow(
                 title = "通知",
-                detail = "课前提醒和系统通知",
                 allowed = notificationsOk,
             ) {
                 openNotificationSettings(context)
@@ -304,7 +285,6 @@ internal fun MineScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
                 PermissionRow(
                     title = "准时提醒",
-                    detail = "避免系统推迟上课提醒",
                     allowed = exactOk,
                 ) {
                     openExactAlarmSettings(context)
@@ -315,7 +295,6 @@ internal fun MineScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
                 PermissionRow(
                     title = "系统实时提醒（$liveName）",
-                    detail = "在锁屏或状态栏显示课程倒计时",
                     allowed = promotedOk,
                     statusOverride = if (tier != LiveUpdateTier.NATIVE_PROMOTED) "已就绪" else null,
                 ) {
@@ -326,7 +305,6 @@ internal fun MineScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
                 PermissionRow(
                     title = "自启动",
-                    detail = rom.autoStartStep,
                     allowed = false,
                     statusOverride = "请确认",
                 ) {
@@ -336,7 +314,6 @@ internal fun MineScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
             PermissionRow(
                 title = "后台运行",
-                detail = rom.batteryStep,
                 allowed = batteryOk,
             ) {
                 openBatteryOptimizationSettings(context)
@@ -367,10 +344,34 @@ internal fun MineScreen(
 
         Spacer(Modifier.height(14.dp))
         SectionCard {
-            Text("数据", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(4.dp))
-            Hint("日课表、周课表、小组件与提醒均读取本机缓存。学校不可达或登录过期时仍可使用，但可能不是最新安排。清除本机数据会删除课表、个人资料与登录会话，之后需重新登录导入。")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenAbout),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("关于 nufe课表", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(2.dp))
+                    Hint(
+                        if (availableUpdateVersion != null) "有新版本 $availableUpdateVersion 可用"
+                        else if (appVersion.isNotBlank()) "版本 $appVersion · 更新检查、开源协议与隐私说明"
+                        else "更新检查、开源协议与隐私说明",
+                    )
+                }
+                if (availableUpdateVersion != null) {
+                    Tag("可更新", MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(6.dp))
+                }
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
+
         Spacer(Modifier.height(110.dp))
     }
 
@@ -525,7 +526,6 @@ private fun ConnectionRow(title: String, onClick: () -> Unit) {
 @Composable
 private fun PermissionRow(
     title: String,
-    detail: String,
     allowed: Boolean,
     statusOverride: String? = null,
     onClick: () -> Unit,
@@ -534,14 +534,10 @@ private fun PermissionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { launchSafely(title, onClick) }
-            .padding(vertical = 10.dp),
+            .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 14.sp)
-            Spacer(Modifier.height(2.dp))
-            Text(detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        Text(title, fontSize = 14.sp, modifier = Modifier.weight(1f))
         Text(
             statusOverride ?: if (allowed) "已允许" else "未允许",
             fontSize = 12.sp,

@@ -11,13 +11,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -34,7 +37,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -45,6 +50,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import wiki.nufe.kebiao.R
 import wiki.nufe.kebiao.data.CourseSelectionClient
 import wiki.nufe.kebiao.data.Hosting
 import wiki.nufe.kebiao.data.SelectionCatalog
@@ -159,8 +165,14 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit, onOpenVpnSettings:
         }
     }
 
+    val activePlans = plans.filterNot { it.status == "cancelled" }
+    val emptyState = hosted && turns.isEmpty() && activePlans.isEmpty() && !loading && error == null
+
     Column(
-        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
+        Modifier
+            .fillMaxSize()
+            .safeDrawingPadding()
+            .then(if (emptyState) Modifier else Modifier.verticalScroll(rememberScrollState()))
             .padding(horizontal = 24.dp, vertical = 24.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -196,7 +208,7 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit, onOpenVpnSettings:
             Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
             Spacer(Modifier.height(12.dp))
         }
-        plans.filterNot { it.status == "cancelled" }.forEach { plan ->
+        activePlans.forEach { plan ->
             SelectionPlanCard(
                 plan = plan,
                 onRun = { confirmRun = plan },
@@ -204,9 +216,50 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit, onOpenVpnSettings:
             )
             Spacer(Modifier.height(12.dp))
         }
-        if (turns.isEmpty() && !loading) {
-            SectionCard { Hint("当前没有可见选课批次。学校发布新批次后，点右上角“刷新”即可设置志愿。") }
-            Spacer(Modifier.height(12.dp))
+        if (emptyState) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(bottom = 96.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Surface(
+                    modifier = Modifier.size(64.dp),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                ) {
+                    Column(
+                        Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_nav_flash),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Text("暂无可选批次", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "学校暂未开放或当前没有对你可见的选课批次。\n开放后点击下方按钮或右上角“刷新”即可设置志愿。",
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(18.dp))
+                Button(
+                    onClick = { refreshPulse++ },
+                    shape = RoundedCornerShape(16.dp),
+                ) { Text("立即刷新") }
+            }
+            return@Column
         }
         turns.forEach { turn ->
             val active = selectedTurn?.id == turn.id

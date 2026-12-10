@@ -176,7 +176,6 @@ private fun NavIcon(tab: Tab, color: Color) {
         Tab.Timetable -> R.drawable.ic_nav_calendar
         Tab.CourseSelection -> R.drawable.ic_nav_flash
         Tab.Mine -> R.drawable.ic_nav_user
-        Tab.About -> R.drawable.ic_nav_info
     }
     Icon(
         painter = painterResource(icon),

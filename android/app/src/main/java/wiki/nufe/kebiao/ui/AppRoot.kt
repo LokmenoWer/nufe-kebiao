@@ -9,6 +9,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -94,6 +95,7 @@ internal fun AppRoot(
     var widgetPulse by remember { mutableIntStateOf(0) }
     var rhythmClock12h by remember { mutableStateOf(repo.rhythmClock12h) }
     var focusVpn by remember { mutableStateOf(false) }
+    var showAbout by remember { mutableStateOf(false) }
     var notificationsOk by remember { mutableStateOf(Reminders.canNotify(context)) }
     var exactOk by remember {
         mutableStateOf(Build.VERSION.SDK_INT < 31 || exactAlarms?.canScheduleExactAlarms() == true)
@@ -302,9 +304,14 @@ internal fun AppRoot(
         }
     }
 
+    BackHandler(enabled = tab == Tab.Mine && showAbout) {
+        showAbout = false
+    }
+
     LaunchedEffect(widgetView) {
         val view = widgetView ?: return@LaunchedEffect
         consumeWidgetView()
+        showAbout = false
         tab = Tab.Timetable
         pagePulse++
         widgetWeek = view == "week"
@@ -364,52 +371,65 @@ internal fun AppRoot(
                             )
                         }
                         Tab.Mine -> EnterUp {
-                            MineScreen(
-                                repo = repo,
-                                snapshot = snapshot,
-                                profile = profile,
-                                needsLogin = needsLogin,
-                                busy = busy || loggingIn,
-                                notificationsOk = notificationsOk,
-                                exactOk = exactOk,
-                                promotedOk = promotedOk,
-                                batteryOk = batteryOk,
-                                onLogin = ::openSchoolLogin,
-                                onRemove = ::clearLocalData,
-                                rhythmClock12h = rhythmClock12h,
-                                onRhythmClockChange = { twelve ->
-                                    rhythmClock12h = twelve
-                                    repo.rhythmClock12h = twelve
-                                },
-                                focusVpn = focusVpn,
-                                onVpnFocusHandled = { focusVpn = false },
-                            )
-                        }
-                        Tab.About -> EnterUp {
-                            AboutScreen(
-                                currentVersion = updater.currentVersion,
-                                update = update,
-                                updateFlow = updateFlow,
-                                onCheckUpdate = {
-                                    val found = updater.check()
-                                    update = found
-                                    updateDismissed = found?.let(updater::isDismissed) == true
-                                    found
-                                },
-                            )
+                            AnimatedContent(
+                                targetState = showAbout,
+                                label = "mine-about",
+                            ) { aboutOpen ->
+                                if (aboutOpen) {
+                                    AboutScreen(
+                                        currentVersion = updater.currentVersion,
+                                        update = update,
+                                        updateFlow = updateFlow,
+                                        onCheckUpdate = {
+                                            val found = updater.check()
+                                            update = found
+                                            updateDismissed = found?.let(updater::isDismissed) == true
+                                            found
+                                        },
+                                        onBack = { showAbout = false },
+                                    )
+                                } else {
+                                    MineScreen(
+                                        repo = repo,
+                                        snapshot = snapshot,
+                                        profile = profile,
+                                        needsLogin = needsLogin,
+                                        busy = busy || loggingIn,
+                                        notificationsOk = notificationsOk,
+                                        exactOk = exactOk,
+                                        promotedOk = promotedOk,
+                                        batteryOk = batteryOk,
+                                        onLogin = ::openSchoolLogin,
+                                        onRemove = ::clearLocalData,
+                                        rhythmClock12h = rhythmClock12h,
+                                        onRhythmClockChange = { twelve ->
+                                            rhythmClock12h = twelve
+                                            repo.rhythmClock12h = twelve
+                                        },
+                                        focusVpn = focusVpn,
+                                        onVpnFocusHandled = { focusVpn = false },
+                                        appVersion = updater.currentVersion,
+                                        availableUpdateVersion = update?.version,
+                                        onOpenAbout = { showAbout = true },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-                GlassNav(
-                    tab,
-                    { next ->
-                        if (next != tab) {
-                            pagePulse++
-                            tab = next
-                        }
-                    },
-                    Modifier.align(Alignment.BottomCenter),
-                )
+                if (!(tab == Tab.Mine && showAbout)) {
+                    GlassNav(
+                        tab,
+                        { next ->
+                            if (next != tab) {
+                                showAbout = false
+                                pagePulse++
+                                tab = next
+                            }
+                        },
+                        Modifier.align(Alignment.BottomCenter),
+                    )
+                }
             }
         }
     }
