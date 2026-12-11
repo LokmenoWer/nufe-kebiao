@@ -15,6 +15,7 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmState, setConfirmState] = useState<(ConfirmOptions & { resolve: (value: boolean) => void }) | null>(null);
   const nextId = useRef(0);
+  const confirmPanel = useRef<HTMLElement>(null);
   const toast = useCallback((message: string, tone: ToastTone = "info") => {
     const id = ++nextId.current;
     setToasts((items) => [...items, { id, message, tone }]);
@@ -30,9 +31,25 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!confirmState) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") closeConfirm(false); };
+    const previous = document.activeElement as HTMLElement | null;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeConfirm(false);
+      if (event.key !== "Tab" || !confirmPanel.current) return;
+      const nodes = Array.from(confirmPanel.current.querySelectorAll<HTMLElement>("button:not([disabled])"));
+      const first = nodes[0];
+      const last = nodes[nodes.length - 1];
+      if (!first || !last) return;
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    };
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = overflow;
+      document.removeEventListener("keydown", onKey);
+      previous?.focus();
+    };
   }, [confirmState]);
 
   return <FeedbackContext.Provider value={{ toast, confirm }}>
@@ -45,7 +62,7 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
       </div>)}
     </div>
     {confirmState && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) closeConfirm(false); }}>
-      <section className="confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+      <section ref={confirmPanel} className="confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
         <div className={`confirm-symbol ${confirmState.danger ? "danger" : ""}`}><AlertTriangle /></div>
         <h2 id="confirm-title">{confirmState.title}</h2>
         <p id="confirm-message">{confirmState.message}</p>

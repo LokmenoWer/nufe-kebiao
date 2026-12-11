@@ -3,6 +3,7 @@ import { AlertCircle, ArrowRight, BookOpen, CalendarCheck, CalendarDays, Check, 
 import { api, withQuery } from "../api";
 import { useFeedback } from "../components/Feedback";
 import { EmptyState, Modal, PageHeading, Spinner, cssVars, cx } from "../components/UI";
+import { LiquidGlass } from "../components/LiquidGlass";
 import * as T from "../lib/time.js";
 import { buildHash, parseHash } from "../lib/hash.js";
 import { formatTimeRange, formatUnits, formatUnitsWithTime, lessonsOfWeek, maxWeekOf } from "../lib/courses.js";
@@ -139,14 +140,14 @@ export function Schedule({ me, onMeChange, onReauth }: { me: Me; onMeChange: (me
   } : null;
 
   return <div className="schedule-page">
-    <PageHeading eyebrow={`${now.getFullYear()} 年 ${now.getMonth() + 1} 月 ${now.getDate()} 日 · ${WEEKDAYS[todayIndex]}`} title={`${greeting}，${me.name || "同学"}`} description="新的一天，从容开始。你的课程安排都在这里。" actions={<button className="button secondary refresh-button" onClick={refresh} disabled={refreshing || loading}>{refreshing ? <Spinner /> : <RefreshCw />}<span>{refreshing ? "同步中" : "同步课表"}</span></button>} />
+    <PageHeading eyebrow={`${now.getFullYear()} · ${String(now.getMonth() + 1).padStart(2, "0")} · ${String(now.getDate()).padStart(2, "0")} / ${WEEKDAYS[todayIndex]}`} title={`${greeting}，${me.name || "同学"}`} description="课程、地点与同步状态，都在这一扇安静的窗口里。" actions={<button className="button secondary refresh-button" onClick={refresh} disabled={refreshing || loading}>{refreshing ? <Spinner /> : <RefreshCw />}<span>{refreshing ? "同步中" : "同步课表"}</span></button>} />
 
     {banner && <div className={`status-banner ${banner.tone}`}><AlertCircle /><span>{banner.text}</span><button onClick={me.status === "error" ? refresh : onReauth}>{banner.action}<ArrowRight /></button>{me.sso_short && me.status === "ok" && <button className="icon-button" aria-label="不再提示" onClick={() => { setSsoDismissed(true); try { localStorage.setItem(`kb_sso_tip_${me.student_id}`, "1"); } catch { /* optional */ } }}><X /></button>}</div>}
 
     <section className="overview-grid">
       <article className="focus-card">
         <div className="focus-card-top"><span className="focus-label"><i />{live ? "正在上课" : next ? "下一节课" : "今日课程"}</span><span>{isCurrentWeek ? "今天" : `第 ${week} 周`}</span></div>
-        {focus ? <div className="focus-content"><div><span className="focus-time">{T.formatMinutes(focus.start)}<small>{T.formatMinutes(focus.end)}</small></span><h2>{focus.courseName}</h2><p><MapPin />{[focus.activity.campus, focus.activity.room || focus.activity.building].filter(Boolean).join(" · ") || "地点待定"}<span>·</span><UserRound />{(focus.activity.teachers || []).join("、") || "教师待定"}</p></div><button className="round-arrow" onClick={() => setSelected(focus)} aria-label="查看课程详情"><ArrowRight /></button></div> : <div className="focus-content no-class"><div><span className="focus-time">放空一下</span><h2>{isCurrentWeek ? "今天没有待上的课" : "本周没有待上的课"}</h2><p><Coffee />留一点时间，给喜欢的事。</p></div><Sparkles className="focus-spark" /></div>}
+        {focus ? <div className="focus-content"><div><span className="focus-time">{T.formatMinutes(focus.start)}<small>{T.formatMinutes(focus.end)}</small></span><h2>{focus.courseName}</h2><p><MapPin />{[focus.activity.campus, focus.activity.room || focus.activity.building].filter(Boolean).join(" · ") || "地点待定"}<span>·</span><UserRound />{(focus.activity.teachers || []).join("、") || "教师待定"}</p></div><LiquidGlass className="focus-glass-action" radius={999}><button className="round-arrow" onClick={() => setSelected(focus)} aria-label="查看课程详情"><ArrowRight /></button></LiquidGlass></div> : <div className="focus-content no-class"><div><span className="focus-time">放空一下</span><h2>{isCurrentWeek ? "今天没有待上的课" : "本周没有待上的课"}</h2><p><Coffee />留一点时间，给喜欢的事。</p></div><Sparkles className="focus-spark" /></div>}
         <div className="focus-progress"><span style={{ width: live ? `${Math.min(100, Math.max(0, (nowMinutes - live.start) / (live.end - live.start) * 100))}%` : "0%" }} /></div>
       </article>
       <div className="stat-stack">

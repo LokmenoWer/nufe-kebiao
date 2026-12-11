@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { AlertCircle, Check, ChevronRight, Clock3, KeyRound, Laptop, LogOut, Moon, Palette, PenLine, RefreshCw, ShieldCheck, Sparkles, Sun, Trash2, UserRound } from "lucide-react";
+import { AlertCircle, ChevronRight, Clock3, KeyRound, Laptop, LogOut, Moon, Palette, RefreshCw, ShieldCheck, Sun, Trash2, UserRound } from "lucide-react";
 import { api } from "../api";
 import { useFeedback } from "../components/Feedback";
-import { PageHeading, cx } from "../components/UI";
+import { PageHeading } from "../components/UI";
 import { useTheme } from "../theme";
 import * as T from "../lib/time.js";
 import type { Me, ThemeMode } from "../types";
@@ -11,7 +11,7 @@ const STATUS: Record<string, string> = { ok: "同步正常", error: "刷新失�
 const TRIGGERS: Record<string, string> = { login: "登录", manual: "手动", scheduled: "定时", widget: "小组件" };
 
 export function Settings({ me, onMeChange, onLogout, onLogoutAll, onDeleted }: { me: Me; onMeChange: (me: Me) => void; onLogout: () => void; onLogoutAll: () => void; onDeleted: () => void }) {
-  const { uiStyle, setUiStyle, mode, setMode } = useTheme();
+  const { mode, setMode, resolved } = useTheme();
   const [logs, setLogs] = useState<any[]>([]);
   const [logError, setLogError] = useState("");
   const { toast, confirm } = useFeedback();
@@ -43,7 +43,7 @@ export function Settings({ me, onMeChange, onLogout, onLogoutAll, onDeleted }: {
     <div className="settings-layout"><div className="settings-main">
       <section className="settings-section account-section"><div className="settings-section-title"><span><UserRound /></span><div><h2>我的账号</h2><p>通过学校统一身份认证识别身份</p></div></div><div className="profile-card"><span className="profile-avatar">{(me.name || "同学").slice(-2)}</span><div><h3>{me.name || "未命名"}</h3><p>学号 {me.student_id || "—"}</p></div><span className={`status-pill ${me.status}`}><i />{STATUS[me.status] || me.status}</span></div><div className="credential-note"><ShieldCheck /><div><strong>{me.cred_mode === "password" ? "已保存加密密码" : "仅保存加密登录态"}</strong><p>{me.cred_mode === "password" ? "登录态过期时，系统会自动重新登录续期。密码使用 AES-256-GCM 加密存储。" : me.sso_short ? "当前为扫码登录，未保存密码。本站会定时保活，但学校签发的短期登录态仍可能失效。" : "未保存密码，登录态过期后需要手动重新登录。"}</p></div>{me.cred_mode === "password" && <button className="button small ghost" onClick={forget}>删除密码</button>}</div><div className="button-row"><button className="button secondary" onClick={onLogout}><LogOut /> 退出当前设备</button><button className="button ghost" onClick={logoutAll}>退出所有设备 <ChevronRight /></button></div></section>
 
-      <section className="settings-section"><div className="settings-section-title"><span><Palette /></span><div><h2>界面与外观</h2><p>同一套课表，两种截然不同的心情</p></div></div><div className="ui-style-options"><button className={cx("ui-style-option", uiStyle === "modern" && "selected")} onClick={() => setUiStyle("modern")}><div className="style-preview modern"><i /><span /><span /><b /></div><div><Sparkles /><span><strong>现代简约</strong><small>克制、清晰、专注效率</small></span>{uiStyle === "modern" && <Check />}</div></button><button className={cx("ui-style-option sketch-choice", uiStyle === "sketch" && "selected")} onClick={() => setUiStyle("sketch")}><div className="style-preview sketch"><i /><span /><span /><b /></div><div><PenLine /><span><strong>手绘手帐</strong><small>纸张、涂鸦与不规则线条</small></span>{uiStyle === "sketch" && <Check />}</div></button></div><div className="theme-mode-row"><span>颜色模式</span><div className="segmented">{([["auto", "跟随系统", Laptop], ["light", "浅色", Sun], ["dark", "深色", Moon]] as [ThemeMode, string, any][]).map(([value, label, Icon]) => <button className={mode === value ? "active" : ""} key={value} onClick={() => setMode(value)}><Icon />{label}</button>)}</div></div></section>
+      <section className="settings-section appearance-section"><div className="settings-section-title"><span><Palette /></span><div><h2>外观与材质</h2><p>系统深灰、清透控件与安静的衬线标题</p></div></div><div className={`appearance-preview ${resolved}`}><div className="appearance-window"><i /><span /><span /><b /></div><div><span className="eyebrow">CAMPUS MATERIAL</span><strong>{resolved === "dark" ? "深灰窗口" : "暖白纸面"}</strong><p>{resolved === "dark" ? "三层深灰区分信息层级，悬浮控件保留细腻的背景折射。" : "低饱和纸面承载正文，金红细节只用于标题与重点。"}</p></div></div><div className="theme-mode-row"><span>颜色模式</span><div className="segmented">{([["auto", "跟随系统", Laptop], ["light", "浅色", Sun], ["dark", "深色", Moon]] as [ThemeMode, string, any][]).map(([value, label, Icon]) => <button className={mode === value ? "active" : ""} aria-pressed={mode === value} key={value} onClick={() => setMode(value)}><Icon />{label}</button>)}</div></div></section>
 
       <section className="settings-section danger-section"><div className="settings-section-title"><span><Trash2 /></span><div><h2>删除数据</h2><p>你的数据，始终由你决定</p></div></div><p>立即彻底删除本站保存的登录态、加密密码、课表数据、刷新记录、绑定设备与所有订阅链接。此操作不可恢复。</p><button className="button danger" onClick={remove}><Trash2 /> 删除我的账号与所有数据</button></section>
     </div><aside className="settings-side">

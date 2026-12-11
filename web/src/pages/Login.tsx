@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowLeft, ArrowRight, BookOpen, CalendarDays, Check, Eye, EyeOff, KeyRound, Leaf, LockKeyhole, QrCode, RotateCw, ScanLine, ShieldCheck, Sparkles } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookOpen, CalendarDays, Check, Eye, EyeOff, KeyRound, LockKeyhole, Moon, QrCode, RotateCw, ScanLine, ShieldCheck, Sun } from "lucide-react";
 import { api } from "../api";
 import type { LoginResult } from "../types";
-import { Logo, REPO_URL, Spinner, StyleSwitcher } from "../components/UI";
+import { Logo, REPO_URL, Spinner } from "../components/UI";
+import { useTheme } from "../theme";
 import { SliderCaptcha } from "../components/SliderCaptcha";
 
 type Stage = "form" | "captcha" | "slider" | "mfa";
 
 export function Login({ onSuccess }: { onSuccess: (csrf: string) => void }) {
+  const { resolved, setMode: setThemeMode } = useTheme();
   const [mode, setMode] = useState<"pwd" | "qr">("pwd");
   const [stage, setStage] = useState<Stage>("form");
   const [studentId, setStudentId] = useState("");
@@ -26,6 +28,8 @@ export function Login({ onSuccess }: { onSuccess: (csrf: string) => void }) {
   const [smsLeft, setSmsLeft] = useState(0);
   const [notice, setNotice] = useState("");
   const polling = useRef(false);
+
+  useEffect(() => { document.title = "登录 · 南财课表"; }, []);
 
   const cancelFlow = useCallback(() => {
     if (flowId) void api.post("api/login/cancel", { flow_id: flowId }).catch(() => {});
@@ -134,29 +138,30 @@ export function Login({ onSuccess }: { onSuccess: (csrf: string) => void }) {
   };
 
   return <main className="login-page">
-    <StyleSwitcher floating />
     <section className="login-story">
       <div className="login-story-top"><Logo /><span className="unofficial-badge">非官方 · 开源</span></div>
       <div className="story-copy">
-        <span className="eyebrow"><Sparkles /> YOUR CAMPUS, IN ORDER</span>
-        <h1>把课表交给它，<br />把时间<span>还给生活。</span></h1>
+        <span className="eyebrow">YOUR CAMPUS, IN ORDER</span>
+        <h1><span className="illuminated-initial">把</span>课表交给它，<br />把时间<span>还给生活。</span></h1>
         <p>从教务系统到你的每一天。自动同步、清晰呈现，<br className="desktop-only" />还有课前提醒与跨平台小组件。</p>
       </div>
       <div className="story-board" aria-hidden="true">
-        <div className="mini-calendar">
-          <div className="mini-calendar-head"><span>这一周，自在一点</span><CalendarDays /></div>
-          <div className="mini-week"><span>一<small>07</small></span><span className="active">二<small>08</small></span><span>三<small>09</small></span><span>四<small>10</small></span><span>五<small>11</small></span></div>
-          <div className="mini-class mint"><i /><div><small>08:20 — 09:45</small><strong>高等数学</strong><span>博学楼 · A101</span></div><BookOpen /></div>
-          <div className="mini-class lilac"><i /><div><small>10:05 — 11:30</small><strong>大学英语</strong><span>博文楼 · B203</span></div><BookOpen /></div>
-          <div className="mini-note"><Check /> 已与教务系统同步</div>
+        <div className="manuscript-frame"><i className="corner tl" /><i className="corner tr" /><i className="corner bl" /><i className="corner br" />
+          <div className="mini-calendar">
+            <div className="mini-calendar-head"><span><small>界面示意</small>这一周，自在一点</span><CalendarDays /></div>
+            <div className="mini-week"><span>一<small>07</small></span><span className="active">二<small>08</small></span><span>三<small>09</small></span><span>四<small>10</small></span><span>五<small>11</small></span></div>
+            <div className="mini-class mint"><i /><div><small>08:20 — 09:45</small><strong>课程名称</strong><span>教学楼 · 教室</span></div><BookOpen /></div>
+            <div className="mini-class lilac"><i /><div><small>10:05 — 11:30</small><strong>下一节课程</strong><span>校区 · 上课地点</span></div><BookOpen /></div>
+            <div className="mini-note"><Check /> 教务课程，清晰归档</div>
+          </div>
         </div>
-        <div className="story-sticker"><Leaf /><span>今天也要<br /><strong>从容上课</strong></span></div>
-        <svg className="story-scribble" viewBox="0 0 160 70" fill="none"><path d="M4 57C41 7 90 65 149 12M134 10l16 1-4 15" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        <svg className="margin-vine" viewBox="0 0 90 180" fill="none"><path d="M73 174C52 148 77 129 48 108S49 69 29 48 30 19 19 5M59 139c-17 1-22-10-22-10s15-5 22 10Zm-5-22c17-3 23-15 23-15s-15-4-23 15ZM43 98C27 94 23 84 23 84s15-2 20 14ZM42 77c14-5 17-16 17-16s-13-1-17 16ZM29 48C14 45 10 34 10 34s14-1 19 14Z" stroke="currentColor" strokeWidth="1" /><path d="M19 5c10 6 11 15 0 22C8 20 9 11 19 5Z" stroke="currentColor" /></svg>
       </div>
       <div className="story-features"><span><ShieldCheck /> 加密存储</span><span><RotateCw /> 自动同步</span><span><CalendarDays /> 日历订阅</span></div>
     </section>
 
     <section className="login-workspace">
+      <button className="icon-button login-theme-toggle" onClick={() => setThemeMode(resolved === "dark" ? "light" : "dark")} aria-label={resolved === "dark" ? "切换到浅色" : "切换到深色"}>{resolved === "dark" ? <Sun /> : <Moon />}</button>
       <div className="mobile-login-logo"><Logo /></div>
       <div className="login-box">
         {stage === "form" ? <>
@@ -165,7 +170,7 @@ export function Login({ onSuccess }: { onSuccess: (csrf: string) => void }) {
             <button role="tab" aria-selected={mode === "pwd"} onClick={() => switchMode("pwd")}><KeyRound /> 账号密码</button>
             <button role="tab" aria-selected={mode === "qr"} onClick={() => switchMode("qr")}><ScanLine /> 扫码登录</button>
           </div>
-          {mode === "pwd" ? <form onSubmit={submitLogin} className="login-form">
+          {mode === "pwd" ? <form id="nufe-login" onSubmit={submitLogin} className="login-form">
             <label className="field"><span>学号</span><input value={studentId} onChange={(e) => setStudentId(e.target.value)} placeholder="请输入你的学号" inputMode="numeric" autoComplete="username" maxLength={20} autoFocus /></label>
             <label className="field"><span>统一身份认证密码</span><div className="password-field"><input type={showPassword ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="请输入密码" autoComplete="current-password" maxLength={128} /><button type="button" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? "隐藏密码" : "显示密码"}>{showPassword ? <EyeOff /> : <Eye />}</button></div></label>
             <label className="check-row"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /><span>保存加密密码，登录态过期后自动续期 <small>（可选）</small></span></label>
@@ -180,7 +185,7 @@ export function Login({ onSuccess }: { onSuccess: (csrf: string) => void }) {
             <label className="check-row"><input type="checkbox" checked={keepLogin} onChange={(e) => setKeepLogin(e.target.checked)} /><span>保持登录 180 天 <small>（公共电脑请取消）</small></span></label>
             <label className="check-row terms"><input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} /><span>我已了解本站为非官方工具，自愿授权代登录并读取课表，且知悉可随时删除全部数据。</span></label>
           </div>
-          {mode === "pwd" && <button className="button primary full login-submit" disabled={!agree || busy} onClick={submitLogin}>{busy ? <Spinner /> : <LockKeyhole />} {busy ? "正在登录统一身份认证…" : "登录并同步课表"} {!busy && <ArrowRight />}</button>}
+          {mode === "pwd" && <button type="submit" form="nufe-login" className="button primary full login-submit" disabled={!agree || busy}>{busy ? <Spinner /> : <LockKeyhole />} {busy ? "正在登录统一身份认证…" : "登录并同步课表"} {!busy && <ArrowRight />}</button>}
           {error && <p className="form-error" role="alert">{error}</p>}
         </> : <div className="verification-step">
           <button className="back-link" onClick={back}><ArrowLeft /> 返回登录</button>
