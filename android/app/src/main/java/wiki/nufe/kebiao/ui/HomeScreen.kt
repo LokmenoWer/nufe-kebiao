@@ -423,7 +423,7 @@ private const val APP_WEEK_FONT_SCALE = 0.8f
 private const val APP_WEEK_NAME_LINES = 12
 
 /** 二次函数缓动：切换周视图时先把高度变化做得更明显，再自然收住。 */
-private val QuadraticEaseInOut = Easing { fraction ->
+internal val QuadraticEaseInOut = Easing { fraction ->
     if (fraction < 0.5f) {
         2f * fraction * fraction
     } else {

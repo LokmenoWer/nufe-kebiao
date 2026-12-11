@@ -96,6 +96,7 @@ internal fun AppRoot(
     var rhythmClock12h by remember { mutableStateOf(repo.rhythmClock12h) }
     var focusVpn by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    var selectionCreating by remember { mutableStateOf(false) }
     var notificationsOk by remember { mutableStateOf(Reminders.canNotify(context)) }
     var exactOk by remember {
         mutableStateOf(Build.VERSION.SDK_INT < 31 || exactAlarms?.canScheduleExactAlarms() == true)
@@ -368,6 +369,7 @@ internal fun AppRoot(
                             CourseSelectionScreen(
                                 onNeedHosting = { tab = Tab.Mine },
                                 onOpenVpnSettings = { focusVpn = true; tab = Tab.Mine },
+                                onCreatingChange = { selectionCreating = it },
                             )
                         }
                         Tab.Mine -> EnterUp {
@@ -417,7 +419,7 @@ internal fun AppRoot(
                         }
                     }
                 }
-                if (!(tab == Tab.Mine && showAbout)) {
+                if (!(tab == Tab.Mine && showAbout) && !(tab == Tab.CourseSelection && selectionCreating)) {
                     GlassNav(
                         tab,
                         { next ->
