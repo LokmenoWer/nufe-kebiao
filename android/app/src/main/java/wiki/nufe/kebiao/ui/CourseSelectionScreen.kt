@@ -2,6 +2,7 @@ package wiki.nufe.kebiao.ui
 
 import android.widget.Toast
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,20 +30,28 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -69,6 +78,11 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit, onOpenVpnSettings:
     var selectedTurn by remember { mutableStateOf<SelectionTurn?>(null) }
     var catalog by remember { mutableStateOf<SelectionCatalog?>(null) }
     var chosen by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var mode by remember { mutableStateOf("single") }
+    var swapOnDrag by remember { mutableStateOf(false) }
+    var draggingId by remember(selectedTurn?.id) { mutableStateOf<Int?>(null) }
+    var dragOffset by remember(selectedTurn?.id) { mutableFloatStateOf(0f) }
+    val choiceHeights = remember(selectedTurn?.id) { mutableStateMapOf<Int, Float>() }
     var query by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -114,8 +128,9 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit, onOpenVpnSettings:
         selectedTurn = turn
         catalog = null
         error = null
-        chosen = plans.firstOrNull { it.turnId == turn.id && it.status in setOf("scheduled", "failed", "running") }
-            ?.lessons?.map { it.id }.orEmpty()
+        val existing = plans.firstOrNull { it.turnId == turn.id && it.status in setOf("scheduled", "failed", "running", "monitoring") }
+        chosen = existing?.lessons?.map { it.id }.orEmpty()
+        mode = existing?.mode ?: if (turn.limitCount > 1) "multiple" else "single"
         scope.launch {
             loading = true
             try {
@@ -143,7 +158,7 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit, onOpenVpnSettings:
         saving = true
         scope.launch {
             try {
-                val plan = withContext(Dispatchers.IO) { CourseSelectionClient.save(context, turn, chosen) }
+                val plan = withContext(Dispatchers.IO) { CourseSelectionClient.save(context, turn, chosen, mode) }
                 plans = plans.filterNot { it.id == plan.id } + plan
                 toast("抢课计划已启用，服务器会到点自动执行")
             } catch (e: Exception) {
@@ -161,7 +176,7 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit, onOpenVpnSettings:
         if (!hosted) return@LaunchedEffect
         while (true) {
             delay(3000)
-            if (plans.any { it.status == "running" || (it.status == "scheduled" && it.nextAttemptAt != null) }) loadPlans()
+            if (plans.any { it.status in setOf("running", "monitoring") || (it.status == "scheduled" && it.nextAttemptAt != null) }) loadPlans()
         }
     }
 
@@ -294,35 +309,133 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit, onOpenVpnSettings:
         catalog?.let { data ->
             Spacer(Modifier.height(8.dp))
             SectionCard {
+                val existing = plans.firstOrNull { it.turnId == data.turn.id && it.status in setOf("running", "monitoring", "success") }
                 Text("设置志愿顺序", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(4.dp))
-                Hint("从第一志愿开始直接提交；未选中才尝试下一项，最多 10 项。")
                 Spacer(Modifier.height(12.dp))
+                SelectionModeSwitch(mode = mode, enabled = existing == null, onModeChange = { mode = it })
+                Spacer(Modifier.height(10.dp))
+                Hint(if (mode == "multiple") {
+                    "本批次最多选 ${data.turn.limitCount} 门，可排 1–10 个志愿。按顺序尝试，未选中就看下一项，达到限选门数即完成。"
+                } else {
+                    "按志愿顺序尝试，抢到 1 门即完成；未选中才尝试下一项。"
+                })
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("已排 ${chosen.size} / 10 个志愿", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f))
+                    TextButton(onClick = { swapOnDrag = !swapOnDrag }) {
+                        Text(if (swapOnDrag) "拖动：互换" else "拖动：插入", fontSize = 12.sp)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                if (chosen.isEmpty()) Hint("从下方课程列表加入志愿")
                 chosen.forEachIndexed { index, id ->
                     val lesson = data.lessons.firstOrNull { it.id == id }
                         ?: plans.flatMap { it.lessons }.firstOrNull { it.id == id }
                     if (lesson != null) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                contentColor = MaterialTheme.colorScheme.primary,
-                                shape = RoundedCornerShape(50),
-                            ) {
-                                Text("${index + 1}", fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                        val dragging = draggingId == id
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onSizeChanged { choiceHeights[id] = it.height.toFloat() }
+                                .zIndex(if (dragging) 1f else 0f)
+                                .graphicsLayer { translationY = if (dragging) dragOffset else 0f },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (dragging) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surface,
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (dragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                            ),
+                            shadowElevation = if (dragging) 8.dp else 0.dp,
+                        ) {
+                            Row(Modifier.padding(horizontal = 8.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "↕",
+                                    fontSize = 18.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .semantics { contentDescription = "拖拽调整志愿顺序" }
+                                        .pointerInput(id, existing == null) {
+                                            if (existing != null) return@pointerInput
+                                            val spacing = 6.dp.toPx()
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    draggingId = id
+                                                    dragOffset = 0f
+                                                },
+                                                onDragEnd = {
+                                                    val from = chosen.indexOf(id)
+                                                    var target = from
+                                                    var remaining = dragOffset
+                                                    while (from >= 0) {
+                                                        val direction = if (remaining > 0) 1 else -1
+                                                        val next = target + direction
+                                                        val neighbor = chosen.getOrNull(next) ?: break
+                                                        val distance = (choiceHeights[neighbor] ?: break) + spacing
+                                                        if (kotlin.math.abs(remaining) < distance / 2) break
+                                                        remaining -= direction * distance
+                                                        target = next
+                                                    }
+                                                    if (from >= 0 && target != from) {
+                                                        chosen = chosen.toMutableList().apply {
+                                                            if (swapOnDrag) {
+                                                                val source = this[from]
+                                                                this[from] = this[target]
+                                                                this[target] = source
+                                                            } else {
+                                                                removeAt(from)
+                                                                add(target, id)
+                                                            }
+                                                        }
+                                                    }
+                                                    draggingId = null
+                                                    dragOffset = 0f
+                                                },
+                                                onDragCancel = {
+                                                    draggingId = null
+                                                    dragOffset = 0f
+                                                },
+                                            ) { change, amount ->
+                                                change.consume()
+                                                dragOffset += amount.y
+                                            }
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 12.dp),
+                                )
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                    contentColor = MaterialTheme.colorScheme.primary,
+                                    shape = RoundedCornerShape(50),
+                                ) {
+                                    Text("${index + 1}", fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(lesson.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        lesson.teachers.joinToString("、").ifEmpty { "教师待定" },
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        listOf(lesson.code, lesson.courseName, lesson.time, lesson.campus).filter { it.isNotEmpty() }.joinToString(" · "),
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                TextButton(onClick = { moveChoice(index, -1) }, enabled = index > 0) { Text("↑") }
+                                TextButton(onClick = { moveChoice(index, 1) }, enabled = index < chosen.lastIndex) { Text("↓") }
+                                TextButton(onClick = { chosen = chosen.filterNot { it == id } }) { Text("移除") }
                             }
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(lesson.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(lesson.time, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            TextButton(onClick = { moveChoice(index, -1) }, enabled = index > 0) { Text("↑") }
-                            TextButton(onClick = { moveChoice(index, 1) }, enabled = index < chosen.lastIndex) { Text("↓") }
-                            TextButton(onClick = { chosen = chosen.filterNot { it == id } }) { Text("移除") }
                         }
                         Spacer(Modifier.height(6.dp))
                     }
                 }
-                val existing = plans.firstOrNull { it.turnId == data.turn.id && it.status in setOf("running", "success") }
                 Button(
                     onClick = ::save,
                     enabled = chosen.isNotEmpty() && !saving && existing == null,
@@ -363,7 +476,13 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit, onOpenVpnSettings:
         AlertDialog(
             onDismissRequest = { confirmRun = null },
             title = { Text("立即提交选课请求？") },
-            text = { Text("将从第一志愿“${plan.lessons.firstOrNull()?.name ?: "未设置"}”开始直接提交；未选中时按顺序尝试后续志愿。") },
+            text = {
+                Text(if (plan.mode == "multiple") {
+                    "将按 1–${plan.lessons.size} 志愿顺序尝试，达到本批次限选 ${plan.limitCount ?: plan.targetCount} 门即完成；已选中的志愿会保留。"
+                } else {
+                    "将从第一志愿“${plan.lessons.firstOrNull()?.name ?: "未设置"}”开始直接提交；未选中时按顺序尝试后续志愿。"
+                })
+            },
             confirmButton = {
                 TextButton(onClick = {
                     confirmRun = null
@@ -402,6 +521,37 @@ internal fun CourseSelectionScreen(onNeedHosting: () -> Unit, onOpenVpnSettings:
             },
             dismissButton = { TextButton(onClick = { confirmCancel = null }) { Text("保留") } },
         )
+    }
+}
+
+@Composable
+private fun SelectionModeSwitch(mode: String, enabled: Boolean, onModeChange: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("single" to "单门", "multiple" to "多门志愿").forEach { (value, label) ->
+            val active = mode == value
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+                ),
+            ) {
+                TextButton(
+                    onClick = { onModeChange(value) },
+                    enabled = enabled,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text(
+                        label,
+                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -448,11 +598,19 @@ private fun VpnShortcut(vpn: VpnClient.Status, onOpen: () -> Unit) {
 private fun SelectionPlanCard(plan: SelectionPlan, onRun: () -> Unit, onCancel: () -> Unit) {
     val now = System.currentTimeMillis() / 1000.0
     val canRun = plan.status in setOf("scheduled", "failed") && plan.startAt <= now && now <= plan.endAt
+    val selectedIds = plan.selectedLessonIds.toSet() + listOfNotNull(plan.selectedLessonId)
+    val status = when {
+        plan.mode == "multiple" && selectedIds.isNotEmpty() && plan.status in setOf("scheduled", "running") ->
+            "已选 ${selectedIds.size} / ${plan.limitCount ?: plan.targetCount} 门 · 继续"
+        plan.status == "failed" && selectedIds.isNotEmpty() -> "部分选中"
+        plan.status == "scheduled" && plan.nextAttemptAt != null -> "等待自动重试"
+        else -> selectionStatus(plan.status)
+    }
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(plan.turnName, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             Tag(
-                if (plan.status == "scheduled" && plan.nextAttemptAt != null) "等待自动重试" else selectionStatus(plan.status),
+                status,
                 if (plan.status == "failed") WarmOrange else MaterialTheme.colorScheme.primary,
             )
         }
@@ -465,9 +623,9 @@ private fun SelectionPlanCard(plan: SelectionPlan, onRun: () -> Unit, onCancel: 
         Spacer(Modifier.height(7.dp))
         plan.lessons.forEachIndexed { index, lesson ->
             Text(
-                "${index + 1}. ${lesson.name}" + if (lesson.id == plan.selectedLessonId) "（已选中）" else "",
+                "${index + 1}. ${lesson.name}" + if (lesson.id in selectedIds) "（已选中）" else "",
                 fontSize = 12.sp,
-                color = if (lesson.id == plan.selectedLessonId) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (lesson.id in selectedIds) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         if (plan.resultText.isNotEmpty()) {
@@ -478,11 +636,13 @@ private fun SelectionPlanCard(plan: SelectionPlan, onRun: () -> Unit, onCancel: 
             Spacer(Modifier.height(5.dp))
             Text(plan.lastError, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
         }
-        if (plan.status in setOf("scheduled", "failed")) {
+        if (plan.status in setOf("scheduled", "failed", "monitoring")) {
             Spacer(Modifier.height(8.dp))
             Row {
-                TextButton(onClick = onRun, enabled = canRun) { Text(if (plan.status == "failed") "重试" else "立即抢课") }
-                Spacer(Modifier.width(8.dp))
+                if (plan.status in setOf("scheduled", "failed")) {
+                    TextButton(onClick = onRun, enabled = canRun) { Text(if (plan.status == "failed") "重试" else "立即抢课") }
+                    Spacer(Modifier.width(8.dp))
+                }
                 TextButton(onClick = onCancel) { Text("取消计划") }
             }
         }
@@ -527,6 +687,7 @@ private fun SelectionLessonRow(lesson: SelectionLesson, rank: Int?, canAdd: Bool
 private fun selectionStatus(status: String) = when (status) {
     "scheduled" -> "待到点执行"
     "running" -> "正在抢课"
+    "monitoring" -> "监控第一志愿"
     "success" -> "选课成功"
     "failed" -> "执行失败"
     "cancelled" -> "已取消"

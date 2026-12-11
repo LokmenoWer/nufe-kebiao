@@ -14,7 +14,7 @@ from .config import PUBLIC_BASE_URL, ROOT
 
 TOKEN_PREFIX = "nsa_"
 TOKEN_RE = re.compile(r"nsa_[A-Za-z0-9_-]{40,50}")
-PLAN_FEATURES = {"multiple", "monitor_first", "auto_drop", "seat_swap"}
+PLAN_FEATURES = {"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap"}
 PLATFORMS = {
     "windows-amd64": ("selection-helper-windows-amd64.exe", "selection-helper.exe"),
     "macos-arm64": ("selection-helper-macos-arm64", "selection-helper"),
@@ -28,7 +28,7 @@ README = """南财课表本地抢课助手
 2. 保持 selection-helper.json 与程序在同一目录。
 3. Windows 双击 selection-helper.exe；macOS/Linux 可运行“启动助手.command”，或在终端进入本目录后执行 ./selection-helper。
 4. 程序运行期间会持续领取并执行你的抢课计划，关闭窗口即可停止。
-5. 普通计划停止后由服务器接管；自动退备选并抢第一志愿需重新运行本助手。全部目标完成或批次结束后可删除本目录。
+5. 普通计划停止后由服务器接管；自动退备选并抢第一志愿需重新运行本助手。达到限选门数或批次结束后可删除本目录。
 6. 只有你在网页明确授权后，助手才会在检测到第一志愿空位时退掉备选；未抢到会自动恢复备选，恢复失败会立即报错。
 
 注意：配置包含个人访问令牌，不要分享或上传。每次下载新配对包都会作废旧令牌。
@@ -160,7 +160,8 @@ def claim(uid: int, features: list[str] | None = None) -> dict:
             "monitoring": cs._monitoring(row),
             "recovery_lesson_id": row["recovery_lesson_id"],
             "selected_lesson_ids": sorted(cs._selected_ids(row)),
-            "mode": cs._mode(payload), "monitor_first": bool(payload.get("monitor_first")),
+            "mode": cs._mode(payload), "limit_count": payload.get("limit_count"),
+            "target_count": cs._target_count(payload), "monitor_first": bool(payload.get("monitor_first")),
             "auto_drop": bool(payload.get("auto_drop")), "lessons": payload.get("lessons") or [],
         },
         "cookies": cookies,

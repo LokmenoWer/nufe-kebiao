@@ -12,6 +12,7 @@ data class SelectionTurn(
     val endAt: Double,
     val startText: String,
     val rules: List<String>,
+    val limitCount: Int,
 ) {
     companion object {
         fun parse(raw: JSONObject) = SelectionTurn(
@@ -22,6 +23,7 @@ data class SelectionTurn(
             endAt = raw.optDouble("end_at"),
             startText = raw.optText("start_text"),
             rules = raw.optJSONArray("rules")?.let { array -> List(array.length()) { array.optString(it) } }.orEmpty(),
+            limitCount = raw.optInt("limit_count", 1).coerceAtLeast(1),
         )
     }
 }
@@ -61,6 +63,10 @@ data class SelectionPlan(
     val status: String,
     val attempts: Int,
     val selectedLessonId: Int?,
+    val selectedLessonIds: List<Int>,
+    val mode: String,
+    val limitCount: Int?,
+    val targetCount: Int,
     val resultText: String,
     val lastError: String,
     val nextAttemptAt: Double?,
@@ -71,6 +77,10 @@ data class SelectionPlan(
             val lessons = raw.optJSONArray("lessons")?.let { array ->
                 List(array.length()) { SelectionLesson.parse(array.getJSONObject(it)) }
             }.orEmpty()
+            val selectedLessonId = if (raw.isNull("selected_lesson_id")) null else raw.optInt("selected_lesson_id")
+            val selectedLessonIds = raw.optJSONArray("selected_lesson_ids")?.let { array ->
+                List(array.length()) { array.getInt(it) }
+            } ?: listOfNotNull(selectedLessonId)
             return SelectionPlan(
                 id = raw.getInt("id"),
                 turnId = raw.getInt("turn_id"),
@@ -79,7 +89,11 @@ data class SelectionPlan(
                 endAt = raw.optDouble("end_at"),
                 status = raw.optText("status"),
                 attempts = raw.optInt("attempts"),
-                selectedLessonId = if (raw.isNull("selected_lesson_id")) null else raw.optInt("selected_lesson_id"),
+                selectedLessonId = selectedLessonId,
+                selectedLessonIds = selectedLessonIds,
+                mode = if (raw.optString("mode") == "multiple") "multiple" else "single",
+                limitCount = if (raw.has("limit_count") && !raw.isNull("limit_count")) raw.optInt("limit_count") else null,
+                targetCount = raw.optInt("target_count", 1).coerceAtLeast(1),
                 resultText = raw.optText("result_text"),
                 lastError = raw.optText("last_error"),
                 nextAttemptAt = if (raw.isNull("next_attempt_at")) null else raw.optDouble("next_attempt_at"),

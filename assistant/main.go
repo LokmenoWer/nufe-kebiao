@@ -67,6 +67,8 @@ type Plan struct {
 	RecoveryLessonID  *int     `json:"recovery_lesson_id"`
 	SelectedLessonIDs []int    `json:"selected_lesson_ids"`
 	Mode              string   `json:"mode"`
+	LimitCount        *int     `json:"limit_count"`
+	TargetCount       int      `json:"target_count"`
 	MonitorFirst      bool     `json:"monitor_first"`
 	AutoDrop          bool     `json:"auto_drop"`
 	Lessons           []Lesson `json:"lessons"`
@@ -193,7 +195,7 @@ func (w *Worker) run(ctx context.Context) {
 	for {
 		for active < w.config.Workers && ctx.Err() == nil {
 			var claim Claim
-			err := w.rpc("claim", map[string]any{"features": []string{"multiple", "monitor_first", "auto_drop", "seat_swap"}}, &claim)
+			err := w.rpc("claim", map[string]any{"features": []string{"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap"}}, &claim)
 			if err != nil {
 				w.log.Printf("领取计划失败：%v", err)
 				time.Sleep(time.Second)
@@ -557,14 +559,17 @@ func (s *School) reportSelected(selected map[int]bool, requestID string) (bool, 
 			return true, nil
 		}
 	}
-	complete := len(s.plan.Lessons) > 0
-	for _, lesson := range s.plan.Lessons {
-		if s.plan.Mode == "multiple" && !selected[lesson.ID] {
-			complete = false
+	complete := false
+	if s.plan.Mode == "multiple" {
+		target := s.plan.TargetCount
+		if s.plan.LimitCount != nil && *s.plan.LimitCount > 0 {
+			target = *s.plan.LimitCount
 		}
-	}
-	if s.plan.Mode != "multiple" {
-		complete = false
+		if target <= 0 {
+			target = len(s.plan.Lessons)
+		}
+		complete = len(s.plan.Lessons) > 0 && len(selected) >= target
+	} else {
 		for _, lesson := range s.plan.Lessons {
 			if selected[lesson.ID] && (lesson.ID == s.plan.Lessons[0].ID || !s.plan.MonitorFirst) {
 				complete = true

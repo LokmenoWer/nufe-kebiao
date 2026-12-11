@@ -22,8 +22,8 @@ object CourseSelectionClient {
     fun lessons(context: Context, turn: SelectionTurn): SelectionCatalog =
         parseCatalog(turn, request(context, "/mobile/me/course-selection/turns/${turn.id}/lessons?student_id=${turn.studentId}", "GET"))
 
-    fun save(context: Context, turn: SelectionTurn, lessonIds: List<Int>): SelectionPlan {
-        val body = buildSaveBody(turn, lessonIds)
+    fun save(context: Context, turn: SelectionTurn, lessonIds: List<Int>, mode: String = "single"): SelectionPlan {
+        val body = buildSaveBody(turn, lessonIds, mode)
         return SelectionPlan.parse(request(context, "/mobile/me/course-selection/plans", "POST", body))
     }
 
@@ -49,10 +49,11 @@ object CourseSelectionClient {
         return SelectionCatalog(turn, lessons, body.optInt("total"), body.optBoolean("truncated"))
     }
 
-    internal fun buildSaveBody(turn: SelectionTurn, lessonIds: List<Int>): JSONObject {
+    internal fun buildSaveBody(turn: SelectionTurn, lessonIds: List<Int>, mode: String = "single"): JSONObject {
         val ids = JSONArray()
         lessonIds.forEach(ids::put)
         return JSONObject().put("student_id", turn.studentId).put("turn_id", turn.id).put("lesson_ids", ids)
+            .put("mode", if (mode == "multiple") "multiple" else "single")
     }
 
     internal fun parsePlans(body: JSONObject): List<SelectionPlan> =

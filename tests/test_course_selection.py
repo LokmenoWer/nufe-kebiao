@@ -120,20 +120,24 @@ def test_save_plan_rejects_unknown_duplicate_and_already_selected(uid, monkeypat
         cs.save_plan(uid, 122385, 1321, [118784, 118784])
 
 
-def test_save_multiple_courses_validates_turn_limit(uid, monkeypatch):
+def test_save_multiple_courses_allows_more_preferences_than_turn_limit(uid, monkeypatch):
     _mock_catalog(monkeypatch)
-    with pytest.raises(cs.SelectionError, match="最多可选 1 门"):
-        cs.save_plan(uid, 122385, 1321, [118785, 118784], mode="multiple")
+    plan = cs.save_plan(uid, 122385, 1321, [118785, 118784], mode="multiple")
+    assert plan["mode"] == "multiple"
+    assert plan["limit_count"] == 1 and plan["target_count"] == 1
+    assert plan["monitor_first"] is False
+    assert cs._required_features(cs._payload(db.connect().execute(
+        "SELECT * FROM selection_plans WHERE id=?", (plan["id"],)).fetchone())) == {"multiple", "preference_limit"}
+    with pytest.raises(cs.SelectionError, match="仅支持单门"):
+        cs.save_plan(uid, 122385, 1321, [118785], mode="multiple", monitor_first=True)
+
     turn = {
         "id": 1321, "name": "多门选课", "start_at": NOW + 3600, "end_at": NOW + 7200,
         "virtual_wallet": False, "limit_count": 2,
     }
     monkeypatch.setattr(cs, "_turn", lambda *args: turn)
     plan = cs.save_plan(uid, 122385, 1321, [118785, 118784], mode="multiple")
-    assert plan["mode"] == "multiple"
-    assert plan["monitor_first"] is False
-    with pytest.raises(cs.SelectionError, match="不包含备选"):
-        cs.save_plan(uid, 122385, 1321, [118785], mode="multiple", monitor_first=True)
+    assert plan["limit_count"] == 2 and plan["target_count"] == 2
 
 
 def test_auto_drop_requires_explicit_consistent_authorization(uid, monkeypatch):
@@ -182,12 +186,17 @@ def test_submit_uses_final_add_request_without_predicate(monkeypatch):
     }
 
 
-def _running_plan(uid, monkeypatch, mode="single", monitor_first=False, auto_drop=False):
-    payload = {"turn_name": "体育2选课", "mode": mode, "monitor_first": monitor_first,
-               "auto_drop": auto_drop, "lessons": [
+def _running_plan(uid, monkeypatch, mode="single", monitor_first=False, auto_drop=False, target_count=None,
+                  lesson_count=2):
+    lessons = [
         {"id": 1, "name": "瑜伽2", "request": {"lessonAssoc": 1, "virtualCost": None, "scheduleGroupAssoc": 11}},
         {"id": 2, "name": "网球2", "request": {"lessonAssoc": 2, "virtualCost": None, "scheduleGroupAssoc": 22}},
-    ]}
+        {"id": 3, "name": "游泳2", "request": {"lessonAssoc": 3, "virtualCost": None, "scheduleGroupAssoc": 33}},
+    ][:lesson_count]
+    payload = {"turn_name": "体育2选课", "mode": mode, "monitor_first": monitor_first,
+               "auto_drop": auto_drop, "lessons": lessons}
+    if target_count is not None:
+        payload.update(limit_count=target_count, target_count=target_count)
     with db.tx() as c:
         plan_id = c.execute("""INSERT INTO selection_plans(
             user_id,student_assoc,turn_id,semester_id,start_at,end_at,payload_json,status,attempts,created_at,updated_at)
@@ -244,6 +253,25 @@ def test_multiple_courses_resume_only_unselected(uid, monkeypatch):
     assert cs._selected_ids(fresh) == {1, 2}
     assert cs._plan(fresh)["selected_lesson_ids"] == [1, 2]
     assert submissions == [1, 2, 1]
+
+
+def test_multiple_courses_can_succeed_on_second_and_third_preferences(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch, mode="multiple", target_count=2, lesson_count=3)
+    submissions = []
+    results = iter([
+        {"success": False, "errorMessage": "教学班人数已满"},
+        {"success": True},
+        {"success": True},
+        {"success": True},
+    ])
+    monkeypatch.setattr(cs, "_submit", lambda *args: submissions.append(args[4]["lessonAssoc"]) or f"req-{len(submissions)}")
+    monkeypatch.setattr(cs, "_wait_result", lambda *args: next(results))
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "success"
+    assert cs._selected_ids(fresh) == {2, 3}
+    assert submissions == [1, 2, 3]
+    assert cs._plan(fresh)["selected_lesson_ids"] == [2, 3]
 
 
 def test_multiple_reconcile_preserves_other_pending_request(uid, monkeypatch):

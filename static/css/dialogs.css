@@ -394,6 +394,7 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .selection-setup { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
 .selection-setup-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .selection-setup-head h3 { font-size: 14px; }
+.selection-mode-note { padding: 10px 18px 0; color: var(--text-3); font-size: 11px; line-height: 1.6; }
 .selection-mode { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--surface-2); }
 .selection-mode button { min-width: 48px; padding: 5px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font-size: 11px; }
 .selection-mode button.is-active { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgb(0 0 0 / 8%); }
@@ -420,6 +421,8 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .selection-section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 11px; }
 .selection-section-head h3 { font-size: 13px; }
 .selection-section-count { color: var(--text-3); font-size: 10px; }
+.selection-drag-options { display: flex; align-items: center; gap: 6px; }
+.selection-drag-mode { padding-inline: 6px; font-size: 10px; }
 .selection-lessons { display: grid; gap: 7px; max-height: 445px; padding-right: 3px; overflow-y: auto; }
 .selection-lesson { display: flex; align-items: center; gap: 12px; padding: 11px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); transition: border-color 0.15s, background 0.15s; }
 .selection-lesson:hover { border-color: color-mix(in srgb, var(--accent) 28%, var(--line)); }
@@ -440,10 +443,19 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
 .selection-monitor small { margin-left: auto; color: var(--text-3); font-size: 10px; }
 .selection-monitor-note { color: var(--text-3); font-size: 10px; line-height: 1.5; }
 .selection-chosen { display: grid; gap: 7px; max-height: 340px; overflow-y: auto; }
-.selection-choice { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
+.selection-choice { position: relative; display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); cursor: grab; user-select: none; }
+.selection-choice:active { cursor: grabbing; }
+.selection-choice.is-dragging { opacity: 0.45; }
+.selection-choice.is-drop-before { box-shadow: 0 -2px 0 var(--accent); }
+.selection-choice.is-drop-after { box-shadow: 0 2px 0 var(--accent); }
+.selection-choice.is-drop-swap { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.selection-drag-handle { flex: none; color: var(--text-3); font-size: 15px; user-select: none; }
 .selection-rank { display: grid; place-items: center; flex: none; width: 25px; height: 25px; border-radius: 7px; background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: 750; }
 .selection-choice-name { display: grid; flex: 1; gap: 1px; min-width: 0; }
 .selection-choice-name strong { overflow: hidden; font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.selection-choice-title { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.selection-choice-code { flex: none; color: var(--text-3); font-size: 9px; }
+.selection-choice-teacher { overflow: hidden; color: var(--text-2); font-size: 10px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .selection-choice-name .hint { overflow: hidden; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .selection-choice-actions { display: flex; flex: none; }
 .selection-choice-actions .btn { width: 25px; min-height: 26px; padding: 0; }
@@ -493,6 +505,7 @@ dialog[open] { animation: modal-in 0.16s ease-out; }
   .selection-plan-title .btn { flex: 1; }
   .selection-plan-lessons { grid-template-columns: 1fr; }
   .selection-setup-head { padding: 14px; }
+  .selection-mode-note { padding: 10px 14px 0; }
   .selection-turn-row { padding: 14px 14px 10px; }
   .selection-turn-meta { padding: 0 14px 12px; }
   .selection-columns { grid-template-columns: 1fr; }

@@ -10,10 +10,11 @@ class CourseSelectionModelsTest {
     @Test fun parsesTurnAndLessonFromServerShape() {
         val turn = SelectionTurn.parse(JSONObject("""
             {"id":1321,"student_id":122385,"name":"体育2选课","start_at":1781000000.0,
-             "end_at":1781100000.0,"start_text":"明天 12:30","rules":["不允许时间冲突"]}
+             "end_at":1781100000.0,"start_text":"明天 12:30","rules":["不允许时间冲突"],"limit_count":2}
         """.trimIndent()))
         assertEquals(1321, turn.id)
         assertEquals(listOf("不允许时间冲突"), turn.rules)
+        assertEquals(2, turn.limitCount)
         val lesson = SelectionLesson.parse(JSONObject("""
             {"id":118785,"code":"62A1640.014","name":"瑜伽2","course_name":"体育2",
              "teachers":["马老师"],"time":"星期三 3~4节","campus":"仙林校区","limit_count":34,"selected":false}
@@ -27,10 +28,15 @@ class CourseSelectionModelsTest {
         val plan = SelectionPlan.parse(JSONObject("""
             {"id":9,"turn_id":1321,"turn_name":"体育2选课","start_at":1781000000.0,
              "end_at":1781100000.0,"status":"success","attempts":1,"selected_lesson_id":null,
+             "selected_lesson_ids":[2,3],"mode":"multiple","limit_count":2,"target_count":2,
              "result_text":null,"last_error":null,"lessons":[]}
         """.trimIndent()))
         assertEquals("success", plan.status)
         assertNull(plan.selectedLessonId)
+        assertEquals(listOf(2, 3), plan.selectedLessonIds)
+        assertEquals("multiple", plan.mode)
+        assertEquals(2, plan.limitCount)
+        assertEquals(2, plan.targetCount)
         assertEquals("", plan.resultText)
         assertEquals("", plan.lastError)
         assertNull(plan.nextAttemptAt)
@@ -48,7 +54,8 @@ class CourseSelectionModelsTest {
                   "start_at": 1781000000.0,
                   "end_at": 1781100000.0,
                   "start_text": "今天 12:30",
-                  "rules": ["限选2门", "不允许时间冲突"]
+                  "rules": ["限选2门", "不允许时间冲突"],
+                  "limit_count": 2
                 }
               ],
               "plans": [
@@ -61,6 +68,10 @@ class CourseSelectionModelsTest {
                   "status": "scheduled",
                   "attempts": 0,
                   "selected_lesson_id": null,
+                  "selected_lesson_ids": [],
+                  "mode": "multiple",
+                  "limit_count": 2,
+                  "target_count": 2,
                   "result_text": "",
                   "last_error": "",
                   "lessons": [
@@ -87,7 +98,9 @@ class CourseSelectionModelsTest {
         val turn = overview.turns.single()
         assertEquals(2001, turn.id)
         assertEquals(2, turn.rules.size)
+        assertEquals(2, turn.limitCount)
         assertEquals("scheduled", overview.plans.single().status)
+        assertEquals("multiple", overview.plans.single().mode)
 
         val catalogJson = JSONObject("""
             {
@@ -127,7 +140,8 @@ class CourseSelectionModelsTest {
         assertNull(catalog.lessons[1].limitCount)
         assertTrue(catalog.lessons[1].selected)
 
-        val savePayload = CourseSelectionClient.buildSaveBody(turn, listOf(3001, 3002))
+        val savePayload = CourseSelectionClient.buildSaveBody(turn, listOf(3001, 3002), "multiple")
+        assertEquals("multiple", savePayload.getString("mode"))
         assertEquals(122385, savePayload.getInt("student_id"))
         assertEquals(2001, savePayload.getInt("turn_id"))
         assertEquals(listOf(3001, 3002), List(2) { savePayload.getJSONArray("lesson_ids").getInt(it) })

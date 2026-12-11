@@ -261,6 +261,30 @@ func TestSchoolRunMultipleCoursesResumesOnlyRemaining(t *testing.T) {
 	}
 }
 
+func TestSchoolReportSelectedHonorsTurnLimit(t *testing.T) {
+	reports := 0
+	rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/assistant/finish" {
+			reports++
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"continue":false}`))
+	}))
+	defer rpcServer.Close()
+	worker := &Worker{
+		config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000},
+		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6),
+	}
+	plan := &Plan{ID: 9, Mode: "multiple", LimitCount: testLimit(2), TargetCount: 2, SelectedLessonIDs: []int{2, 3}, Lessons: []Lesson{
+		{ID: 1, Name: "瑜伽2"}, {ID: 2, Name: "网球2"}, {ID: 3, Name: "游泳2"},
+	}}
+	school := &School{worker: worker, plan: plan}
+	stop, err := school.reportSelected(map[int]bool{2: true, 3: true}, "")
+	if err != nil || !stop || reports != 1 {
+		t.Fatalf("limit completion was not reported: stop=%v reports=%d err=%v", stop, reports, err)
+	}
+}
+
 func TestSchoolRunMonitorsFirstChoiceAfterFallback(t *testing.T) {
 	var mu sync.Mutex
 	submissions := []int{}

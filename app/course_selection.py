@@ -319,10 +319,19 @@ def _mode(payload: dict) -> str:
     return "multiple" if payload.get("mode") == "multiple" else "single"
 
 
+def _target_count(payload: dict) -> int:
+    value = payload.get("target_count")
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return max(1, len(payload.get("lessons") or []))
+
+
 def _required_features(payload: dict) -> set[str]:
     required = set()
     if _mode(payload) == "multiple":
         required.add("multiple")
+        if "target_count" in payload:
+            required.add("preference_limit")
     if payload.get("auto_drop"):
         required.add("seat_swap")
     elif payload.get("monitor_first"):
@@ -364,6 +373,8 @@ def _plan(row, payload: dict | None = None) -> dict:
         "selected_lesson_ids": [lesson["id"] for lesson in data.get("lessons") or []
                                 if lesson["id"] in _selected_ids(row)],
         "mode": _mode(data),
+        "limit_count": data.get("limit_count") if _mode(data) == "multiple" else None,
+        "target_count": _target_count(data) if _mode(data) == "multiple" else 1,
         "monitor_first": bool(data.get("monitor_first")),
         "auto_drop": bool(data.get("auto_drop")),
         "monitor_started": bool(row["monitor_started"]),
@@ -400,7 +411,7 @@ def save_plan(uid: int, student_id: int, turn_id: int, lesson_ids: list[int],
     if auto_drop and not monitor_first:
         raise SelectionError("自动退课授权与第一志愿监控状态不一致")
     if mode == "multiple" and monitor_first:
-        raise SelectionError("多门课程模式不包含备选志愿")
+        raise SelectionError("第一志愿换课监控仅支持单门模式")
     if not 1 <= len(lesson_ids) <= 10 or len(set(lesson_ids)) != len(lesson_ids):
         raise SelectionError("请选择 1–10 门不重复课程")
     session = _session(uid)
@@ -413,9 +424,13 @@ def save_plan(uid: int, student_id: int, turn_id: int, lesson_ids: list[int],
         raise SelectionError("这个选课批次已经结束")
     if turn["virtual_wallet"]:
         raise SelectionError("该批次需要积分竞价，请前往学校选课系统操作")
-    if mode == "multiple" and turn["limit_count"] > 0 and len(lesson_ids) > turn["limit_count"]:
-        raise SelectionError(f"本批次最多可选 {turn['limit_count']} 门课程")
     catalog = _lessons(session, token, student_id, turn_id)
+    limit_count = max(1, turn["limit_count"]) if mode == "multiple" else None
+    target_count = 1
+    if mode == "multiple":
+        target_count = limit_count - len(catalog["selected_lesson_ids"])
+        if target_count <= 0:
+            raise SelectionError(f"本批次已选满 {limit_count} 门课程，无需重复抢课")
     by_id = {x["id"]: x for x in catalog["lessons"]}
     chosen = []
     for lesson_id in lesson_ids:
@@ -438,6 +453,7 @@ def save_plan(uid: int, student_id: int, turn_id: int, lesson_ids: list[int],
         raise SelectionError("最多设置 10 门课程")
     now = db.now()
     payload = {"turn_name": turn["name"], "lessons": chosen, "mode": mode,
+               "limit_count": limit_count, "target_count": target_count,
                "monitor_first": bool(monitor_first), "auto_drop": bool(auto_drop)}
     existing = db.connect().execute("SELECT status,pending_request_id FROM selection_plans WHERE user_id=? AND turn_id=?",
                                     (uid, turn_id)).fetchone()
@@ -755,8 +771,7 @@ def _record_success(row, lesson: dict, request_id=None) -> str:
         _record_event(plan_id, "result", "success", lesson_id=lesson["id"], message="选课成功",
                       request_id=request_id if request_id is not None else row["pending_request_id"])
     if _mode(payload) == "multiple":
-        done = all(item["id"] in selected for item in lessons)
-        status = "success" if done else "running"
+        status = "success" if len(selected) >= _target_count(payload) else "running"
     elif lessons and lessons[0]["id"] in selected:
         status = "success"
     elif payload.get("monitor_first"):
