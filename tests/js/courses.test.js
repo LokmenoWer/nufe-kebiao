@@ -13,7 +13,7 @@ import {
   lessonsOfWeek,
   maxWeekOf,
   unitTimeMap,
-} from "../../static/js/courses.js";
+} from "../../web/src/lib/courses.js";
 
 function activity(overrides = {}) {
   return {

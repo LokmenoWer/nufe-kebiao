@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildHash, parseHash } from "../../static/js/hash.js";
+import { buildHash, parseHash } from "../../web/src/lib/hash.js";
 
 test("解析完整的 hash", () => {
   assert.deepEqual(parseHash("#sem=161&w=8&view=day&d=3"), {

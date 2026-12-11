@@ -211,7 +211,7 @@ WIDGET_UPLOAD_MAX = 4 * 1024 * 1024
 
 @app.middleware("http")
 async def security_mw(request: Request, call_next):
-    if request.url.path in ("/static/index.html", "/static/admin.html"):
+    if request.url.path in ("/static/index.html", "/static/dist/index.html", "/static/admin.html"):
         # 模板里的 {{v}} 只应由 / 渲染，避免通过静态目录拿到未替换的版本
         return PlainTextResponse("Not Found", status_code=404)
     if FORCE_HTTPS and request.url.scheme != "https":
@@ -1354,15 +1354,9 @@ def _asset_version() -> str:
 
 
 def _render_index() -> str:
-    # 每次读模板（几 KB）但内容哈希按 mtime 缓存：本地改前端不用重启服务
-    html = (STATIC / "index.html").read_text("utf-8")
-    base = f"assets/{_asset_version()}"
-    # 一次列出全部模块，浏览器并行下载，不用等上一层 import 解析完才发现下一层
-    preload = "\n  ".join(
-        f'<link rel="modulepreload" href="{base}/{p.relative_to(STATIC).as_posix()}">'
-        for p in _static_files() if p.suffix == ".js" and p.relative_to(STATIC).parts[:1] == ("js",)
-        and p.name not in ("theme-init.js", "main.js"))
-    return html.replace("{{modulepreload}}", preload).replace("{{assets}}", base)
+    # Vite 产物自带内容哈希；外层版本路径继续保证部署前后的整套资源缓存一致。
+    html = (STATIC / "dist" / "index.html").read_text("utf-8")
+    return html.replace("/static/dist/", f"/assets/{_asset_version()}/dist/")
 
 
 @app.get("/")

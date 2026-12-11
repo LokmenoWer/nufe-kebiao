@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { reorderChoiceIds } from "../../static/js/views/course-selection.js";
+import { reorderChoiceIds } from "../../web/src/lib/selection.js";
 
 test("拖拽插入支持目标前后落点", () => {
   assert.deepEqual(reorderChoiceIds(["A", "B", "C", "D"], "A", "C", false, "insert"), ["B", "A", "C", "D"]);

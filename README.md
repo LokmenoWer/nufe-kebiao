@@ -4,7 +4,7 @@
 
 **南财课表**是面向南京财经大学学生的非官方课表工具。使用学校统一身份认证账号登录即可自动同步教务系统课表，无需手动录入。
 
-本项目后端基于 `FastAPI`，前端采用无构建步骤、无框架依赖的原生 `ES Modules`：后端代登录统一身份认证（CAS）抓取教务课表并定时同步，前端按真实时间渲染周视图与日视图，并提供实时上课进度、`.ics` 日历订阅、邮件变动通知、iOS Scriptable 桌面小组件及安卓桌面小组件 App。
+本项目后端基于 `FastAPI`，前端采用 `React 19 + TypeScript + Vite`：后端代登录统一身份认证（CAS）抓取教务课表并定时同步，前端按真实时间渲染周视图与日视图，并提供实时上课进度、可切换的现代 / 手绘双视觉界面、`.ics` 日历订阅、邮件变动通知、iOS Scriptable 桌面小组件及安卓桌面小组件 App。
 
 > 本项目为非官方第三方工具，与南京财经大学无隶属关系。代登录可能受学校信息系统使用条款约束，部署和使用前请自行评估。
 
@@ -15,7 +15,7 @@
 - **学校官方 VPN 通道**：学校限制内网访问时，用户可在网页“设置 → 学校 VPN”或安卓 App“我的 → 学校 VPN”中单独登录[学校官方 EasyConnect](https://vpn.nufe.edu.cn/portal)；抢课页仅显示当前通道状态并提供设置快捷入口，此后日常课表刷新、登录态保活、CAS 续期以及批次查询、志愿保存、到点提交与结果查询，全部经该用户的独立 EasyConnect 隧道转发；可显式启停，停用恢复直连，退出会删除 VPN 会话。VPN 密码仅用于当次登录、绝不落库，服务器只加密保存 VPN Cookie。
 - **两种登录方式**：支持账号密码登录与学校统一身份认证扫码登录。学校的人机验证（图形验证码、滑块拼图）先由纯 Python 求解器自动识别，识别失败时转交用户本人完成；老账号跨浏览器复用已信任的服务器设备指纹以减少短信二次认证，学校仍要求二次认证（短信、动态口令）时由用户本人完成。
 - **周视图 + 日视图**：提供当前时间线、上课实时进度、下一节课提示、回到本周及按周/日深链接；移动端周视图支持横向滚动，时间轴固定在左侧。
-- **原生现代前端**：基于无构建步骤的 ES Modules，采用原生 `dialog` / `popover` / `color-mix`，支持浅色、深色与跟随系统主题，移动端配备底部抽屉式设置页。
+- **现代双主题前端**：基于 React、TypeScript 与 Vite，从零设计的响应式界面支持现代简约与手绘手帐两套独立视觉语言；另支持浅色、深色与跟随系统主题，桌面侧边导航与移动端底部导航自适应切换。
 - **动态后台刷新**：不设固定时段和统一间隔，按用户活跃度与近期课表变动动态计算基础刷新间隔，并在每节课课前 30 分钟（出门前检查点）再次向教务系统确认；同班同学发现调课（含补课、加课）时优先联动刷新，同一节课已有同学刚确认过则跳过重复请求；全站请求预算随学校服务器响应自动伸缩，失败时按指数退避重试；登录态过期、需要验证码或二次认证时会在页面顶部提示并暂停自动重试。
 - **登录态保活**：教务系统会话闲置约半小时即过期，且扫码登录获取的统一身份认证会话为短期会话（无“记住我”），因此后台默认每 20 分钟（`SSO_KEEPALIVE_MINUTES`）自动访问一次认证中心与教务系统以维持登录态；预算紧张时优先保障扫码登录及未保存密码的用户（处于失败退避期仍继续保活，超过 `SSO_KEEPALIVE_IDLE_DAYS` 即 14 天未访问本站则暂停保活），且仅使用刷新剩余预算。扫码登录用户在课表页顶部可查看保活说明（可关闭），当认证中心登录态失效时会收到常驻提醒，设置页也会实时展示登录保活状态。
 - **邮件通知**（可选）：绑定邮箱后，当后台自动刷新暂停（需重新登录或填写验证码）、连续刷新失败或检测到课表变动时自动发送邮件提醒；两类提醒可独立开关。
@@ -27,7 +27,7 @@
 
 ## 快速开始
 
-环境要求：Python 3.10+。
+环境要求：Python 3.10+；前端开发或重新构建需要 Node.js 20+（仓库已包含构建产物，仅运行服务时不需要 Node）。
 
 ```bash
 uv venv .venv && uv pip install -p .venv -r requirements.txt
@@ -49,6 +49,8 @@ cp .env.example .env    # 填写 APP_SECRET_KEY（生成密钥的命令见 .env.
 
 ### 2. 启动 Web 服务
 
+修改 `web/` 源码后先运行 `npm ci && npm run build`；直接使用仓库自带产物时可跳过：
+
 ```bash
 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers
 # Windows: .venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000 --proxy-headers
@@ -69,7 +71,8 @@ cp .env.example .env    # 填写 APP_SECRET_KEY（生成密钥的命令见 .env.
 
 ```bash
 .venv/bin/python -m pytest -q        # 后端 / API 测试（上游请求全部打桩）
-node --test tests/js/*.test.js       # 前端纯逻辑测试（Node 20+，无需安装 npm 依赖；Windows 相同）
+npm test                           # 前端纯逻辑测试（Node 20+）
+npm run typecheck && npm run build # TypeScript 检查与生产构建
 uv pip install -p .venv ruff         # 可选：Python 静态检查
 .venv/bin/ruff check app tests scripts
 # Windows: .venv\Scripts\python.exe -m pytest -q
@@ -80,38 +83,36 @@ uv pip install -p .venv ruff         # 可选：Python 静态检查
 
 ## 前端架构
 
-前端位于 `static/` 目录，**无需打包构建、无需 Node 运行时**，部署时随 Python 代码一同同步即可：
+学生端源码位于 `web/`，采用 React 19、TypeScript 与 Vite；构建产物位于 `static/dist/` 并随项目部署，服务器运行时不需要 Node：
 
 ```
+web/
+  index.html             # Vite 页面入口
+  public/theme-init.js   # 首屏前恢复主题，避免闪烁
+  src/
+    main.tsx App.tsx     # 应用入口、会话恢复与工作区导航
+    api.ts types.ts      # CSRF / 超时 / 401 处理与 API 类型
+    theme.tsx            # 现代 / 手绘与浅色 / 深色主题
+    components/          # 弹窗、反馈、滑块验证、VPN 等共享组件
+    pages/               # 登录、课表、抢课、同步订阅、设置
+    lib/                 # 日期、课程、重叠布局、深链接等纯函数
+    styles*.css          # 设计令牌、功能页与手绘视觉系统
 static/
-  index.html          # 页面模板（{{assets}} / {{modulepreload}} 由后端注入）
-  css/
-    tokens.css        # 颜色、圆角、阴影设计令牌与深色主题
-    base.css          # 基础重置、按钮、表单、提示条、骨架屏
-    layout.css        # 顶栏、登录页、工具栏、页脚
-    timetable.css     # 周视图网格、日视图、移动端横向滚动
-    dialogs.css       # 确认弹窗、课程详情、设置抽屉
-  js/
-    main.js           # 会话恢复、登录页与课表页切换
-    api.js            # CSRF 令牌、错误提示、超时控制、401 处理
-    dom.js icons.js    # 无 innerHTML 的 DOM 构造工具与内联 SVG 图标
-    time.js courses.js overlap.js hash.js store.js theme.js
-    components/       # toast / dialog / slider-captcha
-    views/            # login / timetable / settings（含邮件、小组件、安卓子模块）
+  dist/                  # Vite 构建产物（带内容哈希）
+  admin/                 # 独立服务器管理页
 ```
+
+开发时先运行 `npm ci`，然后可用 `npm run dev` 启动 Vite（默认代理到 `127.0.0.1:8765` 演示服务器）；`npm run build` 完成 TypeScript 检查与生产构建，`npm test` 运行纯函数测试。
 
 设计要点：
 
-- **CSP 友好**：页面无任何内联脚本或内联样式，所有 DOM 节点均通过 `textContent` / `setAttribute` 构建；服务端 CSP 额外启用 `require-trusted-types-for 'script'`。
-- **免构建内容哈希与长缓存**：访问 `/` 时动态渲染 `index.html`，静态资源路径重写为 `assets/<static/ 全部资源内容哈希>/…`。由于版本号位于路径前缀中，ES 模块间的相对 `import` 会自动携带同一版本前缀，全套 CSS/JS 均设置 `max-age=1年, immutable`，二次访问无需重复请求；页面同时注入全量 `modulepreload`，使首次访问并行下载模块而非逐层串行加载。页面与静态资源启用 gzip 压缩（`/api` 不压缩，防范 BREACH 攻击）。修改前端代码后直接刷新浏览器即可生效，无需重启 Python 进程；不带版本号的 `/static/` 路径仍保留协商缓存，为发版前已打开的旧页面兜底。
-- **深链接（Deep Link）**：当前学期、周次、视图模式与所选日期实时同步至 URL hash，刷新或分享链接不会丢失浏览位置。例如：
-  - `#sem=161&w=8&view=week`
-  - `#sem=161&w=8&view=day&d=2`
-- **键盘快捷键**：`←` / `→` 切换周次（日视图下切换日期）、`T` 回到本周、`W` / `D` 切换周/日视图；焦点位于输入框或弹窗内时自动跳过拦截。
-- **响应式视图**：桌面端与移动端均支持周视图与日视图切换；移动端周视图支持横向滚动（列宽 ≥96px），时间轴与星期表头分别固定在左侧和顶部。
-- **模板文件保护**：直接请求 `/static/index.html` 或 `/static/admin.html` 会返回 404，防止暴露未替换占位符的原始模板。
-
-Node.js 仅用于执行 `node --test` 单元测试，`package.json` 不包含任何第三方依赖。
+- **双视觉系统**：顶栏可在现代简约与手绘手帐之间即时切换，选择保存在本机；手绘模式使用独立字体、纸张纹理、不规则描边与涂鸦，而非仅替换颜色。颜色模式仍可选择浅色、深色或跟随系统。
+- **CSP 友好**：不使用 `dangerouslySetInnerHTML` / `eval`，页面无内联脚本；服务端继续启用 Trusted Types 与严格 CSP。
+- **内容哈希与长缓存**：Vite 为 JS / CSS 生成内容哈希，FastAPI 再把产物映射到全站资源版本路径，保持 `immutable` 长缓存；页面与前端资源启用 gzip，`/api` 不压缩以防范 BREACH。
+- **深链接（Deep Link）**：当前学期、周次、视图模式与所选日期同步至 URL hash，例如 `#sem=161&w=8&view=day&d=2`。
+- **键盘快捷键**：`←` / `→` 切换周次或日期、`T` 回到本周、`W` / `D` 切换周/日视图；输入框和弹窗内不拦截。
+- **响应式视图**：桌面侧边导航与移动端底部导航自适应；周视图支持横向滚动，时间轴固定在左侧。
+- **模板文件保护**：直接请求 `/static/index.html`、`/static/dist/index.html` 或 `/static/admin.html` 返回 404。
 
 ## 部署到生产服务器
 

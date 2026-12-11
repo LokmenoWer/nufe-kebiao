@@ -16,7 +16,7 @@ import {
   sameDay,
   weekOf,
   weekStart,
-} from "../../static/js/time.js";
+} from "../../web/src/lib/time.js";
 
 test("parseISODate 只接受真实存在的日期", () => {
   const date = parseISODate("2026-09-07");

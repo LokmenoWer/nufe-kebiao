@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { KNOB_WIDTH, SLIDER_WIDTH, createTrackRecorder, pieceWidth } from "../../static/js/slider.js";
+import { KNOB_WIDTH, SLIDER_WIDTH, createTrackRecorder, pieceWidth } from "../../web/src/lib/slider.js";
 
 function clock(start = 1000) {
   let t = start;

@@ -1,13 +1,31 @@
 {
   "name": "nufe-kebiao-web",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "南财课表前端（无构建步骤，ES modules，由 FastAPI 直接托管）",
+  "description": "南财课表 React Web 前端",
   "scripts": {
+    "dev": "vite --config web/vite.config.ts",
+    "build": "tsc -b web/tsconfig.json && vite build --config web/vite.config.ts",
+    "preview": "vite preview --config web/vite.config.ts",
     "test": "node --test tests/js/*.test.js",
-    "test:js": "node --test tests/js/*.test.js"
+    "test:js": "node --test tests/js/*.test.js",
+    "typecheck": "tsc -b web/tsconfig.json"
   },
   "engines": {
     "node": ">=20"
+  },
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "~5.7.2",
+    "vite": "^6.0.5"
   }
 }

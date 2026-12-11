@@ -1156,13 +1156,12 @@ def test_frontend_index_references_existing_assets(up):
     assert r.status_code == 200 and "{{" not in r.text
     soup = BeautifulSoup(r.text, "html.parser")
     refs = [t["src"] for t in soup.find_all(src=True)] + [t["href"] for t in soup.find_all(href=True)]
-    local = [ref for ref in refs if ref.startswith("assets/")]
-    assert local, "index.html 应该引用 assets/<版本>/ 下的前端资源"
+    local = [ref for ref in refs if ref.startswith("/assets/")]
+    assert local, "Vite 入口应该引用带全站版本号的前端资源"
     for ref in local:
-        assert c.get("/" + ref).status_code == 200, ref
-    # 所有模块都预加载，不用等 import 一层层解析
-    preloaded = {t["href"].split("/", 2)[2] for t in soup.find_all("link", rel="modulepreload")}
-    assert {"js/api.js", "js/views/timetable.js", "js/views/settings-email.js"} <= preloaded
+        assert c.get(ref).status_code == 200, ref
+    assert soup.find("script", type="module")
+    assert soup.find("link", rel="stylesheet")
     # CSP 不允许内联脚本/样式，页面里也不该有
     assert not soup.find_all("script", src=False)
     assert not soup.find_all("style")
@@ -1194,43 +1193,40 @@ def test_housekeeping_reclaims_locks_and_pending(up):
 
 
 def test_frontend_module_graph_and_security_hygiene(up):
-    """前端模块 import 必须全部存在；不出现 HTML 字符串拼接/eval 之类的危险写法。"""
+    """React 源码不使用 HTML 字符串注入；构建后的全部入口资源可访问并正确缓存。"""
     import re
     from pathlib import Path
-    static = Path(__file__).resolve().parent.parent / "static"
-    todo, seen = [static / "js" / "main.js"], set()
-    while todo:
-        path = todo.pop().resolve()
-        if path in seen:
-            continue
-        assert path.exists(), f"missing module: {path}"
-        seen.add(path)
+
+    from bs4 import BeautifulSoup
+
+    source = Path(__file__).resolve().parent.parent / "web" / "src"
+    files = [path for path in source.rglob("*") if path.suffix in (".js", ".ts", ".tsx")]
+    assert len(files) >= 10
+    for path in files:
         text = path.read_text("utf-8")
-        for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
+        for sink in ("dangerouslySetInnerHTML", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
             assert sink not in text, f"{path.name} uses {sink}"
-        for spec in re.findall(r"""from\s+["'](\.[^"']+)["']""", text):
-            target = (path.parent / spec).resolve()
-            assert target.exists(), f"{path.name} imports missing {spec}"
-            todo.append(target)
-    assert len(seen) >= 10
 
     from app.main import _asset_version
     c = TestClient(app)
     ver = _asset_version()
-    css = c.get(f"/assets/{ver}/css/tokens.css")
+    soup = BeautifulSoup(c.get("/").text, "html.parser")
+    css_ref = soup.find("link", rel="stylesheet")["href"]
+    js_ref = soup.find("script", type="module")["src"]
+    css = c.get(css_ref)
     assert css.status_code == 200 and "immutable" in css.headers["cache-control"]
-    js = c.get(f"/assets/{ver}/js/main.js", headers={"Accept-Encoding": "gzip"})
+    js = c.get(js_ref, headers={"Accept-Encoding": "gzip"})
     assert js.status_code == 200 and "immutable" in js.headers["cache-control"]
     assert js.headers.get("content-encoding") == "gzip"
     # 旧版本号拿到的是新文件，不能被长期缓存
-    assert "immutable" not in c.get("/assets/000000000000/js/main.js").headers["cache-control"]
+    assert "immutable" not in c.get(js_ref.replace(f"/assets/{ver}/", "/assets/000000000000/")).headers["cache-control"]
     # 部署前打开的页面仍用不带版本的旧地址
-    old = c.get("/static/js/main.js")
+    old = c.get(js_ref.replace(f"/assets/{ver}/dist/", "/static/dist/"))
     assert old.status_code == 200 and "must-revalidate" in old.headers["cache-control"]
-    for bad in ("index.html", "../app/main.py", "js/missing.js", ".gitignore"):
+    for bad in ("index.html", "../app/main.py", "dist/assets/missing.js", ".gitignore"):
         assert c.get(f"/assets/{ver}/{bad}").status_code == 404, bad
     html = c.get("/").text
-    assert "theme-init.js" in html and f"assets/{ver}/js/main.js" in html
+    assert "theme-init.js" in html and js_ref in html
     # /api 带 CSRF token，不压缩（防 BREACH）
     assert "content-encoding" not in c.get("/api/me", headers={"Accept-Encoding": "gzip"}).headers
     assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html)
@@ -1256,6 +1252,7 @@ def test_ics_access_log_and_error_paths_are_redacted():
 def test_static_index_template_is_not_served_and_csp_is_strict(up):
     c = TestClient(app)
     assert c.get("/static/index.html").status_code == 404
+    assert c.get("/static/dist/index.html").status_code == 404
     csp = c.get("/").headers["content-security-policy"]
     assert "require-trusted-types-for 'script'" in csp
     assert "default-src 'self'" in csp
