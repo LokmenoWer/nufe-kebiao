@@ -202,7 +202,6 @@ internal fun VpnSection(hosted: Boolean) {
                 HorizontalDivider(color = divider)
                 Spacer(Modifier.height(10.dp))
                 DetailRow("VPN 账号", state.studentId.ifEmpty { "当前学号" })
-                DetailRow("通道", if (state.enabled) "全部走 VPN" else "直连")
                 state.updatedAt?.let { DetailRow("最近登录", vpnTime(it)) }
 
                 Spacer(Modifier.height(8.dp))
@@ -210,10 +209,7 @@ internal fun VpnSection(hosted: Boolean) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("使用 VPN 通道", fontSize = 14.sp)
-                            Hint(
-                                if (state.enabled) "停用后立即切回校园网直连，并停止本账号的 VPN 隧道。"
-                                else "启用后，日常刷新、登录态保活与抢课都会走学校 VPN。",
-                            )
+                            Hint("启用后刷新与抢课走 VPN，关闭则切回校园网直连。")
                         }
                         Spacer(Modifier.width(8.dp))
                         Switch(
@@ -298,11 +294,6 @@ internal fun VpnSection(hosted: Boolean) {
             Spacer(Modifier.height(8.dp))
             Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
         }
-
-        Spacer(Modifier.height(4.dp))
-        TextButton(
-            onClick = { openExternalUrl(context, status?.officialUrl ?: "https://vpn.nufe.edu.cn/portal") },
-        ) { Text("学校官方 VPN", fontSize = 13.sp) }
     }
 
     if (confirmLeave) {

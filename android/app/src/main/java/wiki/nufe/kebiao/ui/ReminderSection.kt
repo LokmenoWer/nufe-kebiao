@@ -113,8 +113,6 @@ internal fun ReminderSection(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("上课通知", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(2.dp))
-                Hint("开启后将在每节课前按设定时间发送上课提醒")
             }
             Switch(
                 checked = alarmEnabled,
@@ -171,19 +169,15 @@ internal fun ReminderSection(
                 Hint(
                     when (tier) {
                         LiveUpdateTier.NATIVE_PROMOTED ->
-                            "开课前后在状态栏与通知栏显示${liveName}实时卡片，收起时间与样式可在下方自定义。"
+                            "开课前后在状态栏与通知栏显示${liveName}实时卡片。"
                         LiveUpdateTier.FLYME_CAPSULE ->
-                            "尝试通过魅族${liveName}扩展在状态栏与通知栏显示实时卡片，收起时间与样式可在下方自定义。"
+                            "尝试通过魅族${liveName}扩展在状态栏与通知栏显示实时卡片。"
                         LiveUpdateTier.OEM_EXTRAS ->
-                            "实验性：附带${rom.displayName}${liveName}扩展字段（若受系统白名单限制则显示为常驻倒计时通知，不影响正常响铃提醒）。"
+                            "实验性：附带${rom.displayName}${liveName}扩展字段（受限时降级为常驻倒计时通知）。"
                         LiveUpdateTier.UNSUPPORTED ->
-                            "需要 Android 16+ 或受支持的定制系统；当前系统将使用普通通知。"
+                            "需要 Android 16+ 或受支持的定制系统，当前将使用普通通知。"
                     },
                 )
-                if (!alarmEnabled) {
-                    Spacer(Modifier.height(2.dp))
-                    Hint("开启“上课通知”后生效。")
-                }
             }
             Switch(
                 checked = liveUpdate,
@@ -260,7 +254,7 @@ internal fun ReminderSection(
                 Column(Modifier.weight(1f)) {
                     Text("显示秒级倒计时", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(2.dp))
-                    Hint("在卡片第三行以“X分XX秒后上/下课”形式实时跳秒")
+                    Hint("在实时卡片中显示距上/下课的秒级倒计时")
                 }
                 Switch(
                     checked = chronometerEnabled,

@@ -28,9 +28,9 @@ object VpnClient {
             fun parse(raw: JSONObject) = Status(
                 enabled = raw.optBoolean("enabled"),
                 loggedIn = raw.optBoolean("logged_in"),
-                studentId = raw.optString("student_id"),
+                studentId = raw.optNonNullString("student_id").orEmpty(),
                 updatedAt = (raw.opt("updated_at") as? Number)?.toDouble(),
-                officialUrl = raw.optString("official_url").ifEmpty { "https://vpn.nufe.edu.cn/portal" },
+                officialUrl = raw.optNonNullString("official_url") ?: "https://vpn.nufe.edu.cn/portal",
             )
         }
     }
@@ -41,16 +41,18 @@ object VpnClient {
 
     fun status(context: Context): Status = Status.parse(request(context, "/mobile/me/vpn", "GET"))
 
-    fun login(context: Context, password: String): LoginReply {
-        val reply = request(context, "/mobile/me/vpn/login", "POST", JSONObject().put("password", password))
+    fun login(context: Context, password: String): LoginReply =
+        parseLoginReply(request(context, "/mobile/me/vpn/login", "POST", JSONObject().put("password", password)))
+
+    internal fun parseLoginReply(reply: JSONObject): LoginReply {
         if (reply.optString("need") != "sms") {
             return LoginReply(Status.parse(reply), null, "", null)
         }
         return LoginReply(
             status = null,
-            flowId = reply.optString("flow_id").ifEmpty { null },
-            phone = reply.optString("phone"),
-            notice = reply.optString("error").ifEmpty { null },
+            flowId = reply.optNonNullString("flow_id"),
+            phone = reply.optNonNullString("phone").orEmpty(),
+            notice = reply.optNonNullString("error"),
         )
     }
 
@@ -91,3 +93,6 @@ object VpnClient {
         }
     }
 }
+
+private fun JSONObject.optNonNullString(key: String): String? =
+    if (isNull(key)) null else optString(key).ifEmpty { null }

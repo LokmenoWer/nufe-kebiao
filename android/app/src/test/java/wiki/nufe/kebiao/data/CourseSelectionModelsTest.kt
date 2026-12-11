@@ -36,4 +36,100 @@ class CourseSelectionModelsTest {
         assertNull(plan.nextAttemptAt)
         assertTrue(plan.lessons.isEmpty())
     }
+
+    @Test fun parsesMockOverviewCatalogAndSavePayloadLocally() {
+        val overviewJson = JSONObject("""
+            {
+              "turns": [
+                {
+                  "id": 2001,
+                  "student_id": 122385,
+                  "name": "2026秋通识选修第一轮",
+                  "start_at": 1781000000.0,
+                  "end_at": 1781100000.0,
+                  "start_text": "今天 12:30",
+                  "rules": ["限选2门", "不允许时间冲突"]
+                }
+              ],
+              "plans": [
+                {
+                  "id": 42,
+                  "turn_id": 2001,
+                  "turn_name": "2026秋通识选修第一轮",
+                  "start_at": 1781000000.0,
+                  "end_at": 1781100000.0,
+                  "status": "scheduled",
+                  "attempts": 0,
+                  "selected_lesson_id": null,
+                  "result_text": "",
+                  "last_error": "",
+                  "lessons": [
+                    {
+                      "id": 3001,
+                      "code": "GE101.01",
+                      "name": "人工智能导论",
+                      "course_name": "人工智能导论",
+                      "teachers": ["张教授", "李老师"],
+                      "time": "星期二 3~4节",
+                      "campus": "仙林校区",
+                      "limit_count": 60,
+                      "selected": false
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent())
+
+        val overview = CourseSelectionClient.parseOverview(overviewJson)
+        assertEquals(1, overview.turns.size)
+        assertEquals(1, overview.plans.size)
+        val turn = overview.turns.single()
+        assertEquals(2001, turn.id)
+        assertEquals(2, turn.rules.size)
+        assertEquals("scheduled", overview.plans.single().status)
+
+        val catalogJson = JSONObject("""
+            {
+              "lessons": [
+                {
+                  "id": 3001,
+                  "code": "GE101.01",
+                  "name": "人工智能导论",
+                  "course_name": "人工智能导论",
+                  "teachers": ["张教授", "李老师"],
+                  "time": "星期二 3~4节",
+                  "campus": "仙林校区",
+                  "limit_count": 60,
+                  "selected": false
+                },
+                {
+                  "id": 3002,
+                  "code": "GE102.02",
+                  "name": "金融科技前沿",
+                  "course_name": "金融科技前沿",
+                  "teachers": ["王老师"],
+                  "time": "星期四 5~6节",
+                  "campus": "仙林校区",
+                  "limit_count": null,
+                  "selected": true
+                }
+              ],
+              "total": 2,
+              "truncated": false
+            }
+        """.trimIndent())
+
+        val catalog = CourseSelectionClient.parseCatalog(turn, catalogJson)
+        assertEquals(2, catalog.total)
+        assertEquals(false, catalog.truncated)
+        assertEquals(2, catalog.lessons.size)
+        assertNull(catalog.lessons[1].limitCount)
+        assertTrue(catalog.lessons[1].selected)
+
+        val savePayload = CourseSelectionClient.buildSaveBody(turn, listOf(3001, 3002))
+        assertEquals(122385, savePayload.getInt("student_id"))
+        assertEquals(2001, savePayload.getInt("turn_id"))
+        assertEquals(listOf(3001, 3002), List(2) { savePayload.getJSONArray("lesson_ids").getInt(it) })
+    }
 }

@@ -31,8 +31,13 @@ class VpnClientTest {
     }
 
     @Test
-    fun smsChallengeCarriesFlowAndMaskedPhone() {
-        val status = VpnClient.LoginReply(null, "flow-1", "138****0000", null)
-        assertTrue(status.needsSms)
+    fun smsChallengeIgnoresJsonNullError() {
+        val reply = VpnClient.parseLoginReply(JSONObject("""
+            {"need":"sms","flow_id":"flow-1","phone":"138****0000","error":null}
+        """.trimIndent()))
+        assertTrue(reply.needsSms)
+        assertEquals("flow-1", reply.flowId)
+        assertEquals("138****0000", reply.phone)
+        assertNull(reply.notice)
     }
 }

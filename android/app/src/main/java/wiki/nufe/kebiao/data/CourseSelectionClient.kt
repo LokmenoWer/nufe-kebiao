@@ -13,29 +13,17 @@ object CourseSelectionClient {
 
     data class Overview(val turns: List<SelectionTurn>, val plans: List<SelectionPlan>)
 
-    fun overview(context: Context): Overview {
-        val body = request(context, "/mobile/me/course-selection/turns", "GET")
-        val turns = body.optJSONArray("turns")?.let { array ->
-            List(array.length()) { SelectionTurn.parse(array.getJSONObject(it)) }
-        }.orEmpty()
-        return Overview(turns, parsePlans(body))
-    }
+    fun overview(context: Context): Overview =
+        parseOverview(request(context, "/mobile/me/course-selection/turns", "GET"))
 
     fun plans(context: Context): List<SelectionPlan> =
         parsePlans(request(context, "/mobile/me/course-selection/plans", "GET"))
 
-    fun lessons(context: Context, turn: SelectionTurn): SelectionCatalog {
-        val body = request(context, "/mobile/me/course-selection/turns/${turn.id}/lessons?student_id=${turn.studentId}", "GET")
-        val lessons = body.optJSONArray("lessons")?.let { array ->
-            List(array.length()) { SelectionLesson.parse(array.getJSONObject(it)) }
-        }.orEmpty()
-        return SelectionCatalog(turn, lessons, body.optInt("total"), body.optBoolean("truncated"))
-    }
+    fun lessons(context: Context, turn: SelectionTurn): SelectionCatalog =
+        parseCatalog(turn, request(context, "/mobile/me/course-selection/turns/${turn.id}/lessons?student_id=${turn.studentId}", "GET"))
 
     fun save(context: Context, turn: SelectionTurn, lessonIds: List<Int>): SelectionPlan {
-        val ids = JSONArray()
-        lessonIds.forEach(ids::put)
-        val body = JSONObject().put("student_id", turn.studentId).put("turn_id", turn.id).put("lesson_ids", ids)
+        val body = buildSaveBody(turn, lessonIds)
         return SelectionPlan.parse(request(context, "/mobile/me/course-selection/plans", "POST", body))
     }
 
@@ -47,7 +35,27 @@ object CourseSelectionClient {
         request(context, "/mobile/me/course-selection/plans/${plan.id}/run", "POST", JSONObject()),
     )
 
-    private fun parsePlans(body: JSONObject): List<SelectionPlan> =
+    internal fun parseOverview(body: JSONObject): Overview {
+        val turns = body.optJSONArray("turns")?.let { array ->
+            List(array.length()) { SelectionTurn.parse(array.getJSONObject(it)) }
+        }.orEmpty()
+        return Overview(turns, parsePlans(body))
+    }
+
+    internal fun parseCatalog(turn: SelectionTurn, body: JSONObject): SelectionCatalog {
+        val lessons = body.optJSONArray("lessons")?.let { array ->
+            List(array.length()) { SelectionLesson.parse(array.getJSONObject(it)) }
+        }.orEmpty()
+        return SelectionCatalog(turn, lessons, body.optInt("total"), body.optBoolean("truncated"))
+    }
+
+    internal fun buildSaveBody(turn: SelectionTurn, lessonIds: List<Int>): JSONObject {
+        val ids = JSONArray()
+        lessonIds.forEach(ids::put)
+        return JSONObject().put("student_id", turn.studentId).put("turn_id", turn.id).put("lesson_ids", ids)
+    }
+
+    internal fun parsePlans(body: JSONObject): List<SelectionPlan> =
         body.optJSONArray("plans")?.let { array ->
             List(array.length()) { SelectionPlan.parse(array.getJSONObject(it)) }
         }.orEmpty()
