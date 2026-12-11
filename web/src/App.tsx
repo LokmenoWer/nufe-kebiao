@@ -6,7 +6,7 @@ import { Schedule } from "./pages/Schedule";
 import { Selection } from "./pages/Selection";
 import { Connections, type ConnectionTab } from "./pages/Connections";
 import { Settings } from "./pages/Settings";
-import { Logo, REPO_URL, cx } from "./components/UI";
+import { Logo, REPO_URL, StyleSwitcher, cx } from "./components/UI";
 import { LiquidGlass } from "./components/LiquidGlass";
 import { useFeedback } from "./components/Feedback";
 import { useTheme } from "./theme";
@@ -97,7 +97,7 @@ function Workspace({ me, onMeChange, onLogout, onLogoutAll, onDeleted, onReauth 
       <header className="topbar">
         <div className="topbar-left"><div className="window-controls" aria-hidden="true"><i /><i /><i /></div><button className="icon-button mobile-menu" onClick={() => setMobileMenu(true)} aria-label="打开导航" aria-expanded={mobileMenu} aria-controls="main-sidebar"><Menu /></button><span className="topbar-brand"><Logo compact /></span></div>
         <span className="topbar-title">{TITLES[page]}</span>
-        <div className="topbar-actions"><span className="sync-badge"><i className={me.status} />{me.status === "ok" ? "教务已连接" : "同步需处理"}</span><button className="icon-button theme-toggle" onClick={() => setMode(resolved === "dark" ? "light" : "dark")} aria-label={resolved === "dark" ? "切换到浅色" : "切换到深色"} title={resolved === "dark" ? "切换到浅色" : "切换到深色"}>{resolved === "dark" ? <Sun /> : <Moon />}</button><button className="topbar-avatar" onClick={() => navigate("settings")} aria-label="账号与设置">{avatar}</button></div>
+        <div className="topbar-actions"><span className="sync-badge"><i className={me.status} />{me.status === "ok" ? "教务已连接" : "同步需处理"}</span><StyleSwitcher /><button className="icon-button theme-toggle" onClick={() => setMode(resolved === "dark" ? "light" : "dark")} aria-label={resolved === "dark" ? "切换到浅色" : "切换到深色"} title={resolved === "dark" ? "切换到浅色" : "切换到深色"}>{resolved === "dark" ? <Sun /> : <Moon />}</button><button className="topbar-avatar" onClick={() => navigate("settings")} aria-label="账号与设置">{avatar}</button></div>
       </header>
       <div className="workspace-scroll" ref={scrollArea}>
         <main className="main-content" key={page}>

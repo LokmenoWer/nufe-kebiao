@@ -1,7 +1,9 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import type { ThemeMode } from "./types";
+import type { ThemeMode, UiStyle } from "./types";
 
 interface ThemeContextValue {
+  uiStyle: UiStyle;
+  setUiStyle: (style: UiStyle) => void;
   mode: ThemeMode;
   setMode: (mode: ThemeMode) => void;
   resolved: "light" | "dark";
@@ -9,6 +11,9 @@ interface ThemeContextValue {
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
+function storedStyle(): UiStyle {
+  try { return localStorage.getItem("kb_ui_style") === "sketch" ? "sketch" : "modern"; } catch { return "modern"; }
+}
 function storedMode(): ThemeMode {
   try {
     const value = localStorage.getItem("kb_theme");
@@ -17,6 +22,7 @@ function storedMode(): ThemeMode {
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
+  const [uiStyle, setUiStyle] = useState<UiStyle>(storedStyle);
   const [mode, setMode] = useState<ThemeMode>(storedMode);
   const [systemDark, setSystemDark] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
   const resolved = mode === "auto" ? (systemDark ? "dark" : "light") : mode;
@@ -29,17 +35,18 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    document.documentElement.dataset.ui = uiStyle;
     document.documentElement.dataset.theme = resolved;
-    delete document.documentElement.dataset.ui;
     document.documentElement.style.colorScheme = resolved;
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", resolved === "dark" ? "#1c1c1e" : "#f3f2ed");
+    const color = uiStyle === "sketch" ? (resolved === "dark" ? "#2d2c27" : "#f6efdf") : (resolved === "dark" ? "#1c1c1e" : "#f3f2ed");
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", color);
     try {
+      localStorage.setItem("kb_ui_style", uiStyle);
       localStorage.setItem("kb_theme", mode);
-      localStorage.removeItem("kb_ui_style");
     } catch { /* preference persistence is optional */ }
-  }, [mode, resolved]);
+  }, [uiStyle, mode, resolved]);
 
-  const value = useMemo(() => ({ mode, setMode, resolved }), [mode, resolved]);
+  const value = useMemo(() => ({ uiStyle, setUiStyle, mode, setMode, resolved }), [uiStyle, mode, resolved]);
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
 

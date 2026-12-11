@@ -1,16 +1,37 @@
-import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { X } from "lucide-react";
+import { PenLine, Sparkles, X } from "lucide-react";
+import { useTheme } from "../theme";
 
 export const REPO_URL = "https://github.com/LokmenoWer/nufe-kebiao";
 export const cx = (...names: Array<string | false | null | undefined>) => names.filter(Boolean).join(" ");
 export const cssVars = (values: Record<string, string | number>) => values as CSSProperties;
+
+export function useMediaQuery(query: string) {
+  const [matches, setMatches] = useState(() => matchMedia(query).matches);
+  useEffect(() => {
+    const media = matchMedia(query);
+    const update = () => setMatches(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, [query]);
+  return matches;
+}
 
 export function Logo({ compact = false }: { compact?: boolean }) {
   return <span className={cx("logo", compact && "compact")} aria-label="南财课表">
     <span className="logo-mark" aria-hidden="true"><i /><i /><i /><i /></span>
     {!compact && <span className="logo-type"><strong>南财课表</strong><small>NUFE · TIMETABLE</small></span>}
   </span>;
+}
+
+export function StyleSwitcher() {
+  const { uiStyle, setUiStyle } = useTheme();
+  const sketch = uiStyle === "sketch";
+  return <button className={cx("style-switch", sketch && "active")} onClick={() => setUiStyle(sketch ? "modern" : "sketch")} aria-pressed={sketch} aria-label={sketch ? "切换到系统材质" : "切换到手绘手帐"} title={sketch ? "切换到系统材质" : "切换到手绘手帐"}>
+    {sketch ? <Sparkles /> : <PenLine />}<span>{sketch ? "系统" : "手绘"}</span>
+  </button>;
 }
 
 export function Modal({ title, children, onClose, className, wide = false }: { title: string; children: ReactNode; onClose: () => void; className?: string; wide?: boolean }) {

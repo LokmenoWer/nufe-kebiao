@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { ArrowLeft, ArrowRight, BookOpen, CalendarDays, Check, Eye, EyeOff, KeyRound, LockKeyhole, Moon, QrCode, RotateCw, ScanLine, ShieldCheck, Sun } from "lucide-react";
 import { api } from "../api";
 import type { LoginResult } from "../types";
-import { Logo, REPO_URL, Spinner } from "../components/UI";
+import { Logo, REPO_URL, Spinner, StyleSwitcher } from "../components/UI";
 import { useTheme } from "../theme";
 import { SliderCaptcha } from "../components/SliderCaptcha";
+import { mergeLoginResult } from "../lib/login.js";
 
 type Stage = "form" | "captcha" | "slider" | "mfa";
 
@@ -43,7 +44,7 @@ export function Login({ onSuccess }: { onSuccess: (csrf: string) => void }) {
       onSuccess(next.csrf);
       return;
     }
-    setResult(next);
+    setResult((current) => mergeLoginResult(current, next));
     setFlowId(next.flow_id || null);
     setError(next.error || "");
     if (next.need === "captcha") { setStage("captcha"); setCaptcha(""); }
@@ -161,7 +162,7 @@ export function Login({ onSuccess }: { onSuccess: (csrf: string) => void }) {
     </section>
 
     <section className="login-workspace">
-      <button className="icon-button login-theme-toggle" onClick={() => setThemeMode(resolved === "dark" ? "light" : "dark")} aria-label={resolved === "dark" ? "切换到浅色" : "切换到深色"}>{resolved === "dark" ? <Sun /> : <Moon />}</button>
+      <div className="login-tools"><StyleSwitcher /><button className="icon-button login-theme-toggle" onClick={() => setThemeMode(resolved === "dark" ? "light" : "dark")} aria-label={resolved === "dark" ? "切换到浅色" : "切换到深色"}>{resolved === "dark" ? <Sun /> : <Moon />}</button></div>
       <div className="mobile-login-logo"><Logo /></div>
       <div className="login-box">
         {stage === "form" ? <>
@@ -178,7 +179,7 @@ export function Login({ onSuccess }: { onSuccess: (csrf: string) => void }) {
           </form> : <div className="qr-login">
             {result?.qr_image ? <div className="qr-frame"><img src={result.qr_image} alt="统一身份认证登录二维码" />{result.qr_status !== "waiting" && <div className="qr-overlay">{result.qr_status === "scanned" ? "已扫描，请在手机上确认" : result.qr_status === "expired" ? "二维码已失效" : "已确认，正在登录"}</div>}</div> : <div className="qr-placeholder"><QrCode /><span>二维码将在这里出现</span></div>}
             <p>{result?.qr_status === "scanned" ? "等待手机确认…" : "打开学校官方 App → 扫一扫 → 确认登录"}</p>
-            {result?.qr_status === "expired" ? <button className="button primary full" onClick={refreshQr}><RotateCw /> 刷新二维码</button> : !result?.qr_image && <button className="button primary full" disabled={!agree || busy} onClick={startQr}>{busy ? <Spinner /> : <QrCode />} 显示登录二维码</button>}
+            {result?.qr_status === "expired" ? <button className="button primary full" disabled={busy} onClick={refreshQr}>{busy ? <Spinner /> : <RotateCw />} 刷新二维码</button> : !result?.qr_image && <button className="button primary full" disabled={!agree || busy} onClick={startQr}>{busy ? <Spinner /> : <QrCode />} 显示登录二维码</button>}
             <div className="inline-note warning"><ShieldCheck /><p>扫码登录不接触密码，但学校签发的登录态较短。需要长期自动刷新时，建议使用账号密码登录。</p></div>
           </div>}
           <div className="login-options">

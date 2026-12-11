@@ -1,3 +1,4 @@
+export type UiStyle = "modern" | "sketch";
 export type ThemeMode = "auto" | "light" | "dark";
 export type ViewMode = "week" | "day";
 export type Page = "schedule" | "selection" | "connections" | "settings";
