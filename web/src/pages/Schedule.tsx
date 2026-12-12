@@ -2,12 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ArrowRight, BookOpen, CalendarCheck, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, Coffee, GraduationCap, MapPin, RefreshCw, RotateCcw, Sparkles, UserRound, X } from "lucide-react";
 import { api, withQuery } from "../api";
 import { useFeedback } from "../components/Feedback";
-import { EmptyState, Modal, PageHeading, Spinner, cssVars, cx } from "../components/UI";
+import { EmptyState, Modal, PageHeading, Spinner, cssVars, cx, useMediaQuery } from "../components/UI";
 import { LiquidGlass } from "../components/LiquidGlass";
 import * as T from "../lib/time.js";
 import { buildHash, parseHash } from "../lib/hash.js";
 import { formatTimeRange, formatUnits, formatUnitsWithTime, lessonsOfWeek, maxWeekOf } from "../lib/courses.js";
-import { layoutItems } from "../lib/overlap.js";
+import { layoutItems, layoutTimeline } from "../lib/overlap.js";
 import type { LessonItem, Me, Timetable, ViewMode } from "../types";
 
 const WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
@@ -41,6 +41,7 @@ export function Schedule({ me, onMeChange, onReauth }: { me: Me; onMeChange: (me
   const requestId = useRef(0);
   const initialized = useRef(false);
   const { toast } = useFeedback();
+  const compact = useMediaQuery("(max-width: 800px)");
 
   const currentWeek = timetable?.week1_monday && timetable.semester_id === me.current_semester_id ? T.weekOf(now, timetable.week1_monday) : null;
   const maxWeek = maxWeekOf(timetable);
@@ -162,8 +163,8 @@ export function Schedule({ me, onMeChange, onReauth }: { me: Me; onMeChange: (me
         <div className="week-navigator"><button className="icon-button" disabled={week <= 1 || loading} onClick={() => setWeek(week - 1)} aria-label="上一周"><ChevronLeft /></button><div><h2>第 {week} 周 {isCurrentWeek && <span>本周</span>}</h2><p>{monday ? T.formatWeekRange(monday) : "日期待教务系统提供"}</p></div><button className="icon-button" disabled={week >= maxWeek || loading} onClick={() => setWeek(week + 1)} aria-label="下一周"><ChevronRight /></button></div>
         <div className="timetable-tools"><select className="select semester-select" value={semesterId} onChange={(e) => { setSemesterId(Number(e.target.value)); setWeek(1); }} aria-label="选择学期">{me.semesters.map((item) => <option key={item.id} value={item.id}>{item.name}{item.id === me.current_semester_id ? " · 当前" : ""}</option>)}</select><button className="button tertiary today-button" onClick={jumpToday} aria-label="回到今天"><RotateCcw /><span>今天</span></button><div className="segmented"><button className={view === "week" ? "active" : ""} onClick={() => setView("week")}>周视图</button><button className={view === "day" ? "active" : ""} onClick={() => setView("day")}>日视图</button></div></div>
       </div>
-      <div className="timetable-meta"><span><i className="legend-dot" /> 点击课程查看详情</span><span>{timetable?.semester_name || "课表"} · {T.relativeTime(timetable?.fetched_at)}更新</span></div>
-      {loading ? <ScheduleSkeleton /> : error ? <EmptyState icon={<AlertCircle />} title="课表暂时加载失败" text={error} action={<button className="button primary" onClick={() => load()}>重新加载</button>} /> : !timetable ? <EmptyState icon={<CalendarDays />} title="这个学期还没有课表" text="从教务系统同步一次，课程就会出现在这里。" action={<button className="button primary" onClick={refresh}><RefreshCw /> 立即同步</button>} /> : view === "week" ? <WeekGrid lessons={lessons} monday={monday} now={now} currentWeek={isCurrentWeek} onSelect={setSelected} /> : <DayView lessons={lessons} selectedDay={day} setDay={setDay} monday={monday} now={now} currentWeek={isCurrentWeek} onSelect={setSelected} />}
+      <div className="timetable-meta"><span><i className="legend-dot" />{compact && view === "week" ? "左右滑动看全周 · 时间、地点与教师已展开" : "点击课程查看详情"}</span><span>{timetable?.semester_name || "课表"} · {T.relativeTime(timetable?.fetched_at)}更新</span></div>
+      {loading ? <ScheduleSkeleton /> : error ? <EmptyState icon={<AlertCircle />} title="课表暂时加载失败" text={error} action={<button className="button primary" onClick={() => load()}>重新加载</button>} /> : !timetable ? <EmptyState icon={<CalendarDays />} title="这个学期还没有课表" text="从教务系统同步一次，课程就会出现在这里。" action={<button className="button primary" onClick={refresh}><RefreshCw /> 立即同步</button>} /> : view === "week" ? <WeekGrid lessons={lessons} monday={monday} now={now} currentWeek={isCurrentWeek} compact={compact} onSelect={setSelected} /> : <DayView lessons={lessons} selectedDay={day} setDay={setDay} monday={monday} now={now} currentWeek={isCurrentWeek} onSelect={setSelected} />}
     </section>
     <p className="keyboard-hint"><span>←</span><span>→</span> 切换{view === "week" ? "周次" : "日期"} <span>T</span> 回到今天 <span>W</span> / <span>D</span> 切换视图</p>
     {selected && <LessonDetail item={selected} monday={monday} week={week} onClose={() => setSelected(null)} />}
@@ -174,15 +175,18 @@ function ScheduleSkeleton() {
   return <div className="schedule-skeleton" aria-label="正在加载课表"><div className="skeleton-head" />{Array.from({ length: 5 }, (_, index) => <div className="skeleton-row" key={index}><i /><span /><span /><span /><span /><span /></div>)}</div>;
 }
 
-function WeekGrid({ lessons, monday, now, currentWeek, onSelect }: { lessons: LessonItem[]; monday: Date | null; now: Date; currentWeek: boolean; onSelect: (item: LessonItem) => void }) {
+function WeekGrid({ lessons, monday, now, currentWeek, compact, onSelect }: { lessons: LessonItem[]; monday: Date | null; now: Date; currentWeek: boolean; compact: boolean; onSelect: (item: LessonItem) => void }) {
   if (!lessons.length) return <EmptyState icon={<Coffee />} title="这一周，没有课" text="没有课程安排，好好休息，也可以去看看其他周。" />;
   let lo = 8 * 60;
   let hi = 18 * 60;
   lessons.forEach((item) => { lo = Math.min(lo, item.start); hi = Math.max(hi, item.end); });
   lo = Math.max(0, Math.floor(lo / 60) * 60 - 20);
   hi = Math.min(23 * 60 + 59, Math.ceil(hi / 60) * 60 + 10);
-  const ppm = 0.88;
-  const height = (hi - lo) * ppm;
+  const ppm = compact ? 1.05 : 0.88;
+  const minBlockHeight = compact ? 120 : 38;
+  const timeline = layoutTimeline(lessons, lo, hi, { ppm, minHeight: minBlockHeight });
+  const height = timeline.height;
+  const hourMarks = Array.from({ length: Math.floor((hi - lo) / 60) + 1 }, (_, index) => Math.ceil(lo / 60) * 60 + index * 60);
   const todayColumn = monday ? T.daysBetween(monday, now) : -1;
   const nowMinute = T.nowMinutes(now);
   const showNow = currentWeek && todayColumn >= 0 && todayColumn <= 6 && nowMinute >= lo && nowMinute <= hi;
@@ -193,19 +197,21 @@ function WeekGrid({ lessons, monday, now, currentWeek, onSelect }: { lessons: Le
       const today = currentWeek && index === todayColumn;
       return <div className={cx("week-day", today && "today")} key={name}><span>{name}</span><strong>{date?.getDate() || "·"}</strong>{today && <i />}</div>;
     })}
-    <div className="week-axis" style={{ height }}>{Array.from({ length: Math.floor((hi - lo) / 60) + 1 }, (_, index) => Math.ceil(lo / 60) * 60 + index * 60).map((minute) => <span key={minute} style={{ top: `${(minute - lo) * ppm}px` }}>{T.formatMinutes(minute)}</span>)}</div>
+    <div className="week-axis" style={{ height }}>{hourMarks.map((minute) => <span key={minute} style={{ top: `${timeline.at(minute)}px` }}>{T.formatMinutes(minute)}</span>)}</div>
     {WEEKDAYS.map((_, index) => {
       const today = currentWeek && index === todayColumn;
       const dayLessons = layoutItems(lessons.filter((item) => item.day === index)) as LessonItem[];
       return <div className={cx("week-column", today && "today")} style={{ height }} key={index}>
-        {Array.from({ length: Math.floor((hi - lo) / 60) + 1 }, (_, line) => Math.ceil(lo / 60) * 60 + line * 60).map((minute) => <i className="hour-line" key={minute} style={{ top: `${(minute - lo) * ppm}px` }} />)}
-        {today && showNow && <div className="now-line" style={{ top: `${(nowMinute - lo) * ppm}px` }}><span>{T.formatMinutes(nowMinute)}</span></div>}
+        {hourMarks.map((minute) => <i className="hour-line" key={minute} style={{ top: `${timeline.at(minute)}px` }} />)}
+        {today && showNow && <div className="now-line" style={{ top: `${timeline.at(nowMinute)}px` }}><span>{T.formatMinutes(nowMinute)}</span></div>}
         {dayLessons.map((item, lessonIndex) => {
           const lanes = item.lanes || 1;
           const live = today && item.start <= nowMinute && nowMinute < item.end;
-          const blockHeight = Math.max(38, (item.end - item.start) * ppm - 5);
-          return <button key={`${item.courseName}-${item.start}-${lessonIndex}`} className={cx("lesson-block", live && "live", blockHeight < 68 && "compact")} style={cssVars({ "--lesson-color": item.color, top: `${(item.start - lo) * ppm + 2}px`, height: `${blockHeight}px`, left: `calc(${(item.lane || 0) * 100 / lanes}% + var(--lesson-gap, 3px))`, width: `calc(${100 / lanes}% - var(--lesson-gutter, 6px))` })} onClick={() => onSelect(item)} aria-label={`${item.courseName}，${formatUnitsWithTime(item)}，${item.activity.room || "地点待定"}`}>
-            <span className="lesson-accent" /><strong>{item.courseName}</strong><span className="lesson-time">{formatUnits(item.activity)}</span><span className="lesson-room">{item.activity.room || item.activity.building || "地点待定"}</span>{live && <em>上课中</em>}
+          const blockHeight = Math.max(minBlockHeight, timeline.at(item.end) - timeline.at(item.start) - 5);
+          const room = item.activity.room || item.activity.building || "地点待定";
+          const teachers = (item.activity.teachers || []).join("、") || "教师待定";
+          return <button key={`${item.courseName}-${item.start}-${lessonIndex}`} className={cx("lesson-block", live && "live", !compact && blockHeight < 68 && "compact")} style={cssVars({ "--lesson-color": item.color, top: `${timeline.at(item.start) + 2}px`, height: `${blockHeight}px`, left: `calc(${(item.lane || 0) * 100 / lanes}% + 3px)`, width: `calc(${100 / lanes}% - 6px)` })} onClick={() => onSelect(item)} aria-label={`${item.courseName}，${formatUnitsWithTime(item)}，${room}，任课教师：${teachers}`}>
+            <span className="lesson-accent" /><span className="lesson-time">{formatTimeRange(item)}</span><strong>{item.courseName}</strong><span className="lesson-room"><MapPin /><span>{room}</span></span><span className="lesson-teacher"><UserRound /><span>{teachers}</span></span>{live && <em>上课中</em>}
           </button>;
         })}
       </div>;

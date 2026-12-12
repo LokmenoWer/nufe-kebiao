@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { layoutItems } from "../../web/src/lib/overlap.js";
+import { layoutItems, layoutTimeline } from "../../web/src/lib/overlap.js";
 
 const item = (start, end, name = "") => ({ start, end, name });
 
@@ -46,4 +46,22 @@ test("零长度课程至少有 1 分钟高度", () => {
 test("输入为空时返回空数组", () => {
   assert.deepEqual(layoutItems([]), []);
   assert.deepEqual(layoutItems(null), []);
+});
+
+test("时间布局为详细卡片撑出最小高度并后移后续课程", () => {
+  const timeline = layoutTimeline([item(480, 525), item(525, 570)], 480, 600, { ppm: 1, minHeight: 70, gap: 5 });
+  assert.equal(timeline.at(480), 0);
+  assert.equal(timeline.at(525), 75);
+  assert.equal(timeline.at(570), 150);
+  assert.equal(timeline.at(600), 180);
+});
+
+test("时间布局不截短长课程，并为跨天课程使用共同时间坐标", () => {
+  const timeline = layoutTimeline([
+    item(480, 615, "long"), item(480, 525, "short-a"), item(480, 525, "short-b"),
+  ], 480, 720, { ppm: 1, minHeight: 70, gap: 5 });
+  assert.ok(timeline.at(615) - timeline.at(480) >= 135);
+  assert.equal(timeline.at(525) - timeline.at(480), 75);
+  assert.equal(timeline.at(720), 270);
+  assert.ok(timeline.at(540) > timeline.at(525));
 });
