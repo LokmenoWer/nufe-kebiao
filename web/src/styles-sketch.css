@@ -47,6 +47,8 @@
 :root[data-ui="sketch"] .button.danger { background: var(--danger); color: #fffaf0; }
 :root[data-ui="sketch"] .icon-button { border: 1.5px solid transparent; border-radius: 43% 50% 46% 48%; }
 :root[data-ui="sketch"] .icon-button:hover { border-color: var(--ink); box-shadow: 1px 2px 0 var(--ink); }
+:root[data-ui="sketch"] .open-source-card { border: 1.8px solid var(--ink); border-radius: 9px 13px 8px 12px; background: var(--mint); box-shadow: 2px 2px 0 color-mix(in srgb, var(--ink) 24%, transparent); }
+:root[data-ui="sketch"] .open-source-card:hover { border-color: var(--ink); background: var(--peach); }
 :root[data-ui="sketch"] .select, :root[data-ui="sketch"] .field input, :root[data-ui="sketch"] .code-field input, :root[data-ui="sketch"] .secret-link input, :root[data-ui="sketch"] .pair-link input { border: 1.7px solid var(--ink); border-radius: 8px 11px 7px 10px; background: var(--surface); box-shadow: 1px 2px 0 color-mix(in srgb, var(--ink) 15%, transparent); }
 :root[data-ui="sketch"] .check-row input { accent-color: #52745b; }
 :root[data-ui="sketch"] .segmented { border: 1.6px solid var(--ink); background: var(--surface-soft); border-radius: 10px 13px 9px 12px; }

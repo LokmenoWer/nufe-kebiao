@@ -6,7 +6,7 @@ import { Schedule } from "./pages/Schedule";
 import { Selection } from "./pages/Selection";
 import { Connections, type ConnectionTab } from "./pages/Connections";
 import { Settings } from "./pages/Settings";
-import { Logo, StyleSwitcher, cx } from "./components/UI";
+import { Logo, OpenSourceCard, StyleSwitcher, cx } from "./components/UI";
 import { LiquidGlass } from "./components/LiquidGlass";
 import { useFeedback } from "./components/Feedback";
 import { useTheme } from "./theme";
@@ -89,7 +89,7 @@ function Workspace({ me, onMeChange, onLogout, onLogoutAll, onDeleted, onReauth 
         <span className="nav-label second">偏好与管理</span>
         {NAV.slice(3).map(([value, label, sub, Icon]) => <button key={value} className={page === value ? "active" : ""} aria-current={page === value ? "page" : undefined} onClick={() => navigate(value)}><span className="nav-icon"><Icon /></span><span><strong>{label}</strong><small>{sub}</small></span><ChevronRight className="nav-chevron" /></button>)}
       </nav>
-      <div className="sidebar-manuscript" aria-hidden="true"><svg viewBox="0 0 140 70" fill="none"><path d="M16 64C30 50 19 38 41 28S63 12 62 3M27 48c-12 0-14-7-14-7s10-3 14 7Zm6-12c11-1 15-8 15-8s-9-4-15 8Zm13-11c-9-2-11-9-11-9s10-1 11 9Zm9-10c9-2 12-8 12-8s-8-3-12 8Z" stroke="currentColor" strokeWidth="1" /><path d="M62 3c7 5 7 11 0 15-7-5-7-11 0-15Z" stroke="currentColor" /></svg><span>课程安排<small>按周查看，提前规划</small></span></div>
+      <OpenSourceCard className="sidebar-source" />
       <button className="sidebar-profile" onClick={() => navigate("settings")}><span className="avatar">{avatar}</span><span><strong>{me.name || "已登录"}</strong><small>{me.student_id}</small></span><Settings2 /></button>
     </aside>
     {mobileMenu && <button className="sidebar-scrim" aria-label="关闭导航" onClick={() => setMobileMenu(false)} />}

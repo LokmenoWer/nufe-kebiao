@@ -1,10 +1,17 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { PenLine, Sparkles, X } from "lucide-react";
+import { ExternalLink, Github, PenLine, Sparkles, X } from "lucide-react";
 import { useTheme } from "../theme";
 
 export const cx = (...names: Array<string | false | null | undefined>) => names.filter(Boolean).join(" ");
 export const cssVars = (values: Record<string, string | number>) => values as CSSProperties;
+export const REPO_URL = "https://github.com/LokmenoWer/nufe-kebiao";
+
+export function OpenSourceCard({ className = "" }: { className?: string }) {
+  return <a className={cx("open-source-card", className)} href={REPO_URL} target="_blank" rel="noreferrer" aria-label="在 GitHub 查看南财课表开源项目">
+    <Github /><span><strong>项目开源地址</strong><small>github.com/LokmenoWer/<wbr />nufe-kebiao</small></span><ExternalLink />
+  </a>;
+}
 
 export function useMediaQuery(query: string) {
   const [matches, setMatches] = useState(() => matchMedia(query).matches);

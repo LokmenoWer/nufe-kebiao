@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { ArrowLeft, ArrowRight, BookOpen, CalendarDays, Check, Eye, EyeOff, KeyRound, LockKeyhole, Moon, QrCode, RotateCw, ScanLine, ShieldCheck, Sun } from "lucide-react";
 import { api } from "../api";
 import type { LoginResult } from "../types";
-import { Logo, Spinner, StyleSwitcher } from "../components/UI";
+import { Logo, OpenSourceCard, Spinner, StyleSwitcher } from "../components/UI";
 import { useTheme } from "../theme";
 import { SliderCaptcha } from "../components/SliderCaptcha";
 import { mergeLoginResult } from "../lib/login.js";
@@ -167,6 +167,7 @@ export function Login({ onSuccess }: { onSuccess: (csrf: string) => void }) {
       <div className="login-box">
         {stage === "form" ? <>
           <div className="login-heading"><span className="eyebrow">账号登录</span><h2>登录南财课表</h2><p>使用学校统一身份认证账号登录并同步课表。</p></div>
+          <OpenSourceCard className="login-source-card" />
           <div className="login-tabs" role="tablist" aria-label="登录方式">
             <button role="tab" aria-selected={mode === "pwd"} onClick={() => switchMode("pwd")}><KeyRound /> 账号密码</button>
             <button role="tab" aria-selected={mode === "qr"} onClick={() => switchMode("qr")}><ScanLine /> 扫码登录</button>
