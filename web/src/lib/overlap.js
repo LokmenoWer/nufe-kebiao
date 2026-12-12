@@ -41,6 +41,20 @@ export function layoutItems(items) {
 }
 
 /**
+ * @param {Array<{start: number, end: number}>} items
+ * @param {number} lo
+ * @param {number} hi
+ * @param {number | null} [now]
+ */
+export function timeBoundaries(items, lo, hi, now = null) {
+  const points = [lo, hi];
+  for (const item of items || []) points.push(Number(item.start), Number(item.end));
+  for (let minute = Math.ceil(lo / 60) * 60; minute <= hi; minute += 60) points.push(minute);
+  if (Number.isFinite(now)) points.push(Number(now));
+  return [...new Set(points.filter((minute) => Number.isFinite(minute) && minute >= lo && minute <= hi))].sort((a, b) => a - b);
+}
+
+/**
  * 为周视图建立统一的时间坐标。课程太矮时扩展对应时间段，并把后续时间一起后移，
  * 既保留全周相对位置，也让卡片有足够空间直接写下时间、地点与教师。
  */

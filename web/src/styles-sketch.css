@@ -119,6 +119,7 @@
 :root[data-ui="sketch"] .lesson-block:nth-child(odd) { transform: rotate(-.5deg); }
 :root[data-ui="sketch"] .lesson-block:nth-child(even) { transform: rotate(.35deg); }
 :root[data-ui="sketch"] .lesson-block:hover { transform: translateY(-2px) rotate(-1deg); }
+:root[data-ui="sketch"] .compact-lesson-block, :root[data-ui="sketch"] .compact-lesson-block:hover { transform: none; box-shadow: none; }
 :root[data-ui="sketch"] .lesson-time, :root[data-ui="sketch"] .lesson-room { color: #5e5b50; }
 :root[data-ui="sketch"] .day-strip button { border: 1.5px solid var(--ink); border-radius: 9px 13px 8px 11px; }
 :root[data-ui="sketch"] .day-strip button.selected { background: #edc560; color: #37372f; box-shadow: 2px 2px 0 var(--ink); transform: rotate(-1deg); }

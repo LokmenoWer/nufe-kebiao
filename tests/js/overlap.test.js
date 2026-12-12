@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { layoutItems, layoutTimeline } from "../../web/src/lib/overlap.js";
+import { layoutItems, layoutTimeline, timeBoundaries } from "../../web/src/lib/overlap.js";
 
 const item = (start, end, name = "") => ({ start, end, name });
 
@@ -64,4 +64,15 @@ test("时间布局不截短长课程，并为跨天课程使用共同时间坐�
   assert.equal(timeline.at(525) - timeline.at(480), 75);
   assert.equal(timeline.at(720), 270);
   assert.ok(timeline.at(540) > timeline.at(525));
+});
+
+test("同屏网格时间边界包含课程起止、整点和当前时间", () => {
+  assert.deepEqual(timeBoundaries([item(485, 545), item(600, 660)], 480, 720, 630), [
+    480, 485, 540, 545, 600, 630, 660, 720,
+  ]);
+});
+
+test("同屏网格时间边界去重并忽略范围外的时间", () => {
+  assert.deepEqual(timeBoundaries([item(480, 540), item(480, 540)], 480, 600, 800), [480, 540, 600]);
+  assert.deepEqual(timeBoundaries([], 480, 600), [480, 540, 600]);
 });

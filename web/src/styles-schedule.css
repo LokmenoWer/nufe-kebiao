@@ -81,6 +81,28 @@
 .now-line { position: absolute; z-index: 3; left: 0; right: 0; height: 1px; background: var(--danger); pointer-events: none; }
 .now-line::before { content: ""; position: absolute; left: -3px; top: -3px; width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
 .now-line span { position: absolute; top: -8px; right: 2px; padding: 1px 3px; border-radius: 3px; background: var(--danger); color: #fff; font-family: var(--font-mono); font-size: 7px; }
+.compact-week-grid { width: 100%; min-width: 0; display: grid; grid-template-columns: 30px repeat(7, minmax(0, 1fr)); }
+.compact-week-grid .week-corner { position: relative; min-width: 0; }
+.compact-week-grid .week-day { min-width: 0; flex-direction: column; gap: 1px; padding: 4px 0; }
+.compact-week-grid .week-day > span { font-size: 8px; }
+.compact-week-grid .week-day > strong { font-size: 12px; }
+.compact-week-grid .week-day.today > strong { width: 20px; height: 20px; font-size: 11px; }
+.compact-week-grid .week-day > i { bottom: 2px; }
+.compact-axis-cell { position: relative; min-width: 0; border-top: 1px solid var(--line); border-right: 1px solid var(--line); }
+.compact-axis-cell > span { position: absolute; top: 0; right: 3px; transform: translateY(-50%); color: var(--muted); font-family: var(--font-mono); font-size: clamp(7px, 1.65vw, 8px); line-height: 1; white-space: nowrap; }
+.compact-axis-cell > span.axis-end { top: 100%; }
+.compact-grid-cell { min-width: 0; border-top: 1px solid color-mix(in srgb, var(--line) 45%, transparent); border-right: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+.compact-grid-cell.hour { border-top-color: var(--line); }
+.compact-grid-cell.today { background: rgba(10,132,255,.025); }
+.compact-lesson-block { position: relative; z-index: 2; align-self: stretch; justify-self: start; min-width: 0; min-height: min-content; height: auto; margin-top: 1px; margin-right: 1px; margin-bottom: 1px; padding: 4px 2px; gap: 2px; overflow: visible; border-radius: 3px; }
+.compact-lesson-block > strong { display: block; width: 100%; overflow: visible; font-size: clamp(8px, 2.1vw, 10px); line-height: 1.25; -webkit-line-clamp: unset; overflow-wrap: anywhere; }
+.compact-lesson-block .lesson-time { display: flex; flex-direction: column; width: 100%; max-width: 100%; overflow: visible; color: var(--ink); font-family: var(--font-mono); font-size: clamp(7px, 1.8vw, 8px); font-weight: 600; line-height: 1.25; white-space: normal; text-overflow: clip; }
+.compact-lesson-block .lesson-room, .compact-lesson-block .lesson-teacher { display: block; width: 100%; max-width: 100%; overflow: visible; color: var(--muted); font-size: clamp(7px, 1.8vw, 9px); line-height: 1.25; white-space: normal; text-overflow: clip; overflow-wrap: anywhere; }
+.compact-lesson-block .lesson-accent { width: 1px; }
+.compact-lesson-block > em { position: static; align-self: flex-start; margin-top: 1px; padding: 1px 2px; font-size: 6px; }
+.compact-now-line { position: relative; z-index: 5; align-self: start; height: 0; border-top: 1px solid var(--danger); pointer-events: none; }
+.compact-now-line::before { content: ""; position: absolute; left: -2px; top: -3px; width: 5px; height: 5px; border-radius: 50%; background: var(--danger); }
+.compact-now-line > span { position: absolute; top: -9px; right: 0; padding: 1px 2px; border-radius: 2px; background: var(--danger); color: #fff; font-family: var(--font-mono); font-size: 6px; }
 .keyboard-hint { display: flex; align-items: center; justify-content: center; gap: 4px; margin-top: 12px; color: var(--muted); font-size: 9px; }
 .keyboard-hint span { min-width: 18px; height: 18px; padding: 0 4px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); font-family: var(--font-mono); font-size: 8px; }
 .schedule-skeleton { min-height: 440px; padding: 16px; }
@@ -163,16 +185,6 @@
   .timetable-meta { padding-inline: 12px; justify-content: flex-start; }
   .timetable-meta > span:first-child { display: flex; }
   .timetable-meta > span:last-child { display: none; }
-  .week-scroll { overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
-  .week-grid { min-width: 810px; grid-template-columns: 54px repeat(7, 108px); }
-  .lesson-block { gap: 4px; padding: 8px 7px 7px 9px; }
-  .lesson-block > strong { font-size: 11px; line-height: 1.35; -webkit-line-clamp: 3; overflow-wrap: anywhere; }
-  .lesson-time { width: 100%; color: var(--ink); font-family: var(--font-mono); font-size: 9px; font-weight: 600; white-space: normal; overflow: visible; text-overflow: clip; }
-  .lesson-room, .lesson-teacher { display: flex; align-items: flex-start; gap: 4px; width: 100%; max-width: none; color: var(--muted); font-size: 9px; line-height: 1.35; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
-  .lesson-room > svg, .lesson-teacher > svg { display: block; flex: 0 0 10px; width: 10px; height: 10px; margin-top: 1px; }
-  .lesson-room > span, .lesson-teacher > span { min-width: 0; }
-  .lesson-block.live .lesson-time { padding-right: 34px; }
-  .lesson-block > em { top: 3px; right: 3px; padding: 2px 4px; font-size: 7px; }
   .day-view { padding: 14px 10px; }
   .day-strip { gap: 4px; margin-bottom: 20px; }
   .day-lesson { gap: 10px; padding: 12px 8px; }
