@@ -26,8 +26,12 @@ class TimetableParserTest {
         JSONObject().put("name", "合成同学").put("code", "SYNTHETIC-002")
             .put("activities", JSONArray(activities.toList())),
     )).toString()
-    private fun parse(vararg activities: JSONObject, previous: JSONObject? = null, now: Long = ms()) =
-        TimetableParser.parse(html, print(*activities), null, previous, now)
+    private fun parse(
+        vararg activities: JSONObject,
+        previous: JSONObject? = null,
+        now: Long = ms(),
+        scheduleRemarks: Map<Int, String> = emptyMap(),
+    ) = TimetableParser.parse(html, print(*activities), null, previous, now, scheduleRemarks)
     private fun projected(t: JSONObject, time: String = "2026-09-07T07:00:00+08:00") =
         TimetableParser.payload(t, ms(time))
     private fun assertInvalid(message: String? = null, block: () -> Unit) {
@@ -41,20 +45,50 @@ class TimetableParserTest {
     private fun weeks(t: JSONObject): List<Int> = t.getJSONArray("activities").getJSONObject(0)
         .getJSONArray("weekIndexes").let { a -> (0 until a.length()).map { a.getInt(it) } }
 
-    @Test fun fillsRemarkFromScheduleDetail() {
+    @Test fun fillsRemarkFromScheduleDetailBeforeDiff() {
         val source = activity().put("lessonId", 101)
         source.remove("remark")
-        val timetable = parse(source)
         val detail = JSONObject().put("result", JSONObject()
             .put("lessonList", JSONArray().put(JSONObject().put("id", 101)
                 .put("scheduleRemark", "  需携带实验报告  ").put("private", "drop")))
             .put("scheduleList", JSONArray().put(JSONObject().put("lessonId", 101)
                 .put("room", JSONObject().put("remark", "仙林校区")))))
-        TimetableParser.applyScheduleRemarks(timetable, detail)
+        val remarks = TimetableParser.scheduleRemarkMap(detail)
+        assertEquals(mapOf(101 to "需携带实验报告"), remarks)
+        assertEquals(listOf(101), TimetableParser.lessonIds(print(source)))
+        val timetable = parse(source, scheduleRemarks = remarks)
         val stored = timetable.getJSONArray("activities").getJSONObject(0)
         assertEquals("需携带实验报告", stored.getString("remark"))
         assertFalse(stored.has("private"))
         assertEquals("需携带实验报告", projected(timetable).today!!.lessons.single().remark)
+    }
+
+    @Test fun unchangedEnrichedRemarkDoesNotCreateAnotherChangeOnEveryRefresh() {
+        val source = activity().put("lessonId", 101)
+        val remarks = mapOf(101 to "需携带实验报告")
+        val first = parse(source, scheduleRemarks = remarks)
+        val second = parse(source, previous = first, now = ms() + 60_000, scheduleRemarks = remarks)
+        assertEquals(0, second.getJSONArray("changes").length())
+        assertNull(TimetableParser.payload(second, ms() + 60_000).changedAt)
+
+        // 详情请求失败时由 LocalFetch 传入旧备注映射，同样不能把元数据缺失当成调课。
+        val fallback = TimetableParser.activityRemarks(first)
+        assertEquals(remarks, fallback)
+        assertEquals(remarks, TimetableParser.activityRemarks(first, semesterId = 901))
+        assertTrue(TimetableParser.activityRemarks(first, semesterId = 902).isEmpty())
+        val offlineDetail = parse(source, previous = second, now = ms() + 120_000, scheduleRemarks = fallback)
+        assertEquals(0, offlineDetail.getJSONArray("changes").length())
+    }
+
+    @Test fun realRemarkChangeStillProducesChangeAfterEnrichment() {
+        val source = activity().put("lessonId", 101)
+        val first = parse(source, scheduleRemarks = mapOf(101 to "旧备注"))
+        val changed = parse(source, previous = first, now = ms() + 60_000, scheduleRemarks = mapOf(101 to "新备注"))
+        assertEquals(1, changed.getJSONArray("changes").length())
+        val lesson = TimetableParser.payload(changed, ms() + 60_000).today!!.lessons.single()
+        assertTrue(lesson.changed)
+        assertEquals("原备注 旧备注", lesson.was)
+        assertEquals("新备注", lesson.remark)
     }
 
     @Test fun parsesSyntheticFixtureAndNeverPersistsRawIdentity() {

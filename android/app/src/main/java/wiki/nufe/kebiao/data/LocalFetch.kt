@@ -151,19 +151,16 @@ class LocalFetch(
         } catch (_: IOException) {
             null
         }
-        val timetable = TimetableParser.parse(html, print.body, detail, previous)
-        val lessonIds = timetable.optJSONArray("activities")?.let { activities ->
-            (0 until activities.length()).mapNotNull { activities.optJSONObject(it)?.optInt("lessonId") }
-                .filter { it > 0 }.distinct()
-        }.orEmpty()
-        if (lessonIds.isEmpty()) return timetable
-        return try {
-            TimetableParser.applyScheduleRemarks(timetable, scheduleDetail(lessonIds))
+        val lessonIds = TimetableParser.lessonIds(print.body)
+        val scheduleRemarks = if (lessonIds.isEmpty()) emptyMap() else try {
+            TimetableParser.scheduleRemarkMap(scheduleDetail(lessonIds))
         } catch (_: IOException) {
-            timetable
+            TimetableParser.activityRemarks(previous, semester)
         } catch (_: JSONException) {
-            timetable
+            TimetableParser.activityRemarks(previous, semester)
         }
+        // 备注必须先进入 Activity，再与旧缓存比较；事后补丁会把“旧有备注 / 新暂无备注”误判成调课。
+        return TimetableParser.parse(html, print.body, detail, previous, scheduleRemarks = scheduleRemarks)
     }
 
     fun touchSso(): Boolean {

@@ -314,6 +314,11 @@ internal fun AppRoot(
         consumeWidgetView()
         showAbout = false
         tab = Tab.Timetable
+        if (view == MainActivity.VIEW_CHANGES) {
+            // 通知是用户显式要求查看详情；即使此前关过卡片，这次也必须重新展示当前明细。
+            changeDismissed = emptySet()
+            changeSeenPrefs.edit().remove("change_seen").apply()
+        }
         pagePulse++
         widgetWeek = view == "week"
         widgetPulse++

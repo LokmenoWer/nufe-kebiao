@@ -104,5 +104,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_VIEW = "wiki.nufe.kebiao.extra.VIEW"
         const val EXTRA_LOGIN = "login"
+        const val VIEW_CHANGES = "changes"
     }
 }

@@ -52,6 +52,7 @@ object TimetableParser {
         detail: String?,
         previous: JSONObject? = null,
         nowMs: Long = System.currentTimeMillis(),
+        scheduleRemarks: Map<Int, String> = emptyMap(),
     ): JSONObject {
         val (sid, name) = coursePage(courseHtml)
         val root = jsonObject(printData, "课表数据")
@@ -65,7 +66,7 @@ object TimetableParser {
             for (key in listOf("name", "code")) {
                 scalarText(vm, key).takeIf { it.isNotBlank() }?.let { student.put(key, it) }
             }
-            readActivities(vm.optJSONArray("activities") ?: invalid("课表缺少 activities 数组"))
+            readActivities(vm.optJSONArray("activities") ?: invalid("课表缺少 activities 数组"), scheduleRemarks)
         }
         val semesterDetail = detail?.takeIf { it.isNotBlank() }?.let { jsonObject(it, "学期详情") }
         require(semesterDetail == null || semesterDetail.isNull("id") || integer(semesterDetail.opt("id")) == sid) {
@@ -255,7 +256,10 @@ object TimetableParser {
             .put("startTime", start).put("endTime", end).put("remark", remark)
     }
 
-    private fun readActivities(array: JSONArray): List<Activity> = (0 until array.length()).mapNotNull { i ->
+    private fun readActivities(
+        array: JSONArray,
+        scheduleRemarks: Map<Int, String> = emptyMap(),
+    ): List<Activity> = (0 until array.length()).mapNotNull { i ->
         val a = array.optJSONObject(i) ?: invalid("第 ${i + 1} 条排课不是对象")
         require(a.has("courseName")) { "第 ${i + 1} 条排课缺少 courseName" }
         val name = scalarText(a, "courseName")
@@ -299,31 +303,57 @@ object TimetableParser {
             text.substringBefore('(').substringBefore('（').trim().takeIf { it.isNotEmpty() }
         }.distinct().sorted() else emptyList()
         fun clock(key: String): String = scalarText(a, key).let { hm(it) ?: it }
-        val remark = listOf("remark", "scheduleRemark", "activityRemark")
+        val lessonId = integer(a.opt("lessonId")) ?: integer(a.opt("lesson_id"))
+        val rawRemark = listOf("remark", "scheduleRemark", "activityRemark")
             .firstOrNull { scalarText(a, it).isNotBlank() }?.let { scalarText(a, it).trim() }.orEmpty()
-        Activity(name, integer(a.opt("lessonId")), names, weekday, su, maxOf(eu ?: su, su), weeks, weeksText,
+        val remark = rawRemark.ifEmpty { lessonId?.let(scheduleRemarks::get).orEmpty() }
+        Activity(name, lessonId, names, weekday, su, maxOf(eu ?: su, su), weeks, weeksText,
             scalarText(a, "room"), scalarText(a, "building"), scalarText(a, "campus"),
             clock("startTime"), clock("endTime"), remark)
     }
 
+    /** 在调课比较前取得需要补充备注的教学班，避免先 diff、后补字段造成每轮假变动。 */
+    internal fun lessonIds(printData: String): List<Int> {
+        val root = jsonObject(printData, "课表数据")
+        val vms = root.optJSONArray("studentTableVms") ?: return emptyList()
+        val ids = sortedSetOf<Int>()
+        for (i in 0 until vms.length()) {
+            val activities = vms.optJSONObject(i)?.optJSONArray("activities") ?: continue
+            for (j in 0 until activities.length()) {
+                val activity = activities.optJSONObject(j) ?: continue
+                val id = integer(activity.opt("lessonId")) ?: integer(activity.opt("lesson_id"))
+                if (id != null && id > 0) ids += id
+            }
+        }
+        return ids.toList()
+    }
+
     /** 学校把排课备注放在 lessonList.scheduleRemark；教室 remark 只是校区说明，不能混入课程。 */
-    internal fun applyScheduleRemarks(timetable: JSONObject, detail: JSONObject): JSONObject {
-        val rows = detail.optJSONObject("result")?.optJSONArray("lessonList") ?: return timetable
+    internal fun scheduleRemarkMap(detail: JSONObject): Map<Int, String> {
+        val rows = detail.optJSONObject("result")?.optJSONArray("lessonList") ?: return emptyMap()
         val remarks = mutableMapOf<Int, String>()
         for (i in 0 until rows.length()) {
             val lesson = rows.optJSONObject(i) ?: continue
             val id = integer(lesson.opt("id")) ?: integer(lesson.opt("lessonId"))
             val remark = listOf(lesson.optString("scheduleRemark"), lesson.optString("remark"))
                 .firstOrNull(String::isNotBlank)?.trim().orEmpty()
-            if (id != null && remark.isNotEmpty()) remarks[id] = remark
+            if (id != null && id > 0 && remark.isNotEmpty()) remarks[id] = remark
         }
-        val activities = timetable.optJSONArray("activities") ?: return timetable
+        return remarks
+    }
+
+    /** 详情请求失败时继承同学期旧备注；请求成功则不用这份兜底，以便识别真实备注删除。 */
+    internal fun activityRemarks(timetable: JSONObject?, semesterId: Int? = null): Map<Int, String> {
+        if (semesterId != null && integer(timetable?.opt("semester_id")) != semesterId) return emptyMap()
+        val activities = timetable?.optJSONArray("activities") ?: return emptyMap()
+        val remarks = mutableMapOf<Int, String>()
         for (i in 0 until activities.length()) {
             val activity = activities.optJSONObject(i) ?: continue
-            val id = integer(activity.opt("lessonId")) ?: continue
-            if (activity.optString("remark").isBlank()) remarks[id]?.let { activity.put("remark", it) }
+            val id = integer(activity.opt("lessonId")) ?: integer(activity.opt("lesson_id"))
+            val remark = activity.optString("remark").trim()
+            if (id != null && id > 0 && remark.isNotEmpty()) remarks[id] = remark
         }
-        return timetable
+        return remarks
     }
 
     private fun parseWeeks(text: String): List<Int> {

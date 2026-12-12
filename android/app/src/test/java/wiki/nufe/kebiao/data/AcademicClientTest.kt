@@ -2,6 +2,7 @@ package wiki.nufe.kebiao.data
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import wiki.nufe.kebiao.remind.Reminders
@@ -53,6 +54,42 @@ class AcademicClientTest {
         assertEquals("第 5 学期", AcademicClient.programTerm("TERM_5"))
         assertEquals("第 3 学期、第 4 学期", AcademicClient.programTerm("TERM_3,TERM_4"))
         assertEquals("学期待确认", AcademicClient.programTerm("NEW_TERM"))
+    }
+
+    @Test
+    fun parsesExamFieldsFromRawCellsAndSelectsNextExam() {
+        val html = """
+            <table id="exams"><tbody>
+            <tr data-finished="false"><td><div class="time">2027-01-10 08:40~10:40</div>
+              <div><span>仙林校区</span><span>德业楼</span><span>德业楼Z4-101</span></div></td>
+              <td><span style="font-weight: bold">测试课程</span><span class="tag-span type2">期末</span></td>
+              <td>未开始</td></tr>
+            <tr data-finished="true"><td><div class="time">2026-07-01 08:40~10:40</div>
+              <div><span>仙林校区</span><span>德业楼</span><span>Z4-102</span></div></td>
+              <td><span style="font-weight: bold">历史课程</span><span class="tag-span">补考</span></td>
+              <td>已结束</td></tr>
+            </tbody></table>
+        """.trimIndent()
+        val exams = AcademicClient.parseExams(html)
+        assertEquals(2, exams.size)
+        assertEquals("测试课程", exams[0].course)
+        assertEquals("2027-01-10 08:40~10:40", exams[0].time)
+        assertEquals("仙林校区", exams[0].campus)
+        assertEquals("德业楼", exams[0].building)
+        assertEquals("德业楼Z4-101", exams[0].room)
+        assertEquals("期末", exams[0].type)
+        assertEquals("未开始", exams[0].status)
+        assertEquals(false, exams[0].finished)
+        assertEquals("历史课程", exams[1].course)
+        assertEquals("补考", exams[1].type)
+        assertTrue(exams[1].finished)
+
+        val next = AcademicClient.selectNextExam(exams, OffsetDateTime.parse("2026-12-12T12:00:00+08:00"))
+        assertEquals("测试课程", next?.getString("course"))
+        assertEquals("2027-01-10T08:40:00+08:00", next?.getString("start_at"))
+        assertEquals("德业楼Z4-101", next?.getString("room"))
+        assertEquals("期末", next?.getString("type"))
+        assertNull(AcademicClient.selectNextExam(exams, OffsetDateTime.parse("2028-01-01T00:00:00+08:00")))
     }
 
     @Test

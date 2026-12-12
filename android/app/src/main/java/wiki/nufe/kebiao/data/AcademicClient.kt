@@ -27,6 +27,19 @@ data class AcademicResult(
     val summary: String = "",
 )
 
+internal data class ParsedExam(
+    val course: String,
+    val time: String,
+    val campus: String,
+    val building: String,
+    val room: String,
+    val type: String,
+    val status: String,
+    val finished: Boolean,
+    val startAt: String?,
+    val endAt: String?,
+)
+
 /** Android 本机学校会话的学习助手客户端。只保留页面需要的字段，不写入本机课表。 */
 class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
     private data class Page(val url: HttpUrl, val body: String)
@@ -122,20 +135,13 @@ class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
 
     fun exams(): AcademicResult {
         val html = getFollowing("/student/for-std/exam-arrange").body
-        val items = mutableListOf<AcademicEntry>()
-        ROW.findAll(html).forEach { match ->
-            val attrs = match.groupValues[1]
-            if (!attrs.contains("data-finished")) return@forEach
-            val cells = CELLS.findAll(match.groupValues[2]).map { clean(it.groupValues[1]) }.toList()
-            if (cells.size != 3) return@forEach
-            val time = Regex("class=.time[^>]*>(.*?)</div>", RegexOption.DOT_MATCHES_ALL)
-                .find(match.groupValues[2])?.let { clean(it.groupValues[1]) }.orEmpty()
-            val places = SPANS.findAll(cells[0]).map { clean(it.groupValues[1]) }.toList()
-            val title = Regex("font-weight:\\s*bold[^>]*>(.*?)</span>", RegexOption.DOT_MATCHES_ALL)
-                .find(cells[1])?.let { clean(it.groupValues[1]) }.orEmpty()
-            val type = Regex("tag-span[^>]*>(.*?)</span>", RegexOption.DOT_MATCHES_ALL)
-                .find(cells[1])?.let { clean(it.groupValues[1]) }.orEmpty()
-            items += AcademicEntry(title, time, places.joinToString(" · "), type.ifBlank { cells[2] })
+        val items = parseExams(html).map { exam ->
+            AcademicEntry(
+                title = exam.course,
+                subtitle = exam.time,
+                detail = listOf(exam.campus, exam.building, exam.room).filter(String::isNotBlank).joinToString(" · "),
+                badge = exam.type.ifBlank { exam.status },
+            )
         }
         return AcademicResult(items, "共 ${items.size} 场考试")
     }
@@ -143,32 +149,7 @@ class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
     /** 供本机小组件使用的最小考试事件；不含学生或座位图数据。 */
     fun nextExam(): JSONObject? {
         val html = getFollowing("/student/for-std/exam-arrange").body
-        val now = OffsetDateTime.now()
-        val upcoming = mutableListOf<JSONObject>()
-        ROW.findAll(html).forEach { match ->
-            val attrs = match.groupValues[1]
-            if (!attrs.contains("data-finished=\"false\"")) return@forEach
-            val row = match.groupValues[2]
-            val time = Regex("class=.time[^>]*>(.*?)</div>", RegexOption.DOT_MATCHES_ALL)
-                .find(row)?.let { clean(it.groupValues[1]) }.orEmpty()
-            val parts = Regex("(\\d{4}-\\d{2}-\\d{2}) (\\d{2}:\\d{2})~(\\d{2}:\\d{2})").matchEntire(time)
-                ?: return@forEach
-            val start = "${parts.groupValues[1]}T${parts.groupValues[2]}:00+08:00"
-            val end = "${parts.groupValues[1]}T${parts.groupValues[3]}:00+08:00"
-            if (runCatching { OffsetDateTime.parse(start).isAfter(now) }.getOrDefault(false)) {
-                val cells = CELLS.findAll(row).map { clean(it.groupValues[1]) }.toList()
-                val course = cells.getOrNull(1)?.let { cell ->
-                    Regex("font-weight:\\s*bold[^>]*>(.*?)</span>", RegexOption.DOT_MATCHES_ALL)
-                        .find(cell)?.let { clean(it.groupValues[1]) }
-                } ?: return@forEach
-                val places = SPANS.findAll(cells.getOrElse(0) { "" }).map { clean(it.groupValues[1]) }.toList()
-                upcoming += JSONObject().put("course", course).put("start_at", start).put("end_at", end)
-                    .put("time", time).put("campus", places.getOrElse(0) { "" })
-                    .put("building", places.getOrElse(1) { "" }).put("room", places.getOrElse(2) { "" })
-                    .put("type", "考试")
-            }
-        }
-        return upcoming.minByOrNull { OffsetDateTime.parse(it.getString("start_at")).toInstant() }
+        return selectNextExam(parseExams(html), OffsetDateTime.now())
     }
 
     fun grades(): AcademicResult {
@@ -376,9 +357,58 @@ class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
         private val CELLS = Regex("<td\\b[^>]*>(.*?)</td>", RegexOption.DOT_MATCHES_ALL)
         private val SPANS = Regex("<span[^>]*>(.*?)</span>", RegexOption.DOT_MATCHES_ALL)
         private val TABLE = Regex("<table\\b[^>]*>.*?</table>", RegexOption.DOT_MATCHES_ALL)
+        private val EXAM_TIME = Regex("class=.time[^>]*>(.*?)</div>", RegexOption.DOT_MATCHES_ALL)
+        private val EXAM_COURSE = Regex("<span[^>]*font-weight:\\s*bold[^>]*>(.*?)</span>", RegexOption.DOT_MATCHES_ALL)
+        private val EXAM_TYPE = Regex("tag-span[^>]*>(.*?)</span>", RegexOption.DOT_MATCHES_ALL)
+        private val EXAM_TIME_PARTS = Regex("(\\d{4}-\\d{2}-\\d{2}) (\\d{2}:\\d{2})~(\\d{2}:\\d{2})")
+        private val EXAM_FINISHED = Regex("data-finished\\s*=\\s*[\"']true[\"']")
 
         internal fun clean(value: String): String = value.replace(Regex("<[^>]+>"), " ")
             .replace(Regex("\\s+"), " ").trim()
+
+        /** 必须先按原始 HTML 单元格提取字段；提前 clean 会把课程和地点的 span 一并删掉。 */
+        internal fun parseExams(html: String): List<ParsedExam> {
+            val exams = mutableListOf<ParsedExam>()
+            ROW.findAll(html).forEach { match ->
+                val attrs = match.groupValues[1]
+                if (!attrs.contains("data-finished")) return@forEach
+                val cells = CELLS.findAll(match.groupValues[2]).map { it.groupValues[1] }.toList()
+                if (cells.size != 3) return@forEach
+                val time = EXAM_TIME.find(cells[0])?.let { clean(it.groupValues[1]) }.orEmpty()
+                val parts = EXAM_TIME_PARTS.matchEntire(time)
+                val startAt = parts?.let { "${it.groupValues[1]}T${it.groupValues[2]}:00+08:00" }
+                val endAt = parts?.let { "${it.groupValues[1]}T${it.groupValues[3]}:00+08:00" }
+                val places = SPANS.findAll(cells[0]).map { clean(it.groupValues[1]) }.toList()
+                val course = EXAM_COURSE.find(cells[1])?.let { clean(it.groupValues[1]) }.orEmpty()
+                val type = EXAM_TYPE.find(cells[1])?.let { clean(it.groupValues[1]) }.orEmpty()
+                exams += ParsedExam(
+                    course = course,
+                    time = time,
+                    campus = places.getOrElse(0) { "" },
+                    building = places.getOrElse(1) { "" },
+                    room = places.getOrElse(2) { "" },
+                    type = type,
+                    status = clean(cells[2]),
+                    finished = EXAM_FINISHED.containsMatchIn(attrs),
+                    startAt = startAt,
+                    endAt = endAt,
+                )
+            }
+            return exams
+        }
+
+        internal fun selectNextExam(exams: List<ParsedExam>, now: OffsetDateTime): JSONObject? {
+            val upcoming = exams.filter { exam ->
+                if (exam.finished || exam.startAt == null || exam.endAt == null) return@filter false
+                runCatching { OffsetDateTime.parse(exam.startAt).isAfter(now) }.getOrDefault(false)
+            }
+            val exam = upcoming.minByOrNull { OffsetDateTime.parse(it.startAt).toInstant() } ?: return null
+            return JSONObject().put("course", exam.course)
+                .put("start_at", requireNotNull(exam.startAt)).put("end_at", requireNotNull(exam.endAt))
+                .put("time", exam.time).put("campus", exam.campus)
+                .put("building", exam.building).put("room", exam.room)
+                .put("type", exam.type.ifBlank { "考试" })
+        }
 
         internal fun programResult(course: JSONObject): String = listOf("finalResultType", "resultType", "systemResultType")
             .map { course.optJSONObject(it)?.optString("\$name").orEmpty() }

@@ -314,7 +314,7 @@ class Repository(context: Context) {
         session.save(jar.serialize())
         // 只有真取到学校凭据才算登录成功；抓到空 jar 时保持需登录，别让 App 以为已连上。
         prefs.edit().putString("school_user_agent", agent).putBoolean("needs_login", !jar.hasSession)
-            .putBoolean("local_offline", false).remove("local_error").remove("change_alert_at").apply()
+            .putBoolean("local_offline", false).remove("local_error").remove("change_alert_at").remove(ChangeAlert.PREF_SIGNATURE).apply()
         LoginAlert.clear(app)
         return requireNotNull(cached())
     }
@@ -361,7 +361,8 @@ class Repository(context: Context) {
         session.clear()
         File(app.filesDir, "profile.enc").delete()
         prefs.edit().remove("school_user_agent").remove("local_error").remove("local_offline")
-            .remove("exam_fetched_at").remove("change_alert_at").remove("change_seen").putBoolean("needs_login", true).apply()
+            .remove("exam_fetched_at").remove("change_alert_at").remove(ChangeAlert.PREF_SIGNATURE)
+            .remove("change_seen").putBoolean("needs_login", true).apply()
         DeviceKeys.reset()
         if (Hosting.active(app)) {
             // 先签最后一次“取消托管”，立即删签名密钥，再把网络请求放到后台线程，不卡清除按钮
