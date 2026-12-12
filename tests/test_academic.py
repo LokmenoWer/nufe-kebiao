@@ -210,11 +210,26 @@ def test_free_rooms_payload_and_response(monkeypatch):
     assert captured["payload"]["seatsForLessonGte"] == 30
 
 
+def test_free_rooms_week_query_keeps_units(monkeypatch):
+    captured = {}
+    monkeypatch.setattr(academic, "_session", lambda uid: object())
+    monkeypatch.setattr(academic, "_json", lambda session, path, **kwargs: captured.update(kwargs) or ({"roomList": []}, ""))
+    data = academic.free_rooms(1, {"date": "2026-12-12", "units": [1, 2], "weeks": [1, 3],
+                                  "weekdays": [1, 3], "campus_id": 2})
+    segment = captured["payload"]["dateTimeSegmentCmd"]
+    assert segment["units"] == ["1", "2"]
+    assert segment["weeks"] == ["1", "3"] and segment["weekdays"] == [1, 3]
+    assert "startDateTime" not in segment and "endDateTime" not in segment
+    assert data["count"] == 0
+
+
 def test_free_rooms_validate_input():
     with pytest.raises(academic.AcademicError):
         academic.free_rooms(1, {"date": "2026-02-30", "units": [1]})
     with pytest.raises(academic.AcademicError):
         academic.free_rooms(1, {"date": "2026-12-12", "units": [99]})
+    with pytest.raises(academic.AcademicError, match="选择节次"):
+        academic.free_rooms(1, {"date": "2026-12-12", "weeks": [1], "weekdays": [1]})
 
 
 def test_ics_includes_future_exam():
@@ -274,8 +289,9 @@ def test_free_rooms_supports_week_and_clock_modes(monkeypatch):
     captured = []
     monkeypatch.setattr(academic, "_session", lambda uid: object())
     monkeypatch.setattr(academic, "_json", lambda *args, **kwargs: captured.append(kwargs["payload"]) or ({"roomList": []}, ""))
-    academic.free_rooms(1, {"date": "2026-12-12", "weeks": [14], "weekdays": [1, 2]})
+    academic.free_rooms(1, {"date": "2026-12-12", "weeks": [14], "weekdays": [1, 2], "units": [1, 2]})
     assert captured[0]["dateTimeSegmentCmd"]["weeks"] == ["14"]
+    assert captured[0]["dateTimeSegmentCmd"]["units"] == ["1", "2"]
     assert "startDateTime" not in captured[0]["dateTimeSegmentCmd"]
     academic.free_rooms(1, {"date": "2026-12-12", "start_time": "08:00", "end_time": "10:00"})
     assert captured[1]["dateTimeSegmentCmd"]["startTime"] == "08:00"

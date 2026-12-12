@@ -519,8 +519,8 @@ def free_rooms(uid: int, query: dict) -> dict:
         weekdays = sorted({int(x) for x in weekdays})
     except (TypeError, ValueError):
         raise AcademicError("时间筛选格式不正确", 422) from None
-    if not by_week and not by_time and not units:
-        raise AcademicError("请选择查询节次", 422)
+    if not by_time and not units:
+        raise AcademicError("按日期或周次查询时请同时选择节次", 422)
     if any(x < 1 or x > 12 for x in units) or any(x < 1 or x > 60 for x in weeks) or any(x < 1 or x > 7 for x in weekdays):
         raise AcademicError("时间筛选超出范围", 422)
     if by_week and not weekdays:
