@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import { PenLine, Sparkles, X } from "lucide-react";
 import { useTheme } from "../theme";
 
-export const REPO_URL = "https://github.com/LokmenoWer/nufe-kebiao";
 export const cx = (...names: Array<string | false | null | undefined>) => names.filter(Boolean).join(" ");
 export const cssVars = (values: Record<string, string | number>) => values as CSSProperties;
 
@@ -29,8 +28,8 @@ export function Logo({ compact = false }: { compact?: boolean }) {
 export function StyleSwitcher() {
   const { uiStyle, setUiStyle } = useTheme();
   const sketch = uiStyle === "sketch";
-  return <button className={cx("style-switch", sketch && "active")} onClick={() => setUiStyle(sketch ? "modern" : "sketch")} aria-pressed={sketch} aria-label={sketch ? "切换到系统材质" : "切换到手绘手帐"} title={sketch ? "切换到系统材质" : "切换到手绘手帐"}>
-    {sketch ? <Sparkles /> : <PenLine />}<span>{sketch ? "系统" : "手绘"}</span>
+  return <button className={cx("style-switch", sketch && "active")} onClick={() => setUiStyle(sketch ? "modern" : "sketch")} aria-pressed={sketch} aria-label={sketch ? "切换到简洁风格" : "切换到手帐风格"} title={sketch ? "切换到简洁风格" : "切换到手帐风格"}>
+    {sketch ? <Sparkles /> : <PenLine />}<span>{sketch ? "简洁" : "手帐"}</span>
   </button>;
 }
 
@@ -72,7 +71,7 @@ export function Spinner({ label = "加载中" }: { label?: string }) {
 }
 
 export function EmptyState({ icon, title, text, action }: { icon: ReactNode; title: string; text: string; action?: ReactNode }) {
-  return <div className="empty-state"><div className="empty-doodle">{icon}</div><span className="eyebrow">A MOMENT OF QUIET</span><h3>{title}</h3><p>{text}</p>{action}</div>;
+  return <div className="empty-state"><div className="empty-doodle">{icon}</div><h3>{title}</h3><p>{text}</p>{action}</div>;
 }
 
 export function Toggle({ checked, onChange, label, description, disabled = false }: { checked: boolean; onChange: (value: boolean) => void; label: string; description?: string; disabled?: boolean }) {

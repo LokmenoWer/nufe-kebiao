@@ -137,22 +137,22 @@ export function Schedule({ me, onMeChange, onReauth }: { me: Me; onMeChange: (me
     text: me.last_error || STATUS[me.status]?.label || "同步状态异常",
     action: me.status === "error" ? "重试刷新" : "重新登录",
   } : me.sso_short && !ssoDismissed ? {
-    tone: "info", text: `扫码登录态有效期较短，本站每 ${me.keepalive?.every_minutes || 20} 分钟自动保活，但仍可能失效。账号密码登录更稳定。`, action: "改用密码登录",
+    tone: "info", text: `扫码登录的有效期较短。本站每 ${me.keepalive?.every_minutes || 20} 分钟尝试保持登录，但仍可能需要重新登录；使用账号密码登录更稳定。`, action: "改用密码登录",
   } : null;
 
   return <div className="schedule-page">
-    <PageHeading eyebrow={`${now.getFullYear()} · ${String(now.getMonth() + 1).padStart(2, "0")} · ${String(now.getDate()).padStart(2, "0")} / ${WEEKDAYS[todayIndex]}`} title={`${greeting}，${me.name || "同学"}`} description="课程、地点与同步状态，都在这一扇安静的窗口里。" actions={<button className="button secondary refresh-button" onClick={refresh} disabled={refreshing || loading}>{refreshing ? <Spinner /> : <RefreshCw />}<span>{refreshing ? "同步中" : "同步课表"}</span></button>} />
+    <PageHeading eyebrow={`${now.getFullYear()} · ${String(now.getMonth() + 1).padStart(2, "0")} · ${String(now.getDate()).padStart(2, "0")} / ${WEEKDAYS[todayIndex]}`} title={`${greeting}，${me.name || "同学"}`} description="查看今天和本周的课程、时间与地点。" actions={<button className="button secondary refresh-button" onClick={refresh} disabled={refreshing || loading}>{refreshing ? <Spinner /> : <RefreshCw />}<span>{refreshing ? "同步中" : "同步课表"}</span></button>} />
 
     {banner && <div className={`status-banner ${banner.tone}`}><AlertCircle /><span>{banner.text}</span><button onClick={me.status === "error" ? refresh : onReauth}>{banner.action}<ArrowRight /></button>{me.sso_short && me.status === "ok" && <button className="icon-button" aria-label="不再提示" onClick={() => { setSsoDismissed(true); try { localStorage.setItem(`kb_sso_tip_${me.student_id}`, "1"); } catch { /* optional */ } }}><X /></button>}</div>}
 
     <section className="overview-grid">
       <article className="focus-card">
         <div className="focus-card-top"><span className="focus-label"><i />{live ? "正在上课" : next ? "下一节课" : "今日课程"}</span><span>{isCurrentWeek ? "今天" : `第 ${week} 周`}</span></div>
-        {focus ? <div className="focus-content"><div><span className="focus-time">{T.formatMinutes(focus.start)}<small>{T.formatMinutes(focus.end)}</small></span><h2>{focus.courseName}</h2><p><MapPin />{[focus.activity.campus, focus.activity.room || focus.activity.building].filter(Boolean).join(" · ") || "地点待定"}<span>·</span><UserRound />{(focus.activity.teachers || []).join("、") || "教师待定"}</p></div><LiquidGlass className="focus-glass-action" radius={999}><button className="round-arrow" onClick={() => setSelected(focus)} aria-label="查看课程详情"><ArrowRight /></button></LiquidGlass></div> : <div className="focus-content no-class"><div><span className="focus-time">放空一下</span><h2>{isCurrentWeek ? "今天没有待上的课" : "本周没有待上的课"}</h2><p><Coffee />留一点时间，给喜欢的事。</p></div><Sparkles className="focus-spark" /></div>}
+        {focus ? <div className="focus-content"><div><span className="focus-time">{T.formatMinutes(focus.start)}<small>{T.formatMinutes(focus.end)}</small></span><h2>{focus.courseName}</h2><p><MapPin />{[focus.activity.campus, focus.activity.room || focus.activity.building].filter(Boolean).join(" · ") || "地点待定"}<span>·</span><UserRound />{(focus.activity.teachers || []).join("、") || "教师待定"}</p></div><LiquidGlass className="focus-glass-action" radius={999}><button className="round-arrow" onClick={() => setSelected(focus)} aria-label="查看课程详情"><ArrowRight /></button></LiquidGlass></div> : <div className="focus-content no-class"><div><span className="focus-time">课程安排</span><h2>{isCurrentWeek ? todayLessons.length ? "今天的课程已结束" : "今天没有课程" : "本周没有待上的课"}</h2><p><Coffee />可切换周次或日期查看其他安排。</p></div><Sparkles className="focus-spark" /></div>}
         <div className="focus-progress"><span style={{ width: live ? `${Math.min(100, Math.max(0, (nowMinutes - live.start) / (live.end - live.start) * 100))}%` : "0%" }} /></div>
       </article>
       <div className="stat-stack">
-        <article className="stat-card"><span className="stat-icon mint"><CalendarCheck /></span><div><small>今日课程</small><strong>{isCurrentWeek ? todayLessons.length : "—"}<em>节</em></strong></div><span className="stat-caption">{isCurrentWeek ? todayLessons.length ? "按节奏来就好" : "自由安排的一天" : "回到本周查看"}</span></article>
+        <article className="stat-card"><span className="stat-icon mint"><CalendarCheck /></span><div><small>今日课程</small><strong>{isCurrentWeek ? todayLessons.length : "—"}<em>节</em></strong></div><span className="stat-caption">{isCurrentWeek ? todayLessons.length ? "点击课程查看详情" : "今天没有课程" : "切换到本周查看"}</span></article>
         <article className="stat-card"><span className="stat-icon lilac"><BookOpen /></span><div><small>本周课程</small><strong>{lessons.length}<em>节</em></strong></div><span className="stat-caption">{activeDays} 天有课 · {Math.round(weekMinutes / 60 * 10) / 10} 小时</span></article>
       </div>
       <article className="sync-card"><div className="sync-card-head"><span className={`status-dot ${me.status}`} /><span>{STATUS[me.status]?.label || "同步状态"}</span><Check /></div><strong>{T.relativeTime(timetable?.fetched_at || me.last_success_at)}更新</strong><p>{me.next_refresh_at ? `下次自动同步 ${T.formatDateTime(me.next_refresh_at)}` : "自动同步已暂停"}</p><div className="sync-line"><i /><i /><i /><i /><i /><i /><i /></div></article>
@@ -160,10 +160,10 @@ export function Schedule({ me, onMeChange, onReauth }: { me: Me; onMeChange: (me
 
     <section className="timetable-panel">
       <div className="timetable-head">
-        <div className="week-navigator"><button className="icon-button" disabled={week <= 1 || loading} onClick={() => setWeek(week - 1)} aria-label="上一周"><ChevronLeft /></button><div><h2>第 {week} 周 {isCurrentWeek && <span>本周</span>}</h2><p>{monday ? T.formatWeekRange(monday) : "日期待教务系统提供"}</p></div><button className="icon-button" disabled={week >= maxWeek || loading} onClick={() => setWeek(week + 1)} aria-label="下一周"><ChevronRight /></button></div>
+        <div className="week-navigator"><button className="icon-button" disabled={week <= 1 || loading} onClick={() => setWeek(week - 1)} aria-label="上一周"><ChevronLeft /></button><div><h2>第 {week} 周 {isCurrentWeek && <span>本周</span>}</h2><p>{monday ? T.formatWeekRange(monday) : "暂时无法显示日期"}</p></div><button className="icon-button" disabled={week >= maxWeek || loading} onClick={() => setWeek(week + 1)} aria-label="下一周"><ChevronRight /></button></div>
         <div className="timetable-tools"><select className="select semester-select" value={semesterId} onChange={(e) => { setSemesterId(Number(e.target.value)); setWeek(1); }} aria-label="选择学期">{me.semesters.map((item) => <option key={item.id} value={item.id}>{item.name}{item.id === me.current_semester_id ? " · 当前" : ""}</option>)}</select><button className="button tertiary today-button" onClick={jumpToday} aria-label="回到今天"><RotateCcw /><span>今天</span></button><div className="segmented"><button className={view === "week" ? "active" : ""} onClick={() => setView("week")}>周视图</button><button className={view === "day" ? "active" : ""} onClick={() => setView("day")}>日视图</button></div></div>
       </div>
-      <div className="timetable-meta"><span><i className="legend-dot" />{compact && view === "week" ? "整周同屏 · 时间、地点与教师已展开" : "点击课程查看详情"}</span><span>{timetable?.semester_name || "课表"} · {T.relativeTime(timetable?.fetched_at)}更新</span></div>
+      <div className="timetable-meta"><span><i className="legend-dot" />{compact && view === "week" ? "查看整周课程与上课详情" : "点击课程查看详情"}</span><span>{timetable?.semester_name || "课表"} · {T.relativeTime(timetable?.fetched_at)}更新</span></div>
       {loading ? <ScheduleSkeleton /> : error ? <EmptyState icon={<AlertCircle />} title="课表暂时加载失败" text={error} action={<button className="button primary" onClick={() => load()}>重新加载</button>} /> : !timetable ? <EmptyState icon={<CalendarDays />} title="这个学期还没有课表" text="从教务系统同步一次，课程就会出现在这里。" action={<button className="button primary" onClick={refresh}><RefreshCw /> 立即同步</button>} /> : view === "week" ? compact ? <CompactWeekGrid lessons={lessons} monday={monday} now={now} currentWeek={isCurrentWeek} onSelect={setSelected} /> : <WeekGrid lessons={lessons} monday={monday} now={now} currentWeek={isCurrentWeek} onSelect={setSelected} /> : <DayView lessons={lessons} selectedDay={day} setDay={setDay} monday={monday} now={now} currentWeek={isCurrentWeek} onSelect={setSelected} />}
     </section>
     <p className="keyboard-hint"><span>←</span><span>→</span> 切换{view === "week" ? "周次" : "日期"} <span>T</span> 回到今天 <span>W</span> / <span>D</span> 切换视图</p>
@@ -221,7 +221,7 @@ function WeekHeaderCells({ monday, now, currentWeek }: { monday: Date | null; no
 }
 
 function WeekGrid({ lessons, monday, now, currentWeek, onSelect }: { lessons: LessonItem[]; monday: Date | null; now: Date; currentWeek: boolean; onSelect: (item: LessonItem) => void }) {
-  if (!lessons.length) return <EmptyState icon={<Coffee />} title="这一周，没有课" text="没有课程安排，好好休息，也可以去看看其他周。" />;
+  if (!lessons.length) return <EmptyState icon={<Coffee />} title="本周没有课程" text="可切换其他周查看课程安排。" />;
   const { lo, hi } = weekBounds(lessons);
   const timeline = layoutTimeline(lessons, lo, hi, { ppm: 0.88, minHeight: 38 });
   const height = timeline.height;
@@ -252,7 +252,7 @@ function WeekGrid({ lessons, monday, now, currentWeek, onSelect }: { lessons: Le
 }
 
 function CompactWeekGrid({ lessons, monday, now, currentWeek, onSelect }: { lessons: LessonItem[]; monday: Date | null; now: Date; currentWeek: boolean; onSelect: (item: LessonItem) => void }) {
-  if (!lessons.length) return <EmptyState icon={<Coffee />} title="这一周，没有课" text="没有课程安排，好好休息，也可以去看看其他周。" />;
+  if (!lessons.length) return <EmptyState icon={<Coffee />} title="本周没有课程" text="可切换其他周查看课程安排。" />;
   const { lo, hi } = weekBounds(lessons);
   const todayColumn = monday ? T.daysBetween(monday, now) : -1;
   const nowMinute = T.nowMinutes(now);
@@ -295,13 +295,13 @@ function DayView({ lessons, selectedDay, setDay, monday, now, currentWeek, onSel
       const dayDate = monday ? T.addDays(monday, index) : null;
       return <button role="tab" aria-selected={selectedDay === index} className={cx(selectedDay === index && "selected", currentWeek && index === T.dayIndex(now) && "today")} key={name} onClick={() => setDay(index)}><span>{name}</span><strong>{dayDate?.getDate() || "·"}</strong>{lessons.some((item) => item.day === index) && <i />}</button>;
     })}</div>
-    <div className="day-heading"><div><span className="eyebrow">DAILY AGENDA</span><h3>{WEEKDAYS[selectedDay]}{date ? ` · ${date.getMonth() + 1} 月 ${date.getDate()} 日` : ""}</h3></div><span>{items.length ? `${items.length} 节课程` : "没有课程"}</span></div>
+    <div className="day-heading"><div><span className="eyebrow">每日安排</span><h3>{WEEKDAYS[selectedDay]}{date ? ` · ${date.getMonth() + 1} 月 ${date.getDate()} 日` : ""}</h3></div><span>{items.length ? `${items.length} 节课程` : "没有课程"}</span></div>
     {items.length ? <ol className="day-lessons">{items.map((item, index) => {
       const live = isToday && item.start <= nowMinute && nowMinute < item.end;
       const past = isToday && item.end <= nowMinute;
       const next = isToday && !live && item.start > nowMinute && !items.some((other) => other.start > nowMinute && other.start < item.start);
       return <li key={`${item.courseName}-${item.start}`}><button className={cx("day-lesson", live && "live", past && "past")} onClick={() => onSelect(item)} style={cssVars({ "--lesson-color": item.color })}><span className="day-lesson-index">{String(index + 1).padStart(2, "0")}</span><span className="day-lesson-time"><strong>{T.formatMinutes(item.start)}</strong><small>{T.formatMinutes(item.end)}</small></span><i className="day-lesson-line" /><span className="day-lesson-body"><span className="day-lesson-title"><strong>{item.courseName}</strong>{live && <em>上课中</em>}{next && <em className="next">下一节</em>}</span><span><MapPin />{[item.activity.campus, item.activity.room || item.activity.building].filter(Boolean).join(" · ") || "地点待定"}</span><span><UserRound />{(item.activity.teachers || []).join("、") || "教师待定"}<Clock3 />{formatUnits(item.activity)}</span></span><ArrowRight /></button></li>;
-    })}</ol> : <EmptyState icon={<Coffee />} title={`${WEEKDAYS[selectedDay]}没有课`} text={isToday ? "今天没有安排，去做点自己喜欢的事吧。" : "这一天留给你自由安排。"} />}
+    })}</ol> : <EmptyState icon={<Coffee />} title={`${WEEKDAYS[selectedDay]}没有课`} text={isToday ? "今天没有课程安排，可切换日期查看其他课程。" : "这一天没有课程安排。"} />}
   </div>;
 }
 
@@ -309,5 +309,5 @@ function LessonDetail({ item, monday, week, onClose }: { item: LessonItem; monda
   const activity = item.activity;
   const date = monday ? T.addDays(monday, item.day) : null;
   const weeks = activity.weeksStr ? `${activity.weeksStr} 周` : activity.weekIndexes?.length ? `第 ${activity.weekIndexes.join("、")} 周` : "—";
-  return <Modal title={item.courseName} onClose={onClose} className="lesson-modal"><div className="lesson-modal-color" style={{ background: item.color }} /><span className="eyebrow">COURSE DETAIL</span><h2>{item.courseName}</h2><p className="lesson-modal-sub">第 {week} 周{date ? ` · ${date.getMonth() + 1} 月 ${date.getDate()} 日 ${WEEKDAYS[item.day]}` : ""}</p><div className="lesson-modal-time"><Clock3 /><div><strong>{formatTimeRange(item)}</strong><span>{formatUnits(activity)}</span></div></div><dl className="detail-list"><div><dt><MapPin />上课地点</dt><dd>{[activity.campus, activity.building, activity.room].filter(Boolean).join(" · ") || "—"}</dd></div><div><dt><UserRound />任课教师</dt><dd>{(activity.teachers || []).join("、") || "—"}</dd></div><div><dt><CalendarDays />上课周次</dt><dd>{weeks}</dd></div><div><dt><GraduationCap />课程学分</dt><dd>{activity.credits ?? "—"}</dd></div></dl></Modal>;
+  return <Modal title={item.courseName} onClose={onClose} className="lesson-modal"><div className="lesson-modal-color" style={{ background: item.color }} /><span className="eyebrow">课程详情</span><h2>{item.courseName}</h2><p className="lesson-modal-sub">第 {week} 周{date ? ` · ${date.getMonth() + 1} 月 ${date.getDate()} 日 ${WEEKDAYS[item.day]}` : ""}</p><div className="lesson-modal-time"><Clock3 /><div><strong>{formatTimeRange(item)}</strong><span>{formatUnits(activity)}</span></div></div><dl className="detail-list"><div><dt><MapPin />上课地点</dt><dd>{[activity.campus, activity.building, activity.room].filter(Boolean).join(" · ") || "—"}</dd></div><div><dt><UserRound />任课教师</dt><dd>{(activity.teachers || []).join("、") || "—"}</dd></div><div><dt><CalendarDays />上课周次</dt><dd>{weeks}</dd></div><div><dt><GraduationCap />课程学分</dt><dd>{activity.credits ?? "—"}</dd></div></dl></Modal>;
 }
