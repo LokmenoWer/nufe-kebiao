@@ -275,7 +275,8 @@ def up(monkeypatch):
 def outbox(monkeypatch):
     from app import mailer
     sent = []
-    monkeypatch.setattr(mailer, "send", lambda to, subject, body: sent.append((to, subject, body)) or True)
+    monkeypatch.setattr(
+        mailer, "send", lambda to, subject, body, html_body=None: sent.append((to, subject, body)) or True)
     return sent
 
 

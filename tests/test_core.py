@@ -652,6 +652,66 @@ def test_mail_build_and_mask():
     assert mailer.mask("ab@x.cn") == "a***@x.cn" and mailer.mask("bad") == "***"
 
 
+def test_mail_build_multipart_alternative():
+    from app import mailer
+
+    msg = mailer.build(mailer.Mail(
+        "someone@example.com", "测试", "纯文本正文", '<html lang="zh-CN"><body><h1>HTML 正文</h1></body></html>'))
+
+    assert msg.get_content_type() == "multipart/alternative"
+    assert msg.get_body(preferencelist=("plain",)).get_content() == "纯文本正文\n"
+    assert "HTML 正文" in msg.get_body(preferencelist=("html",)).get_content()
+    assert [part.get_content_type() for part in msg.iter_parts()] == ["text/plain", "text/html"]
+
+
+def test_email_templates_escape_dynamic_content_and_limit_lists():
+    from app import email_templates
+
+    html = email_templates.device_bound('<img src=x onerror="alert(1)">', "https://kebiao.example")
+    assert '<img src=x onerror="alert(1)">' not in html
+    assert "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in html
+
+    html = email_templates.timetable_changed(
+        "2026 <春季>", [f"课程 {i}" for i in range(16)], ["旧课程"], "https://kebiao.example", limit=15)
+    assert "2026 &lt;春季&gt;" in html and "另有 1 条" in html
+    assert "课程 14" in html and "课程 15" not in html
+
+
+def test_email_templates_cover_all_notification_types():
+    from app import email_templates
+
+    url = "https://kebiao.example"
+    pages = [
+        email_templates.verification("123456", 10, url),
+        email_templates.test(url),
+        email_templates.device_bound("Pixel 9", url),
+        email_templates.refresh_paused("error", "连接超时", url),
+        email_templates.refresh_paused("needs_rebind", "登录状态失效", url),
+        email_templates.timetable_changed("2026 春", ["高等数学"], ["大学英语"], url),
+        email_templates.exams_changed(["高等数学 · 08:00"], ["大学英语 · 10:00"], url),
+        email_templates.grades_published("2026 春", ["高等数学 · 95"], url),
+        email_templates.notices_published(["期末考试安排"], url),
+    ]
+    for html in pages:
+        assert html.startswith("<!doctype html>")
+        assert 'name="viewport"' in html and "max-width:600px" in html
+        assert 'href="https://kebiao.example/"' in html and "管理邮件通知" in html
+
+
+def test_notification_sends_text_and_html(monkeypatch):
+    from app import notify
+
+    sent = []
+    monkeypatch.setattr(notify, "_email_of", lambda *_args: "me@example.com")
+    monkeypatch.setattr(notify.mailer, "send", lambda *args, **kwargs: sent.append((args, kwargs)) or True)
+
+    notify.grades_published(1, "2026 春", ["高等数学 · 95"])
+
+    (to, subject, text), kwargs = sent[0]
+    assert to == "me@example.com" and "新成绩" in subject and "高等数学" in text
+    assert "高等数学" in kwargs["html_body"] and kwargs["html_body"].startswith("<!doctype html>")
+
+
 def test_mail_worker_retries_then_delivers(monkeypatch):
     import smtplib
     import time as _time

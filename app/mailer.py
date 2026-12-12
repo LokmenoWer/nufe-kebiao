@@ -43,6 +43,7 @@ class Mail:
     to: str
     subject: str
     body: str
+    html_body: str | None = None
 
 
 _queue: queue.Queue[Mail | None] = globals().get("_queue") or queue.Queue(maxsize=_QUEUE_MAX)
@@ -71,6 +72,8 @@ def build(mail: Mail) -> EmailMessage:
     msg["Message-ID"] = make_msgid(domain=domain)
     msg["Auto-Submitted"] = "auto-generated"  # 让对方的自动回复别回给我们
     msg.set_content(mail.body)
+    if mail.html_body:
+        msg.add_alternative(mail.html_body, subtype="html")
     return msg
 
 
@@ -90,7 +93,8 @@ def _deliver_smtp(msg: EmailMessage) -> None:
 
 
 def _deliver_log(msg: EmailMessage) -> None:
-    log.info("[MAIL_MAILER=log] to=%s subject=%s\n%s", mask(msg["To"]), msg["Subject"], msg.get_content())
+    plain = msg.get_body(preferencelist=("plain",)) if msg.is_multipart() else msg
+    log.info("[MAIL_MAILER=log] to=%s subject=%s\n%s", mask(msg["To"]), msg["Subject"], plain.get_content())
 
 
 def deliver(msg: EmailMessage) -> None:
@@ -150,12 +154,12 @@ def stop() -> None:
         thread.join(timeout=5)
 
 
-def send(to: str, subject: str, body: str) -> bool:
-    """入队；未配置邮件或队列满时返回 False（调用方不应因此失败）。"""
+def send(to: str, subject: str, body: str, html_body: str | None = None) -> bool:
+    """入队；同时保留纯文本与 HTML 正文，未配置邮件或队列满时返回 False。"""
     if not MAIL_ENABLED:
         return False
     try:
-        _queue.put_nowait(Mail(to, subject, body))
+        _queue.put_nowait(Mail(to, subject, body, html_body))
         return True
     except queue.Full:
         log.warning("mail queue full, dropping mail to=%s", mask(to))

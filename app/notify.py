@@ -14,7 +14,7 @@ import logging
 import re
 import secrets
 
-from . import crypto, db, mailer
+from . import crypto, db, email_templates, mailer
 from .config import APP_SECRET_KEY, MAIL_ENABLED, PUBLIC_BASE_URL
 from .security import RateLimiter
 
@@ -89,7 +89,8 @@ def start_verification(uid: int, raw_email: str, ip: str) -> dict:
             (uid, crypto.encrypt(email.encode(), "email-pending", uid), _code_hash(uid, code), now, now + CODE_TTL))
     mailer.send(email, f"【南财课表】邮箱验证码 {code}",
                 f"你正在南财课表绑定通知邮箱，验证码是：\n\n    {code}\n\n"
-                f"{CODE_TTL // 60} 分钟内有效。如果不是你本人操作，忽略这封邮件即可，邮箱不会被绑定。" + _FOOTER)
+                f"{CODE_TTL // 60} 分钟内有效。如果不是你本人操作，忽略这封邮件即可，邮箱不会被绑定。" + _FOOTER,
+                html_body=email_templates.verification(code, CODE_TTL // 60, PUBLIC_BASE_URL))
     return {"pending_email": email, "retry_after": RESEND_GAP, "expires_in": CODE_TTL}
 
 
@@ -144,7 +145,8 @@ def send_test(uid: int, ip: str) -> dict:
     _rate_limit(uid, ip)
     mailer.send(email, "【南财课表】测试邮件",
                 "这是一封测试邮件：能收到说明邮件通知已经可用。\n"
-                "如果它进了垃圾箱，请把发件人加入通讯录或白名单，免得错过刷新暂停的提醒。" + _FOOTER)
+                "如果它进了垃圾箱，请把发件人加入通讯录或白名单，免得错过刷新暂停的提醒。" + _FOOTER,
+                html_body=email_templates.test(PUBLIC_BASE_URL))
     return {"ok": True}
 
 
@@ -192,7 +194,8 @@ def device_bound(uid: int, device_name: str) -> None:
         mailer.send(email, "【南财课表】有新设备绑定了安卓 App",
                     f"设备“{device_name}”刚刚绑定了你的安卓 App，可以读取你的姓名、学号等个人信息。\n\n"
                     f"如果不是你本人操作，请打开网站「设置 → 安卓 App」撤销设备并重新生成链接：{PUBLIC_BASE_URL}/"
-                    + _FOOTER)
+                    + _FOOTER,
+                    html_body=email_templates.device_bound(device_name, PUBLIC_BASE_URL))
 
 
 def refresh_paused(uid: int, status: str, message: str) -> None:
@@ -207,7 +210,8 @@ def refresh_paused(uid: int, status: str, message: str) -> None:
     else:
         subject = "【南财课表】需要你重新登录，自动刷新已暂停"
         lead = "后台自动刷新已暂停：学校统一身份认证需要你本人完成一次登录（或验证码 / 二次认证）。在那之前，课表和日历订阅都不会更新。"
-    mailer.send(email, subject, f"{lead}\n\n原因：{message}\n\n打开网站重新登录：{PUBLIC_BASE_URL}/" + _FOOTER)
+    mailer.send(email, subject, f"{lead}\n\n原因：{message}\n\n打开网站重新登录：{PUBLIC_BASE_URL}/" + _FOOTER,
+                html_body=email_templates.refresh_paused(status, message, PUBLIC_BASE_URL))
 
 
 def timetable_changed(uid: int, semester_name: str, added: list[str], removed: list[str]) -> None:
@@ -224,7 +228,9 @@ def timetable_changed(uid: int, semester_name: str, added: list[str], removed: l
             if len(items) > MAX_LISTED_CHANGES:
                 parts.append(f"  …… 另有 {len(items) - MAX_LISTED_CHANGES} 条")
     parts.append(f"\n以教务系统为准。查看课表：{PUBLIC_BASE_URL}/")
-    mailer.send(email, f"【南财课表】{semester_name} 课表有变动", "\n".join(parts) + _FOOTER)
+    mailer.send(email, f"【南财课表】{semester_name} 课表有变动", "\n".join(parts) + _FOOTER,
+                html_body=email_templates.timetable_changed(
+                    semester_name, added, removed, PUBLIC_BASE_URL, MAX_LISTED_CHANGES))
 
 
 def exams_changed(uid: int, added: list[str], removed: list[str]) -> None:
@@ -240,7 +246,8 @@ def exams_changed(uid: int, added: list[str], removed: list[str]) -> None:
     if removed:
         parts += ["\n取消 / 调整前：", *[f"  · {x}" for x in removed[:MAX_LISTED_CHANGES]]]
     parts.append(f"\n以教务系统为准。查看：{PUBLIC_BASE_URL}/")
-    mailer.send(email, "【南财课表】考试安排有变动", "\n".join(parts) + _FOOTER)
+    mailer.send(email, "【南财课表】考试安排有变动", "\n".join(parts) + _FOOTER,
+                html_body=email_templates.exams_changed(added, removed, PUBLIC_BASE_URL, MAX_LISTED_CHANGES))
 
 
 def grades_published(uid: int, semester_name: str, grades: list[str]) -> None:
@@ -252,7 +259,9 @@ def grades_published(uid: int, semester_name: str, grades: list[str]) -> None:
     body = (f"{semester_name} 有新成绩发布或成绩更新：\n\n" +
             "\n".join(f"  · {x}" for x in grades[:MAX_LISTED_CHANGES]) +
             f"\n\n查看成绩：{PUBLIC_BASE_URL}/")
-    mailer.send(email, "【南财课表】有新成绩发布", body + _FOOTER)
+    mailer.send(email, "【南财课表】有新成绩发布", body + _FOOTER,
+                html_body=email_templates.grades_published(
+                    semester_name, grades, PUBLIC_BASE_URL, MAX_LISTED_CHANGES))
 
 
 def notices_published(uid: int, titles: list[str]) -> None:
@@ -264,4 +273,5 @@ def notices_published(uid: int, titles: list[str]) -> None:
     body = ("教务系统发布了新通知：\n\n" +
             "\n".join(f"  · {x}" for x in titles[:MAX_LISTED_CHANGES]) +
             f"\n\n查看通知：{PUBLIC_BASE_URL}/")
-    mailer.send(email, "【南财课表】教务系统有新通知", body + _FOOTER)
+    mailer.send(email, "【南财课表】教务系统有新通知", body + _FOOTER,
+                html_body=email_templates.notices_published(titles, PUBLIC_BASE_URL, MAX_LISTED_CHANGES))

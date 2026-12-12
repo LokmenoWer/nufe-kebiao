@@ -52,6 +52,7 @@ _RELOAD_ORDER = (
     "app.vpn_tunnel",
     "app.vpn",
     "app.presence",
+    "app.email_templates",
     "app.mailer",
     "app.ics",
     "app.widget",
