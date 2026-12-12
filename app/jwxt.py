@@ -142,6 +142,21 @@ def get_print_data(session: requests.Session, semester_id: int) -> dict:
     return parse_print_data(_read_capped(r, PRINT_DATA_MAX_BYTES))
 
 
+def get_schedule_remarks(session: requests.Session, print_data: dict) -> dict[int, str]:
+    """打印接口省略备注时，从学校课程详情接口按教学班一次性补齐。"""
+    lesson_ids = sorted({_as_int(a.get("lessonId") or a.get("lesson_id"))
+                         for vm in print_data.get("studentTableVms") or [] if isinstance(vm, dict)
+                         for a in vm.get("activities") or [] if isinstance(a, dict)} - {None})
+    if not lesson_ids:
+        return {}
+    try:
+        r = _check(session.post(f"{JW_BASE}/student/ws/schedule-table/datum",
+                                json={"lessonIds": lesson_ids}, headers={"Accept": "application/json"}, stream=True))
+        return schedule_remark_map(parse_print_data(_read_capped(r, PRINT_DATA_MAX_BYTES)))
+    except (ValueError, requests.RequestException):
+        return {}
+
+
 def get_semester_detail(session: requests.Session, semester_id: int) -> dict | None:
     try:
         r = _check(session.get(semester_detail_url(semester_id), headers={"Accept": "application/json"}))
@@ -171,7 +186,25 @@ def _as_int(value) -> int | None:
         return None
 
 
-def normalize(print_data: dict) -> dict:
+def schedule_remark_map(body: dict) -> dict[int, str]:
+    """从课程详情的逐次排课中提取备注；详情接口的学期字段和嵌套结构不转发给客户端。"""
+    result = body.get("result") if isinstance(body, dict) else None
+    rows = result.get("scheduleList") if isinstance(result, dict) else None
+    remarks = {}
+    for item in rows or []:
+        if not isinstance(item, dict):
+            continue
+        lesson = item.get("lesson") if isinstance(item.get("lesson"), dict) else {}
+        lesson_id = _as_int(item.get("lessonId") or item.get("lesson_id") or lesson.get("id"))
+        remark = next((str(value).strip() for value in (
+            item.get("remark"), item.get("scheduleRemark"), item.get("activityRemark"), lesson.get("remark")
+        ) if value and str(value).strip()), "")
+        if lesson_id and remark:
+            remarks[lesson_id] = remark
+    return remarks
+
+
+def normalize(print_data: dict, schedule_remarks: dict[int, str] | None = None) -> dict:
     """把 print-data 精简为前端/ICS 需要的结构。字段脏了就跳过，不让一条坏数据拖垮整份课表。"""
     vms = print_data.get("studentTableVms") or []
     if not isinstance(vms, list) or not vms:
@@ -193,8 +226,10 @@ def normalize(print_data: dict) -> dict:
             wi = _as_int(w)
             if wi and 1 <= wi <= 60:
                 weeks.append(wi)
+        lesson_id = _as_int(a.get("lessonId") or a.get("lesson_id"))
         acts.append({
             "courseName": str(a.get("courseName") or ""),
+            "lessonId": lesson_id,
             "teachers": [n for n in (_teacher_name(t) for t in a.get("teachers") or []) if n],
             "weekday": weekday,
             "startUnit": start,
@@ -207,7 +242,8 @@ def normalize(print_data: dict) -> dict:
             "startTime": str(a.get("startTime") or ""),
             "endTime": str(a.get("endTime") or ""),
             "credits": a.get("credits"),
-            "remark": str(a.get("remark") or a.get("scheduleRemark") or a.get("activityRemark") or "").strip(),
+            "remark": str(a.get("remark") or a.get("scheduleRemark") or a.get("activityRemark") or "").strip()
+                      or (schedule_remarks or {}).get(lesson_id, ""),
         })
     return {"student": student, "activities": acts}
 
@@ -230,8 +266,9 @@ def requested_semester(page: CoursePage, semester_id) -> int:
     return requested or page.current_semester_id
 
 
-def build_timetable(page: CoursePage, semester_id: int, print_data: dict, detail: dict | None) -> dict:
-    """课表页 + print-data（+ 学期详情）→ 存库用的结构。服务器自己抓的和小组件代抓上传的都走这里。"""
+def build_timetable(page: CoursePage, semester_id: int, print_data: dict, detail: dict | None,
+                    schedule_remarks: dict[int, str] | None = None) -> dict:
+    """课表页 + print-data（+ 学期与排课详情）→ 存库用的结构。手机代抓上传也走这里。"""
     name = next((s["name"] for s in page.semesters if s["id"] == semester_id), str(semester_id))
     return {
         "person_id": page.person_id,
@@ -240,7 +277,7 @@ def build_timetable(page: CoursePage, semester_id: int, print_data: dict, detail
         "current_semester_id": page.current_semester_id,
         "semesters": page.semesters,
         "semester_detail": detail if isinstance(detail, dict) else None,
-        **normalize(print_data),
+        **normalize(print_data, schedule_remarks),
     }
 
 
@@ -259,5 +296,6 @@ def fetch_timetable(session: requests.Session, semester_id: int | None = None,
     page = parse_course_page(page_html) if page_html else get_course_page(session)
     sid = requested_semester(page, semester_id)
     print_data = get_print_data(session, sid)
+    schedule_remarks = get_schedule_remarks(session, print_data)
     detail = None if week1_known(sid, page.semesters) else get_semester_detail(session, sid)
-    return build_timetable(page, sid, print_data, detail)
+    return build_timetable(page, sid, print_data, detail, schedule_remarks)

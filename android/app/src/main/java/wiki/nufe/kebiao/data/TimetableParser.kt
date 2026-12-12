@@ -243,12 +243,12 @@ object TimetableParser {
     }
 
     private data class Activity(
-        val name: String, val teachers: List<String>, val weekday: Int, val startUnit: Int,
+        val name: String, val lessonId: Int?, val teachers: List<String>, val weekday: Int, val startUnit: Int,
         val endUnit: Int, val weeks: List<Int>, val weeksText: String, val room: String,
         val building: String, val campus: String, val start: String, val end: String,
         val remark: String,
     ) {
-        fun json() = JSONObject().put("courseName", name).put("teachers", JSONArray(teachers))
+        fun json() = JSONObject().put("courseName", name).put("lessonId", lessonId ?: JSONObject.NULL).put("teachers", JSONArray(teachers))
             .put("weekday", weekday).put("startUnit", startUnit).put("endUnit", endUnit)
             .put("weekIndexes", JSONArray(weeks)).put("weeksStr", weeksText)
             .put("room", room).put("building", building).put("campus", campus)
@@ -301,9 +301,31 @@ object TimetableParser {
         fun clock(key: String): String = scalarText(a, key).let { hm(it) ?: it }
         val remark = listOf("remark", "scheduleRemark", "activityRemark")
             .firstOrNull { scalarText(a, it).isNotBlank() }?.let { scalarText(a, it).trim() }.orEmpty()
-        Activity(name, names, weekday, su, maxOf(eu ?: su, su), weeks, weeksText,
+        Activity(name, integer(a.opt("lessonId")), names, weekday, su, maxOf(eu ?: su, su), weeks, weeksText,
             scalarText(a, "room"), scalarText(a, "building"), scalarText(a, "campus"),
             clock("startTime"), clock("endTime"), remark)
+    }
+
+    /** print-data 省略备注时，用学校逐次排课详情按 lessonId 补齐；只保留备注文本。 */
+    internal fun applyScheduleRemarks(timetable: JSONObject, detail: JSONObject): JSONObject {
+        val rows = detail.optJSONObject("result")?.optJSONArray("scheduleList") ?: return timetable
+        val remarks = mutableMapOf<Int, String>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val lesson = row.optJSONObject("lesson")
+            val id = integer(row.opt("lessonId")) ?: integer(row.opt("lesson_id")) ?: integer(lesson?.opt("id"))
+            val remark = listOf(row.optString("remark"), row.optString("scheduleRemark"),
+                row.optString("activityRemark"), lesson?.optString("remark").orEmpty())
+                .firstOrNull(String::isNotBlank)?.trim().orEmpty()
+            if (id != null && remark.isNotEmpty()) remarks[id] = remark
+        }
+        val activities = timetable.optJSONArray("activities") ?: return timetable
+        for (i in 0 until activities.length()) {
+            val activity = activities.optJSONObject(i) ?: continue
+            val id = integer(activity.opt("lessonId")) ?: continue
+            if (activity.optString("remark").isBlank()) remarks[id]?.let { activity.put("remark", it) }
+        }
+        return timetable
     }
 
     private fun parseWeeks(text: String): List<Int> {

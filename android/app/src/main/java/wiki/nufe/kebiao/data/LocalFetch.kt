@@ -6,8 +6,12 @@ import java.util.concurrent.TimeUnit
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 object SchoolUrls {
@@ -28,6 +32,7 @@ object SchoolUrls {
 
     fun printData(id: Int) = "https://$JW_HOST/student/for-std/course-table/semester/$id/print-data?semesterId=$id&hasExperiment=true"
     fun semesterDetail(id: Int) = "https://$JW_HOST/student/ws/semester/get/$id"
+    const val SCHEDULE_DATUM = "https://$JW_HOST/student/ws/schedule-table/datum"
 }
 
 class SchoolSessionExpired : IOException("学校登录已失效，请在 App 中重新登录")
@@ -83,6 +88,32 @@ class LocalFetch(
         throw IOException("学校跳转次数过多")
     }
 
+    private fun scheduleDetail(lessonIds: List<Int>): JSONObject {
+        if (lessonIds.isEmpty()) return JSONObject()
+        val payload = JSONObject().put("lessonIds", JSONArray(lessonIds)).toString()
+        val request = Request.Builder().url(SchoolUrls.SCHEDULE_DATUM)
+            .header("Accept", "application/json").header("X-Requested-With", "XMLHttpRequest")
+            .post(payload.toRequestBody("application/json".toMediaType())).build()
+        client.newCall(request).execute().use { response ->
+            if (response.code in 300..399 || response.code in 401..403) throw SchoolSessionExpired()
+            if (response.code >= 400) throw IOException("学校请求失败（${response.code}）")
+            val body = response.body ?: throw IOException("学校返回空响应")
+            val text = body.byteStream().use { input ->
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val size = input.read(buffer)
+                    if (size < 0) break
+                    if (output.size() + size > MAX_BODY_BYTES) throw SchoolPageException("课表数据过大")
+                    output.write(buffer, 0, size)
+                }
+                output.toString("UTF-8")
+            }
+            if (SchoolUrls.loginPage(response.request.url) || !text.trimStart().startsWith("{")) throw SchoolSessionExpired()
+            return JSONObject(text)
+        }
+    }
+
     fun coursePage(): String {
         val first = get(SchoolUrls.COURSE)
         if (!SchoolUrls.loginPage(first.url) && hasCourseData(first.body)) return first.body
@@ -120,7 +151,19 @@ class LocalFetch(
         } catch (_: IOException) {
             null
         }
-        return TimetableParser.parse(html, print.body, detail, previous)
+        val timetable = TimetableParser.parse(html, print.body, detail, previous)
+        val lessonIds = timetable.optJSONArray("activities")?.let { activities ->
+            (0 until activities.length()).mapNotNull { activities.optJSONObject(it)?.optInt("lessonId") }
+                .filter { it > 0 }.distinct()
+        }.orEmpty()
+        if (lessonIds.isEmpty()) return timetable
+        return try {
+            TimetableParser.applyScheduleRemarks(timetable, scheduleDetail(lessonIds))
+        } catch (_: IOException) {
+            timetable
+        } catch (_: JSONException) {
+            timetable
+        }
     }
 
     fun touchSso(): Boolean {

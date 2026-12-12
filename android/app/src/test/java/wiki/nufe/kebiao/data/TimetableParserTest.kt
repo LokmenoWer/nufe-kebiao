@@ -41,6 +41,19 @@ class TimetableParserTest {
     private fun weeks(t: JSONObject): List<Int> = t.getJSONArray("activities").getJSONObject(0)
         .getJSONArray("weekIndexes").let { a -> (0 until a.length()).map { a.getInt(it) } }
 
+    @Test fun fillsRemarkFromScheduleDetail() {
+        val source = activity().put("lessonId", 101)
+        source.remove("remark")
+        val timetable = parse(source)
+        val detail = JSONObject().put("result", JSONObject().put("scheduleList", JSONArray()
+            .put(JSONObject().put("lessonId", 101).put("remark", "  需携带实验报告  ").put("private", "drop"))))
+        TimetableParser.applyScheduleRemarks(timetable, detail)
+        val stored = timetable.getJSONArray("activities").getJSONObject(0)
+        assertEquals("需携带实验报告", stored.getString("remark"))
+        assertFalse(stored.has("private"))
+        assertEquals("需携带实验报告", projected(timetable).today!!.lessons.single().remark)
+    }
+
     @Test fun parsesSyntheticFixtureAndNeverPersistsRawIdentity() {
         val t = TimetableParser.parse(html, fixture("print-data.json"), fixture("detail.json"), nowMs = ms())
         assertEquals(901, TimetableParser.semesterId(html))

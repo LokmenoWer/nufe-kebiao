@@ -7,6 +7,7 @@
     "activities": [
       {
         "courseName": "测试数学",
+        "lessonId": 101,
         "teachers": [{"name": "甲老师(合成工号)", "id": 700001}, "乙老师（测试学院）"],
         "weekday": "1", "startUnit": "1", "endUnit": "2",
         "weekIndexes": [3, "1", 2, 2], "weeksStr": "1~3",

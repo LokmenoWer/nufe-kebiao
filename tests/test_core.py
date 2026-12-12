@@ -58,6 +58,23 @@ def test_normalize_strips_teacher_ids():
     assert d["activities"][0]["remark"] == "单周在智慧教室上课"
 
 
+def test_schedule_detail_supplies_remark_missing_from_print_data():
+    detail = {"result": {"scheduleList": [
+        {"lessonId": 101, "remark": "  需携带实验报告  ", "private": "drop"},
+        {"lesson": {"id": 102, "remark": "使用机房"}},
+        {"lessonId": 103, "remark": ""},
+    ]}}
+    remarks = jwxt.schedule_remark_map(detail)
+    assert remarks == {101: "需携带实验报告", 102: "使用机房"}
+    data = jwxt.normalize({"studentTableVms": [{"activities": [
+        {"lessonId": 101, "courseName": "实验课", "weekday": 1, "startUnit": 1, "weekIndexes": [1]},
+        {"lessonId": 102, "courseName": "机房课", "weekday": 2, "startUnit": 1, "weekIndexes": [1]},
+    ]}]}, remarks)
+    assert [a["remark"] for a in data["activities"]] == ["需携带实验报告", "使用机房"]
+    assert [a["lessonId"] for a in data["activities"]] == [101, 102]
+    assert "private" not in str(data)
+
+
 def test_aead_bound_to_user():
     blob = crypto.encrypt(b"secret", "password", 1)
     assert crypto.decrypt(blob, "password", 1) == b"secret"
