@@ -13,6 +13,14 @@ object CourseSelectionClient {
 
     data class Overview(val turns: List<SelectionTurn>, val plans: List<SelectionPlan>)
 
+    @Volatile var cachedOverview: Overview? = null
+    @Volatile var cachedVpn: VpnClient.Status? = null
+
+    fun clearCache() {
+        cachedOverview = null
+        cachedVpn = null
+    }
+
     fun overview(context: Context): Overview =
         parseOverview(request(context, "/mobile/me/course-selection/turns", "GET"))
 
