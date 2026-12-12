@@ -17,6 +17,7 @@ export interface Activity {
   startTime?: string;
   endTime?: string;
   credits?: number | string;
+  remark?: string;
 }
 
 export interface LessonItem {

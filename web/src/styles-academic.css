@@ -92,17 +92,36 @@
 .lesson-result > p { margin: 8px 0; color: var(--muted); font-size: 10px; line-height: 1.6; white-space: pre-line; }
 .lesson-meta { display: flex; flex-wrap: wrap; gap: 12px; color: var(--muted); font-size: 9px; }
 .lesson-result .conflict-note { color: var(--danger); }
-.program-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.program-status-filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 16px 0 4px; }
+.program-status-filters button { display: flex; align-items: baseline; justify-content: center; gap: 4px; min-height: 48px; padding: 10px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); color: var(--muted); }
+.program-status-filters button:hover { border-color: var(--primary); color: var(--ink); }
+.program-status-filters button.active { border-color: var(--primary); background: var(--lilac); color: var(--primary); }
+.program-status-filters button > span { margin-right: 5px; font-size: 11px; }
+.program-status-filters button > strong { font-size: 18px; font-weight: 600; }
+.program-status-filters button > small { font-size: 9px; }
+.program-layout { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(260px, .75fr); gap: 18px; }
 .program-layout h3 { margin: 18px 0 10px; font-size: 15px; }
-.program-module { margin-bottom: 7px; border: 1px solid var(--line); border-radius: 7px; }
-.program-module summary { display: flex; justify-content: space-between; padding: 12px; cursor: pointer; font-size: 11px; }
-.program-module summary span { color: var(--muted); }
-.program-module > div { padding: 0 10px; }
-.program-module article { padding: 10px 2px; border-top: 1px solid var(--line); }
-.program-module article > div { display: flex; justify-content: space-between; gap: 8px; }
-.program-module article strong { font-size: 10px; }
-.program-module article code, .program-module article span, .program-module article small { color: var(--muted); font-size: 9px; }
-.program-module article p { color: var(--muted); font-size: 9px; }
+.program-module { margin-bottom: 9px; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; }
+.program-module summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 13px; cursor: pointer; background: var(--surface-soft); font-size: 12px; }
+.program-module summary span { flex: none; color: var(--muted); font-size: 10px; }
+.program-module > div { padding: 0 12px; }
+.program-course { padding: 13px 2px; border-top: 1px solid var(--line); }
+.program-course-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.program-course-head > div { min-width: 0; }
+.program-course-head strong { display: block; font-size: 12px; line-height: 1.5; }
+.program-course-head code { display: block; margin-top: 3px; color: var(--muted); font-size: 9px; }
+.program-status { flex: none; min-width: 52px; padding: 4px 8px; border: 1px solid transparent; border-radius: 999px; text-align: center; font-size: 10px; font-weight: 600; }
+.program-status.passed { border-color: color-mix(in srgb, var(--success) 25%, transparent); background: var(--mint); color: var(--success); }
+.program-status.taking { border-color: color-mix(in srgb, var(--primary) 25%, transparent); background: var(--lilac); color: var(--primary); }
+.program-status.failed { border-color: color-mix(in srgb, var(--danger) 25%, transparent); background: color-mix(in srgb, var(--danger) 9%, var(--surface)); color: var(--danger); }
+.program-status.unrepaired { border-color: color-mix(in srgb, var(--gold) 28%, transparent); background: var(--peach); color: var(--gold); }
+.program-status.recognized { border-color: color-mix(in srgb, var(--success) 20%, transparent); color: var(--success); }
+.program-status.pending { border-color: var(--line); color: var(--muted); }
+.program-course-meta { display: grid; grid-template-columns: .65fr 1fr 1.35fr; gap: 10px; margin-top: 11px; }
+.program-course-meta > span { color: var(--ink); font-size: 10px; line-height: 1.5; }
+.program-course-meta small { display: block; margin-bottom: 2px; color: var(--muted); font-size: 9px; }
+.program-course > p { margin: 9px 0 0; color: var(--muted); font-size: 9px; line-height: 1.6; }
+.program-incomplete-note { margin: -3px 0 12px; color: var(--muted); font-size: 10px; line-height: 1.6; }
 .incomplete-module { margin-bottom: 8px; padding: 10px; border-left: 2px solid var(--gold); background: var(--surface-soft); }
 .incomplete-title { display: flex; justify-content: space-between; font-size: 11px; }
 .incomplete-title span { color: var(--gold); }
@@ -172,6 +191,9 @@
   .academic-panel-head h2 { font-size: 20px; }
   .academic-panel-head .button-row { flex-wrap: wrap; justify-content: flex-end; }
   .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .program-status-filters { display: flex; overflow-x: auto; padding-bottom: 4px; }
+  .program-status-filters button { flex: none; min-width: 92px; }
+  .program-course-meta { gap: 7px; }
   .room-results, .book-grid { grid-template-columns: 1fr; }
   .academic-item { flex-direction: column; }
   .academic-item > div:last-child { text-align: left; }

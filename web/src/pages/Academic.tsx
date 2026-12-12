@@ -189,12 +189,65 @@ function Lessons({ me }: { me: Me }) {
   </section>;
 }
 
+const PROGRAM_STATUS: Record<string, { id: string; label: string }> = {
+  PASSED: { id: "passed", label: "已完成" },
+  TAKING: { id: "taking", label: "在修" },
+  FAILED: { id: "failed", label: "未通过" },
+  UNREPAIRED: { id: "unrepaired", label: "未修" },
+  RECOGNIZED: { id: "recognized", label: "已认定" },
+  SKIP: { id: "recognized", label: "免修" },
+  EXEMPT: { id: "recognized", label: "免修" },
+};
+
+function programStatus(course: any) {
+  const code = course.final_result || course.result || course.system_result || "";
+  return PROGRAM_STATUS[code] || { id: "pending", label: "状态待确认" };
+}
+
+function programTerm(term: unknown) {
+  if (!term) return "未指定";
+  const labels = String(term).split(",").map((part) => {
+    const match = /^TERM_(\d+)$/i.exec(part.trim());
+    return match ? `第 ${Number(match[1])} 学期` : "学期待确认";
+  });
+  return [...new Set(labels)].join("、");
+}
+
+function programSummary(data: any) {
+  const summary = { ...(data?.summary || {}) };
+  const courses = (data?.modules || []).flatMap((module: any) => module.courses || []);
+  const taking = courses.filter((course: any) => programStatus(course).id === "taking");
+  const reported = [summary.inCredits, summary.takingCredits].find((value) => typeof value === "number" && value > 0);
+  summary.inCredits = reported ?? (taking.length ? taking.reduce((total: number, course: any) => total + (Number(course.credits) || 0), 0) : summary.inCredits);
+  summary.inProgressCount = taking.length;
+  return summary;
+}
+
 function Program() {
   const resource = useResource<any>("api/program-completion");
-  const summary = resource.data?.summary || {};
+  const [filter, setFilter] = useState("all");
+  const summary = programSummary(resource.data);
+  const modules = resource.data?.modules || [];
+  const courses = modules.flatMap((module: any) => module.courses || []);
+  const filters = [
+    { id: "all", label: "全部" },
+    { id: "passed", label: "已完成" },
+    { id: "taking", label: "在修" },
+    { id: "failed", label: "未通过" },
+    { id: "unrepaired", label: "未修" },
+  ].map((item) => ({ ...item, count: item.id === "all" ? courses.length : courses.filter((course: any) => programStatus(course).id === item.id).length }));
+  const visibleModules = modules.map((module: any) => ({
+    ...module,
+    visibleCourses: (module.courses || []).filter((course: any) => filter === "all" || programStatus(course).id === filter),
+  })).filter((module: any) => module.visibleCourses.length > 0);
   return <section className="academic-panel"><div className="academic-panel-head"><div><h2>毕业进度</h2><p>{resource.data?.note}</p></div><Refresh loading={resource.refreshing} onClick={resource.refresh} /></div><Panel loading={resource.loading} error={resource.error}>
-    <div className="metric-grid"><Metric label="通过学分" value={summary.passedCredits ?? "—"} /><Metric label="未通过学分" value={summary.failedCredits ?? "—"} /><Metric label="在读学分" value={summary.inCredits ?? summary.takingCredits ?? "—"} /><Metric label="认定学分" value={summary.recognizedCredits ?? "—"} /></div>
-    <div className="program-layout"><div><h3>培养方案模块</h3>{(resource.data?.modules || []).map((module: any, i: number) => <details className="program-module" key={`${module.name}-${i}`}><summary><strong>{module.name || `模块 ${i + 1}`}</strong><span>{module.courses.length} 门</span></summary><div>{module.courses.map((course: any, j: number) => <article key={`${course.code}-${j}`}><div><strong>{course.name}</strong><code>{course.code}</code></div><span>{course.credits} 学分 · {course.grade || "未出成绩"}</span><small>{course.result || course.system_result || "待检查"}{course.term && ` · ${course.term}`}</small>{course.substitutes.length > 0 && <p>替代：{course.substitutes.map((x: any) => x.name).join("、")}</p>}</article>)}</div></details>)}</div><div><h3>未完成课程</h3>{resource.data?.incomplete ? <IncompleteModule module={resource.data.incomplete} /> : <EmptyState icon={<Check />} title="暂无未完成清单" text="以学校系统检查为准。" />}</div></div>
+    <div className="metric-grid"><Metric label="已完成学分" value={summary.passedCredits ?? "—"} /><Metric label="未通过学分" value={summary.failedCredits ?? "—"} /><Metric label={`在修学分${summary.inProgressCount ? `（${summary.inProgressCount} 门）` : ""}`} value={summary.inCredits ?? summary.takingCredits ?? "—"} /><Metric label="认定学分" value={summary.recognizedCredits ?? "—"} /></div>
+    <div className="program-status-filters" aria-label="按课程状态筛选">{filters.map((item) => <button key={item.id} className={filter === item.id ? "active" : ""} aria-pressed={filter === item.id} onClick={() => setFilter(item.id)}><span>{item.label}</span><strong>{item.count}</strong><small>门</small></button>)}</div>
+    <div className="program-layout"><div><h3>培养方案模块</h3>{visibleModules.map((module: any, i: number) => <details className="program-module" key={`${module.name}-${i}`}><summary><strong>{module.name || `模块 ${i + 1}`}</strong><span>{filter === "all" ? `${module.courses.length} 门` : `${module.visibleCourses.length} / ${module.courses.length} 门`}</span></summary><div>{module.visibleCourses.map((course: any, j: number) => { const status = programStatus(course); return <article className={`program-course ${status.id}`} key={`${course.code}-${j}`}>
+      <div className="program-course-head"><div><strong>{course.name}</strong><code>{course.code}</code></div><span className={`program-status ${status.id}`}>{status.label}</span></div>
+      <div className="program-course-meta"><span><small>学分</small>{course.credits ?? "—"}</span><span><small>成绩</small>{course.grade ?? "未出成绩"}</span><span><small>建议修读</small>{programTerm(course.term)}</span></div>
+      {course.substitutes.length > 0 && <p>可替代课程：{course.substitutes.map((x: any) => x.name).join("、")}</p>}
+    </article>; })}</div></details>)}{visibleModules.length === 0 && <EmptyState icon={<Check />} title="此状态下暂无课程" text="切换到其他状态查看。" />}</div><div><h3>学校未完成清单</h3><p className="program-incomplete-note">包含学校检查为未修、在修或未通过的课程。</p>{resource.data?.incomplete ? <IncompleteModule module={resource.data.incomplete} /> : <EmptyState icon={<Check />} title="暂无未完成清单" text="以学校系统检查为准。" />}</div></div>
   </Panel></section>;
 }
 

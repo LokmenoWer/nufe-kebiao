@@ -602,6 +602,15 @@ def normalize_program(model: dict) -> dict:
             continue
         modules.append({"name": raw.get("nameZh"), "courses": [_program_course(x) for x in raw.get("allCourseList") or []
                         if isinstance(x, dict)]})
+    # 学校可能把 completionSummary 的在读学分留成 0，但课程明细已明确标为 TAKING。
+    # 优先采用学校给出的非零汇总；为零时按明细重算，避免把正在修读的课程显示成 0。
+    taking = [course for module in modules for course in module["courses"]
+              if (course["final_result"] or course["result"] or course["system_result"]) == "TAKING"]
+    calculated = sum(course["credits"] or 0 for course in taking)
+    reported = next((summary[key] for key in ("inCredits", "takingCredits")
+                     if isinstance(summary.get(key), int | float) and summary[key] > 0), None)
+    summary["inCredits"] = reported if reported is not None else calculated if taking else summary.get("inCredits")
+    summary["inProgressCount"] = len(taking)
     incomplete = model.get("incompletePreviewModule")
     return {"summary": summary, "modules": modules,
             "incomplete": _incomplete_module(incomplete) if isinstance(incomplete, dict) else None,

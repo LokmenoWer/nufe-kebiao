@@ -12,6 +12,7 @@
         "weekIndexes": [3, "1", 2, 2], "weeksStr": "1~3",
         "room": "A101", "building": "合成教学楼", "campus": "仙林",
         "startTime": "8:20:00", "endTime": "09:45:00",
+        "remark": "单周在智慧教室上课",
         "studentName": "不得持久化"
       },
       {

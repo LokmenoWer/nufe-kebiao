@@ -207,6 +207,7 @@ def normalize(print_data: dict) -> dict:
             "startTime": str(a.get("startTime") or ""),
             "endTime": str(a.get("endTime") or ""),
             "credits": a.get("credits"),
+            "remark": str(a.get("remark") or a.get("scheduleRemark") or a.get("activityRemark") or "").strip(),
         })
     return {"student": student, "activities": acts}
 

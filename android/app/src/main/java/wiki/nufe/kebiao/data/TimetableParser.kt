@@ -246,12 +246,13 @@ object TimetableParser {
         val name: String, val teachers: List<String>, val weekday: Int, val startUnit: Int,
         val endUnit: Int, val weeks: List<Int>, val weeksText: String, val room: String,
         val building: String, val campus: String, val start: String, val end: String,
+        val remark: String,
     ) {
         fun json() = JSONObject().put("courseName", name).put("teachers", JSONArray(teachers))
             .put("weekday", weekday).put("startUnit", startUnit).put("endUnit", endUnit)
             .put("weekIndexes", JSONArray(weeks)).put("weeksStr", weeksText)
             .put("room", room).put("building", building).put("campus", campus)
-            .put("startTime", start).put("endTime", end)
+            .put("startTime", start).put("endTime", end).put("remark", remark)
     }
 
     private fun readActivities(array: JSONArray): List<Activity> = (0 until array.length()).mapNotNull { i ->
@@ -298,9 +299,11 @@ object TimetableParser {
             text.substringBefore('(').substringBefore('（').trim().takeIf { it.isNotEmpty() }
         }.distinct().sorted() else emptyList()
         fun clock(key: String): String = scalarText(a, key).let { hm(it) ?: it }
+        val remark = listOf("remark", "scheduleRemark", "activityRemark")
+            .firstOrNull { scalarText(a, it).isNotBlank() }?.let { scalarText(a, it).trim() }.orEmpty()
         Activity(name, names, weekday, su, maxOf(eu ?: su, su), weeks, weeksText,
             scalarText(a, "room"), scalarText(a, "building"), scalarText(a, "campus"),
-            clock("startTime"), clock("endTime"))
+            clock("startTime"), clock("endTime"), remark)
     }
 
     private fun parseWeeks(text: String): List<Int> {
@@ -330,7 +333,7 @@ object TimetableParser {
     private data class Occurrence(
         val date: LocalDate, val name: String, val start: String, val end: String,
         val startUnit: Int, val endUnit: Int, val room: String, val campus: String,
-        val teachers: List<String>,
+        val teachers: List<String>, val remark: String,
     ) {
         val hasTime get() = hm(start) != null && hm(end) != null && end > start
         private val location get() = listOf(campus, room).filter { it.isNotBlank() }.distinct().joinToString(" ")
@@ -339,14 +342,16 @@ object TimetableParser {
             .put("room", location)
             .put("units", if (startUnit == endUnit) "$startUnit" else "$startUnit–$endUnit")
             .put("teachers", teachers.joinToString("、")).put("color", colors[name] ?: palette[0])
+            .put("remark", remark)
         fun json() = JSONObject().put("date", date.toString()).put("courseName", name)
             .put("startTime", start).put("endTime", end).put("startUnit", startUnit).put("endUnit", endUnit)
-            .put("room", room).put("campus", campus).put("teachers", JSONArray(teachers))
+            .put("room", room).put("campus", campus).put("teachers", JSONArray(teachers)).put("remark", remark)
         fun was(old: Occurrence): String? = when {
             start != old.start -> "原 ${old.start}"
             end != old.end -> "原 ${old.start}–${old.end}"
             room != old.room || campus != old.campus -> "原 ${old.location.ifEmpty { "地点待定" }}"
             teachers != old.teachers -> "原教师 ${old.teachers.joinToString("、").ifEmpty { "待定" }}"
+            remark != old.remark -> "原备注 ${old.remark.ifEmpty { "无" }}"
             startUnit != old.startUnit || endUnit != old.endUnit -> "原第 ${old.startUnit}–${old.endUnit} 节"
             else -> null
         }
@@ -366,7 +371,7 @@ object TimetableParser {
             a.weeks.map { w ->
                 Occurrence(monday.plusWeeks((w - 1).toLong()).plusDays((a.weekday - 1).toLong()),
                     a.name, hm(start).orEmpty(), hm(end).orEmpty(), a.startUnit, a.endUnit,
-                    a.room.ifEmpty { a.building }, a.campus, a.teachers)
+                    a.room.ifEmpty { a.building }, a.campus, a.teachers, a.remark)
             }
         }.toSet()
     }
@@ -392,7 +397,8 @@ object TimetableParser {
                         integer(o.opt("startUnit")) ?: invalid("调课历史缺少节次"),
                         integer(o.opt("endUnit")) ?: invalid("调课历史缺少节次"),
                         scalarText(o, "room"), scalarText(o, "campus"),
-                        (0 until teachers.length()).map { t -> teachers.getString(t) }.distinct().sorted())
+                        (0 until teachers.length()).map { t -> teachers.getString(t) }.distinct().sorted(),
+                        scalarText(o, "remark"))
                 }
             }
             Change(at, entries("removed"), entries("added"))
@@ -441,6 +447,7 @@ object TimetableParser {
         val old = l.optString("was").removePrefix("原").trim()
         val new = when {
             old.startsWith("教师") -> l.optString("teachers")
+            old.startsWith("备注") -> l.optString("remark").ifEmpty { "无" }
             old.startsWith("第") -> "第 ${l.optString("units")} 节"
             old.contains("–") -> "${l.optString("start")}–${l.optString("end")}"
             CLOCK_OLD_REGEX.matches(old) -> l.optString("start")

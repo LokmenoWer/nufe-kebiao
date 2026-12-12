@@ -20,6 +20,42 @@ class AcademicClientTest {
     }
 
     @Test
+    fun derivesTakingCreditsWhenSchoolSummaryIsZero() {
+        val model = JSONObject("""
+            {"completionSummary":{"inCredits":0,"takingCredits":0},"moduleList":[
+              {"allCourseList":[
+                {"code":"A","credits":3,"resultType":{"${'$'}name":"TAKING"}},
+                {"code":"B","credits":0.25,"systemResultType":{"${'$'}name":"TAKING"}},
+                {"code":"C","credits":10,"finalResultType":{"${'$'}name":"PASSED"}}
+              ]}
+            ]}
+        """)
+        assertEquals(3.25, AcademicClient.inProgressCredits(model), 0.0001)
+    }
+
+    @Test
+    fun preservesNonzeroSchoolTakingSummary() {
+        val model = JSONObject("""
+            {"completionSummary":{"inCredits":0,"takingCredits":6},"moduleList":[
+              {"allCourseList":[{"code":"A","credits":3,"resultType":{"${'$'}name":"TAKING"}}]}
+            ]}
+        """)
+        assertEquals(6.0, AcademicClient.inProgressCredits(model), 0.0001)
+    }
+
+    @Test
+    fun translatesProgramStatusesAndTerms() {
+        assertEquals("已完成", AcademicClient.programStatusLabel("PASSED"))
+        assertEquals("在修", AcademicClient.programStatusLabel("TAKING"))
+        assertEquals("未通过", AcademicClient.programStatusLabel("FAILED"))
+        assertEquals("未修", AcademicClient.programStatusLabel("UNREPAIRED"))
+        assertEquals("状态待确认", AcademicClient.programStatusLabel("NEW_SCHOOL_STATUS"))
+        assertEquals("第 5 学期", AcademicClient.programTerm("TERM_5"))
+        assertEquals("第 3 学期、第 4 学期", AcademicClient.programTerm("TERM_3,TERM_4"))
+        assertEquals("学期待确认", AcademicClient.programTerm("NEW_TERM"))
+    }
+
+    @Test
     fun payloadRetainsNextExam() {
         val exam = JSONObject().put("course", "期末课程").put("start_at", "2099-01-10T08:40:00+08:00")
             .put("end_at", "2099-01-10T10:40:00+08:00").put("time", "2099-01-10 08:40~10:40")

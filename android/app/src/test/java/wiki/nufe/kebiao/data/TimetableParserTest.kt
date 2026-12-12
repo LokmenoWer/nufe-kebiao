@@ -64,6 +64,8 @@ class TimetableParserTest {
         assertEquals("1–2", lesson.units)
         assertEquals(setOf("甲老师", "乙老师"), lesson.teachers.split("、").toSet())
         assertEquals("仙林 A101", lesson.room)
+        assertEquals("单周在智慧教室上课", t.getJSONArray("activities").getJSONObject(0).getString("remark"))
+        assertEquals("单周在智慧教室上课", lesson.remark)
         assertEquals("红山 B楼", p.tomorrow!!.lessons.single().room)
         assertEquals("08:20", p.tomorrow.lessons.single().start)
         assertFalse(lesson.changed)

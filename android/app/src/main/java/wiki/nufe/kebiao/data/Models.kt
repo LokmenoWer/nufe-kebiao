@@ -116,6 +116,7 @@ data class Lesson(
     val color: String,             // #4b63e0，与网页同色
     val changed: Boolean,
     val was: String?,              // "原 A101" / "原 10:00"
+    val remark: String = "",
 ) {
     val startMinutes: Int = toMinutes(start)
     val endMinutes: Int = toMinutes(end)
@@ -131,6 +132,7 @@ data class Lesson(
             color = o.optString("color", "#4b63e0"),
             changed = o.optBoolean("changed"),
             was = o.str("was"),
+            remark = o.optString("remark"),
         )
     }
 }

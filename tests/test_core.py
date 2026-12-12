@@ -48,12 +48,14 @@ def test_parse_course_page():
 def test_normalize_strips_teacher_ids():
     d = jwxt.normalize({"studentTableVms": [{"name": "张三", "code": "2023001", "activities": [
         {"courseName": "高数", "teachers": ["李四(10086)", "王五（2001）", "赵六(马院(兼职))"], "weekday": 1, "startUnit": 1, "endUnit": 2,
-         "weeksStr": "1~3(单)", "weekIndexes": [1, 3], "room": "A101", "startTime": "8:20", "endTime": "9:45"},
+         "weeksStr": "1~3(单)", "weekIndexes": [1, 3], "room": "A101", "startTime": "8:20", "endTime": "9:45",
+         "remark": "  单周在智慧教室上课  "},
         {"courseName": "实践周", "weekday": None, "startUnit": None},
     ]}]})
     assert d["student"]["code"] == "2023001"
     assert len(d["activities"]) == 1
     assert d["activities"][0]["teachers"] == ["李四", "王五", "赵六"]
+    assert d["activities"][0]["remark"] == "单周在智慧教室上课"
 
 
 def test_aead_bound_to_user():

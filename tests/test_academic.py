@@ -75,6 +75,33 @@ def test_program_normalization():
     assert data["incomplete"]["children"][0]["courses"][0]["name"] == "待修"
 
 
+def test_program_derives_taking_credits_when_school_summary_is_zero():
+    model = {
+        "completionSummary": {"inCredits": 0, "takingCredits": 0},
+        "moduleList": [{"nameZh": "本学期课程", "allCourseList": [
+            {"code": "A", "nameZh": "在读一", "credits": 3, "resultType": {"$name": "TAKING"}},
+            {"code": "B", "nameZh": "在读二", "credits": 0.25, "systemResultType": {"$name": "TAKING"}},
+            {"code": "C", "nameZh": "已通过", "credits": 10, "finalResultType": {"$name": "PASSED"}},
+            {"code": "D", "nameZh": "待修", "credits": 8, "resultType": {"$name": "UNREPAIRED"}},
+        ]}],
+    }
+    data = academic.normalize_program(model)
+    assert data["summary"]["inCredits"] == 3.25
+    assert data["summary"]["inProgressCount"] == 2
+
+
+def test_program_preserves_nonzero_school_taking_summary():
+    model = {
+        "completionSummary": {"inCredits": 0, "takingCredits": 6},
+        "moduleList": [{"nameZh": "本学期课程", "allCourseList": [
+            {"code": "A", "nameZh": "在读", "credits": 3, "resultType": {"$name": "TAKING"}},
+        ]}],
+    }
+    data = academic.normalize_program(model)
+    assert data["summary"]["inCredits"] == 6
+    assert data["summary"]["inProgressCount"] == 1
+
+
 def test_normalize_lessons_whitelist_and_remaining():
     body = {"data": [{"id": 1, "code": "A.001", "nameZh": "班级",
                       "course": {"id": 2, "code": "A", "nameZh": "课程", "credits": 2},

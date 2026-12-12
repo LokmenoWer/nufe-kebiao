@@ -1313,6 +1313,9 @@ private fun CourseDetailDialog(detail: SelectedCourse, onDismiss: () -> Unit) {
             if (lesson.teachers.isNotEmpty()) {
                 DetailLine("教师", lesson.teachers)
             }
+            if (lesson.remark.isNotBlank()) {
+                DetailLine("排课备注", lesson.remark)
+            }
             if (idx != detail.slots.lastIndex) {
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 10.dp),

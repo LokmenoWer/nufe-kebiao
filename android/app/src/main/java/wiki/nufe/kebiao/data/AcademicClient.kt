@@ -240,22 +240,24 @@ class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
     fun program(): AcademicResult {
         val html = getFollowing("/student/for-std/program-completion-preview").body
         val model = JSONObject(jsObject(html, "model") ?: throw IOException("培养方案格式异常"))
-        val summary = model.optJSONObject("completionSummary") ?: JSONObject()
         val items = mutableListOf<AcademicEntry>()
+        val counts = mutableMapOf("PASSED" to 0, "TAKING" to 0, "FAILED" to 0, "UNREPAIRED" to 0)
         val modules = model.optJSONArray("moduleList") ?: JSONArray()
         for (i in 0 until modules.length()) {
             val module = modules.optJSONObject(i) ?: continue
             val courses = module.optJSONArray("allCourseList") ?: JSONArray()
             for (j in 0 until courses.length()) {
                 val course = courses.optJSONObject(j) ?: continue
-                val result = course.optJSONObject("resultType")?.optString("\$name") ?: ""
+                val result = programResult(course)
+                counts[result]?.let { counts[result] = it + 1 }
                 items += AcademicEntry(course.optString("nameZh"),
                     "${module.optString("nameZh")} · ${course.optString("code")}",
-                    "${course.optDouble("credits")} 学分 · ${course.optString("termsContent")}",
-                    result.ifBlank { course.optString("gradeStr") })
+                    "${course.optDouble("credits")} 学分 · 成绩：${course.optString("gradeStr").ifBlank { "未出成绩" }} · ${programTerm(course.optString("termsContent"))}",
+                    programStatusLabel(result))
             }
         }
-        val text = "通过 ${summary.optDouble("passedCredits")} · 未通过 ${summary.optDouble("failedCredits")} · 在读 ${summary.optDouble("inCredits")} 学分"
+        val summary = model.optJSONObject("completionSummary") ?: JSONObject()
+        val text = "已完成 ${counts["PASSED"]} 门 · 未通过 ${counts["FAILED"]} 门\n在修 ${counts["TAKING"]} 门 · 未修 ${counts["UNREPAIRED"]} 门\n已完成学分 ${summary.optDouble("passedCredits")} · 在修学分 ${inProgressCredits(model)}"
         return AcademicResult(items, text)
     }
 
@@ -377,6 +379,49 @@ class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
 
         internal fun clean(value: String): String = value.replace(Regex("<[^>]+>"), " ")
             .replace(Regex("\\s+"), " ").trim()
+
+        internal fun programResult(course: JSONObject): String = listOf("finalResultType", "resultType", "systemResultType")
+            .map { course.optJSONObject(it)?.optString("\$name").orEmpty() }
+            .firstOrNull(String::isNotBlank).orEmpty()
+
+        internal fun programStatusLabel(result: String): String = when (result) {
+            "PASSED" -> "已完成"
+            "TAKING" -> "在修"
+            "FAILED" -> "未通过"
+            "UNREPAIRED" -> "未修"
+            "RECOGNIZED" -> "已认定"
+            "SKIP", "EXEMPT" -> "免修"
+            else -> "状态待确认"
+        }
+
+        internal fun programTerm(value: String): String {
+            if (value.isBlank()) return "未指定学期"
+            return value.split(',').map { part ->
+                val match = Regex("TERM_(\\d+)", RegexOption.IGNORE_CASE).matchEntire(part.trim())
+                match?.groupValues?.get(1)?.toIntOrNull()?.let { "第 $it 学期" } ?: "学期待确认"
+            }.distinct().joinToString("、")
+        }
+
+        /** 学校汇总可能为 0；优先非零汇总，否则汇总明细中状态为 TAKING 的课程。 */
+        internal fun inProgressCredits(model: JSONObject): Double {
+            val summary = model.optJSONObject("completionSummary")
+            if (summary != null) {
+                for (key in listOf("inCredits", "takingCredits")) {
+                    val value = summary.optDouble(key)
+                    if (!value.isNaN() && value > 0) return value
+                }
+            }
+            var total = 0.0
+            val modules = model.optJSONArray("moduleList") ?: return total
+            for (i in 0 until modules.length()) {
+                val courses = modules.optJSONObject(i)?.optJSONArray("allCourseList") ?: continue
+                for (j in 0 until courses.length()) {
+                    val course = courses.optJSONObject(j) ?: continue
+                    if (programResult(course) == "TAKING") total += course.optDouble("credits", 0.0)
+                }
+            }
+            return total
+        }
 
         private fun tableRows(table: String): List<List<String>> = ROW.findAll(table).map { row ->
             Regex("<t[dh]\\b[^>]*>(.*?)</t[dh]>", RegexOption.DOT_MATCHES_ALL)
