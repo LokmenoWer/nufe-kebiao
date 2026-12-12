@@ -170,7 +170,7 @@ export function Selection({ me, onOpenVpn }: { me: Me; onOpenVpn: () => void }) 
   const runningCount = activePlans.filter((plan) => ["scheduled", "running", "monitoring"].includes(plan.status)).length;
 
   return <div className="selection-page">
-    <PageHeading eyebrow="COURSE SELECTION" title="心仪课程，有序拿下" description="提前排好志愿，服务器会按顺序尝试。每一次执行都有记录。" actions={<button className="button secondary" onClick={() => loadTurns(true)} disabled={loading}>{loading ? <Spinner /> : <RefreshCw />} 刷新批次</button>} />
+    <PageHeading eyebrow="COURSE SELECTION" title="心仪课程，有序拿下" description="提前排好志愿，服务器会按顺序尝试。每一次执行都有记录。" actions={<button className="button secondary" aria-label={loading ? "正在刷新批次" : "刷新批次"} onClick={() => loadTurns(true)} disabled={loading}>{loading ? <Spinner /> : <RefreshCw />}<span>刷新批次</span></button>} />
     <div className="selection-summary"><div><span className="summary-icon"><Zap /></span><p>进行中的计划<strong>{runningCount}</strong></p></div><i /><div><span className="summary-icon lavender"><ListChecks /></span><p>已创建的计划<strong>{activePlans.length}</strong></p></div><i /><div><span className="summary-icon peach"><Wifi /></span><p>当前网络通道<strong className="small">{me.webvpn?.enabled ? "学校 VPN" : "校园网直连"}</strong></p></div><button onClick={onOpenVpn}>管理通道 <ChevronRight /></button></div>
     <div className="selection-tabs" role="tablist"><button role="tab" aria-selected={tab === "plans"} onClick={() => setTab("plans")}><Zap /> 抢课计划{runningCount > 0 && <span>{runningCount}</span>}</button><button role="tab" aria-selected={tab === "assistant"} onClick={() => setTab("assistant")}><Laptop /> 本地助手</button></div>
     {tab === "assistant" ? <Assistant /> : <>

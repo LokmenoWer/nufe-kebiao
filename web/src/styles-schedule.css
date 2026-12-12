@@ -87,28 +87,6 @@
 .skeleton-row { display: grid; grid-template-columns: 42px repeat(5, 1fr); gap: 10px; margin: 10px 0; }
 .skeleton-row > * { height: 56px; border-radius: 6px; background: linear-gradient(100deg, var(--surface-soft) 20%, var(--line) 40%, var(--surface-soft) 60%); background-size: 200% 100%; animation: shimmer 1.3s infinite; }
 @keyframes shimmer { to { background-position-x: -200%; } }
-.week-agenda { padding: 4px 12px 14px; }
-.agenda-day { border-bottom: 1px solid var(--line); }
-.agenda-day:last-child { border-bottom: 0; }
-.agenda-day-head { min-height: 46px; display: flex; align-items: center; gap: 8px; }
-.agenda-weekday { min-width: 32px; font-size: 12px; font-weight: 600; }
-.agenda-day-head > strong { color: var(--muted); font-family: var(--font-mono); font-size: 10px; font-weight: 400; }
-.agenda-day-head > em { padding: 2px 5px; border-radius: 999px; background: rgba(10,132,255,.16); color: var(--primary); font-size: 8px; font-style: normal; }
-.agenda-count { margin-left: auto; color: var(--muted); font-size: 10px; }
-.agenda-day.today > .agenda-day-head .agenda-weekday { color: var(--primary); }
-.agenda-day.empty { opacity: .62; }
-.agenda-lessons { display: grid; gap: 6px; padding: 0 0 10px; }
-.agenda-lesson { --lesson-color: #0a84ff; width: 100%; min-height: 64px; padding: 10px; display: flex; align-items: center; gap: 10px; border: 1px solid color-mix(in srgb, var(--lesson-color) 22%, var(--surface)); border-radius: 8px; background: color-mix(in srgb, var(--lesson-color) 10%, var(--surface)); text-align: left; }
-.agenda-lesson:hover { background: color-mix(in srgb, var(--lesson-color) 16%, var(--surface)); }
-.agenda-time { width: 43px; display: flex; flex-direction: column; gap: 3px; flex: none; }
-.agenda-time strong { font-family: var(--font-mono); font-size: 12px; font-weight: 500; }
-.agenda-time small { color: var(--muted); font-family: var(--font-mono); font-size: 9px; }
-.agenda-lesson > i { align-self: stretch; width: 2px; border-radius: 2px; background: var(--lesson-color); }
-.agenda-course { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 5px; }
-.agenda-course > strong { font-size: 13px; font-weight: 500; line-height: 1.4; }
-.agenda-course > small { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 10px; line-height: 1.4; }
-.agenda-course svg { width: 11px; height: 11px; }
-.agenda-lesson > svg { width: 13px; color: var(--muted); }
 .day-view { padding: 18px; }
 .day-strip { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; max-width: 680px; margin: 0 auto 24px; }
 .day-strip button { position: relative; min-height: 56px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 1px solid transparent; border-radius: 6px; background: var(--surface-soft); color: var(--muted); transition: background-color 200ms, color 200ms, border-color 200ms; }
@@ -184,7 +162,20 @@
   .timetable-meta { padding-inline: 12px; }
   .timetable-meta > span:first-child { display: none; }
   .timetable-meta { justify-content: flex-end; }
-  .week-grid { min-width: 810px; grid-template-columns: 54px repeat(7, 108px); }
+  .week-grid { --lesson-gap: 1px; --lesson-gutter: 2px; min-width: 0; grid-template-columns: 38px repeat(7, minmax(0, 1fr)); grid-template-rows: 52px 1fr; }
+  .week-day { flex-direction: column; gap: 1px; }
+  .week-day > span { font-size: 9px; }
+  .week-day > strong { font-size: 14px; }
+  .week-day.today > strong { width: 23px; height: 23px; }
+  .week-day > i { bottom: 3px; }
+  .week-axis > span { right: 5px; font-size: 7px; }
+  .lesson-block { gap: 2px; padding: 5px 3px 4px 5px; border-radius: 4px; }
+  .lesson-block > strong { font-size: 9px; line-height: 1.35; -webkit-line-clamp: 5; overflow-wrap: anywhere; }
+  .lesson-time { font-size: 7px; }
+  .lesson-room { display: none; }
+  .lesson-block.compact { padding-top: 4px; }
+  .lesson-block.compact > strong { -webkit-line-clamp: 3; }
+  .lesson-block > em { top: 2px; right: 2px; padding: 1px 2px; font-size: 6px; }
   .day-view { padding: 14px 10px; }
   .day-strip { gap: 4px; margin-bottom: 20px; }
   .day-lesson { gap: 10px; padding: 12px 8px; }

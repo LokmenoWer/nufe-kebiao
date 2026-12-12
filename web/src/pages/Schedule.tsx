@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ArrowRight, BookOpen, CalendarCheck, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, Coffee, GraduationCap, MapPin, RefreshCw, RotateCcw, Sparkles, UserRound, X } from "lucide-react";
 import { api, withQuery } from "../api";
 import { useFeedback } from "../components/Feedback";
-import { EmptyState, Modal, PageHeading, Spinner, cssVars, cx, useMediaQuery } from "../components/UI";
+import { EmptyState, Modal, PageHeading, Spinner, cssVars, cx } from "../components/UI";
 import { LiquidGlass } from "../components/LiquidGlass";
 import * as T from "../lib/time.js";
 import { buildHash, parseHash } from "../lib/hash.js";
@@ -41,7 +41,6 @@ export function Schedule({ me, onMeChange, onReauth }: { me: Me; onMeChange: (me
   const requestId = useRef(0);
   const initialized = useRef(false);
   const { toast } = useFeedback();
-  const compact = useMediaQuery("(max-width: 800px)");
 
   const currentWeek = timetable?.week1_monday && timetable.semester_id === me.current_semester_id ? T.weekOf(now, timetable.week1_monday) : null;
   const maxWeek = maxWeekOf(timetable);
@@ -164,7 +163,7 @@ export function Schedule({ me, onMeChange, onReauth }: { me: Me; onMeChange: (me
         <div className="timetable-tools"><select className="select semester-select" value={semesterId} onChange={(e) => { setSemesterId(Number(e.target.value)); setWeek(1); }} aria-label="选择学期">{me.semesters.map((item) => <option key={item.id} value={item.id}>{item.name}{item.id === me.current_semester_id ? " · 当前" : ""}</option>)}</select><button className="button tertiary today-button" onClick={jumpToday} aria-label="回到今天"><RotateCcw /><span>今天</span></button><div className="segmented"><button className={view === "week" ? "active" : ""} onClick={() => setView("week")}>周视图</button><button className={view === "day" ? "active" : ""} onClick={() => setView("day")}>日视图</button></div></div>
       </div>
       <div className="timetable-meta"><span><i className="legend-dot" /> 点击课程查看详情</span><span>{timetable?.semester_name || "课表"} · {T.relativeTime(timetable?.fetched_at)}更新</span></div>
-      {loading ? <ScheduleSkeleton /> : error ? <EmptyState icon={<AlertCircle />} title="课表暂时加载失败" text={error} action={<button className="button primary" onClick={() => load()}>重新加载</button>} /> : !timetable ? <EmptyState icon={<CalendarDays />} title="这个学期还没有课表" text="从教务系统同步一次，课程就会出现在这里。" action={<button className="button primary" onClick={refresh}><RefreshCw /> 立即同步</button>} /> : view === "week" ? compact ? <WeekAgenda lessons={lessons} monday={monday} now={now} currentWeek={isCurrentWeek} onSelect={setSelected} /> : <WeekGrid lessons={lessons} monday={monday} now={now} currentWeek={isCurrentWeek} onSelect={setSelected} /> : <DayView lessons={lessons} selectedDay={day} setDay={setDay} monday={monday} now={now} currentWeek={isCurrentWeek} onSelect={setSelected} />}
+      {loading ? <ScheduleSkeleton /> : error ? <EmptyState icon={<AlertCircle />} title="课表暂时加载失败" text={error} action={<button className="button primary" onClick={() => load()}>重新加载</button>} /> : !timetable ? <EmptyState icon={<CalendarDays />} title="这个学期还没有课表" text="从教务系统同步一次，课程就会出现在这里。" action={<button className="button primary" onClick={refresh}><RefreshCw /> 立即同步</button>} /> : view === "week" ? <WeekGrid lessons={lessons} monday={monday} now={now} currentWeek={isCurrentWeek} onSelect={setSelected} /> : <DayView lessons={lessons} selectedDay={day} setDay={setDay} monday={monday} now={now} currentWeek={isCurrentWeek} onSelect={setSelected} />}
     </section>
     <p className="keyboard-hint"><span>←</span><span>→</span> 切换{view === "week" ? "周次" : "日期"} <span>T</span> 回到今天 <span>W</span> / <span>D</span> 切换视图</p>
     {selected && <LessonDetail item={selected} monday={monday} week={week} onClose={() => setSelected(null)} />}
@@ -205,31 +204,13 @@ function WeekGrid({ lessons, monday, now, currentWeek, onSelect }: { lessons: Le
           const lanes = item.lanes || 1;
           const live = today && item.start <= nowMinute && nowMinute < item.end;
           const blockHeight = Math.max(38, (item.end - item.start) * ppm - 5);
-          return <button key={`${item.courseName}-${item.start}-${lessonIndex}`} className={cx("lesson-block", live && "live", blockHeight < 68 && "compact")} style={cssVars({ "--lesson-color": item.color, top: `${(item.start - lo) * ppm + 2}px`, height: `${blockHeight}px`, left: `calc(${(item.lane || 0) * 100 / lanes}% + 3px)`, width: `calc(${100 / lanes}% - 6px)` })} onClick={() => onSelect(item)} aria-label={`${item.courseName}，${formatUnitsWithTime(item)}，${item.activity.room || "地点待定"}`}>
+          return <button key={`${item.courseName}-${item.start}-${lessonIndex}`} className={cx("lesson-block", live && "live", blockHeight < 68 && "compact")} style={cssVars({ "--lesson-color": item.color, top: `${(item.start - lo) * ppm + 2}px`, height: `${blockHeight}px`, left: `calc(${(item.lane || 0) * 100 / lanes}% + var(--lesson-gap, 3px))`, width: `calc(${100 / lanes}% - var(--lesson-gutter, 6px))` })} onClick={() => onSelect(item)} aria-label={`${item.courseName}，${formatUnitsWithTime(item)}，${item.activity.room || "地点待定"}`}>
             <span className="lesson-accent" /><strong>{item.courseName}</strong><span className="lesson-time">{formatUnits(item.activity)}</span><span className="lesson-room">{item.activity.room || item.activity.building || "地点待定"}</span>{live && <em>上课中</em>}
           </button>;
         })}
       </div>;
     })}
   </div></div>;
-}
-
-function WeekAgenda({ lessons, monday, now, currentWeek, onSelect }: { lessons: LessonItem[]; monday: Date | null; now: Date; currentWeek: boolean; onSelect: (item: LessonItem) => void }) {
-  const today = T.dayIndex(now);
-  return <div className="week-agenda">{WEEKDAYS.map((name, day) => {
-    const date = monday ? T.addDays(monday, day) : null;
-    const items = lessons.filter((item) => item.day === day).sort((a, b) => a.start - b.start);
-    const isToday = currentWeek && day === today;
-    return <section className={cx("agenda-day", isToday && "today", !items.length && "empty")} key={name}>
-      <header className="agenda-day-head"><span className="agenda-weekday">{name}</span><strong>{date ? `${date.getMonth() + 1}/${date.getDate()}` : "—"}</strong>{isToday && <em>今天</em>}<span className="agenda-count">{items.length ? `${items.length} 节课程` : "无课"}</span></header>
-      {items.length > 0 && <div className="agenda-lessons">{items.map((item, index) => <button className="agenda-lesson" key={`${item.courseName}-${item.start}-${index}`} onClick={() => onSelect(item)} style={cssVars({ "--lesson-color": item.color })}>
-        <span className="agenda-time"><strong>{T.formatMinutes(item.start)}</strong><small>{T.formatMinutes(item.end)}</small></span>
-        <i aria-hidden="true" />
-        <span className="agenda-course"><strong>{item.courseName}</strong><small><MapPin />{[item.activity.campus, item.activity.room || item.activity.building].filter(Boolean).join(" · ") || "地点待定"}</small></span>
-        <ChevronRight />
-      </button>)}</div>}
-    </section>;
-  })}</div>;
 }
 
 function DayView({ lessons, selectedDay, setDay, monday, now, currentWeek, onSelect }: { lessons: LessonItem[]; selectedDay: number; setDay: (day: number) => void; monday: Date | null; now: Date; currentWeek: boolean; onSelect: (item: LessonItem) => void }) {
