@@ -174,6 +174,7 @@ private fun NavIndicator(visible: Boolean, direction: Int) {
 private fun NavIcon(tab: Tab, color: Color) {
     val icon = when (tab) {
         Tab.Timetable -> R.drawable.ic_nav_calendar
+        Tab.Academic -> R.drawable.ic_nav_academic
         Tab.CourseSelection -> R.drawable.ic_nav_flash
         Tab.Mine -> R.drawable.ic_nav_user
     }

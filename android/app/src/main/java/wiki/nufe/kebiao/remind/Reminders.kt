@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.time.OffsetDateTime
 import wiki.nufe.kebiao.R
 import wiki.nufe.kebiao.data.Day
 import wiki.nufe.kebiao.data.Now
@@ -107,6 +108,17 @@ object Reminders {
                     changed = lesson.changed,
                     was = lesson.was,
                 )
+            }
+        }
+        payload.nextExam?.let { exam ->
+            val startAt = runCatching { OffsetDateTime.parse(exam.startAt).toInstant().toEpochMilli() }.getOrNull()
+            val at = startAt?.minus(lead * 60_000L)
+            if (at != null && at > now.ms) {
+                val leadText = if (lead % 60 == 0) "${lead / 60} 小时" else "$lead 分钟"
+                out += Item(atMs = at, title = "${leadText}后考试：${exam.course}",
+                    text = "${exam.time} · ${exam.campus} ${exam.room}", date = exam.startAt.take(10),
+                    start = exam.startAt.drop(11).take(5), end = exam.endAt.drop(11).take(5),
+                    name = exam.course, room = exam.room)
             }
         }
         return out.sortedBy { it.atMs }.take(MAX)

@@ -235,6 +235,7 @@ object TimetableParser {
             .put("today", day(today)).put("tomorrow", day(today.plusDays(1)))
             .put("week", thisWeek).put("next_week", nextWeek).put("weeks", JSONArray(weeks)).put("term", term)
             .put("upcoming", upcoming ?: JSONObject.NULL)
+            .put("next_exam", timetable.optJSONObject("next_exam") ?: JSONObject.NULL)
             .put("changes", JSONArray(changeItems))
             .put("changed_at", changes.maxOfOrNull { it.at } ?: JSONObject.NULL)
             .put("refresh", JSONObject().put("pending", false).put("due", false))

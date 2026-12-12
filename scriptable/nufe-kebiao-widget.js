@@ -626,6 +626,11 @@ function nextRefreshMs(payload, now) {
       if (t > now.minutes) candidates.push(now.ms + (t - now.minutes) * 60000);
     }
   }
+  const exam = examInfo(payload);
+  if (exam) {
+    const start = Date.parse(exam.start_at);
+    if (start > now.ms) candidates.push(start);
+  }
   const refresh = payload && payload.refresh;
   if (refresh && (refresh.pending || refresh.due)) candidates.push(now.ms + PENDING_REFRESH_MS);
   const pollAfter = payload && payload.delegate ? Number(payload.poll_after) : 0;
@@ -688,6 +693,25 @@ function reminderPlan(payload, now, leadMinutes, base) {
         when,
         url: base ? siteLink(base, payload, day) : "",
       });
+    }
+  }
+  const exam = payload && payload.next_exam;
+  if (exam && exam.start_at) {
+    const startMs = Date.parse(exam.start_at);
+    const days = daysBetween(now.date, String(exam.start_at).slice(0, 10));
+    if (Number.isFinite(startMs) && days >= 0 && days <= REMIND_HORIZON_DAYS && startMs - now.ms >= REMIND_MIN_GAP_MS) {
+      const when = Math.max(now.ms + 5000, startMs - lead * 60000);
+      if (when < startMs) {
+        const mins = Math.max(1, Math.round((startMs - when) / 60000));
+        items.push({
+          id: `nufe-kb-exam-${fnv(`${exam.start_at}|${exam.course}|${exam.room || ""}`)}`,
+          title: `[考试] ${exam.course || "未命名考试"}`,
+          subtitle: mins <= 1 ? "即将考试" : `${mins} 分钟后考试`,
+          body: [exam.time, exam.room, exam.seat_no != null ? `座位 ${exam.seat_no}` : ""].filter(Boolean).join(" · "),
+          when,
+          url: base || "",
+        });
+      }
     }
   }
   items.sort((a, b) => a.when - b.when);
@@ -1101,6 +1125,28 @@ function centered(widget, C, text, size = 13) {
   widget.addSpacer();
 }
 
+function examInfo(payload) {
+  const exam = payload && payload.next_exam;
+  if (!exam || !exam.course || !exam.start_at) return null;
+  const at = new Date(exam.start_at);
+  if (Number.isNaN(at.getTime())) return null;
+  return exam;
+}
+
+function renderExam(widget, C, exam) {
+  widget.addSpacer(8);
+  addText(widget, `${exam.type || "考试"} · 下一场`, { size: 11, weight: "semibold", color: C.warn });
+  addText(widget, exam.course, { size: 15, weight: "semibold", color: C.text, lines: 2 });
+  addText(widget, exam.time || exam.start_at.replace("T", " ").slice(0, 16), { size: 11, color: C.sub });
+  addText(widget, [exam.campus, exam.room || exam.building, exam.seat_no != null ? `座位 ${exam.seat_no}` : ""].filter(Boolean).join(" · "), { size: 10, color: C.sub, lines: 2 });
+  // Scriptable 的 Date 文本由系统维护相对倒计时。
+  const stack = hstack(widget);
+  const value = stack.addDate(new Date(exam.start_at));
+  value.applyRelativeStyle();
+  styleText(value, { size: 11, color: C.warn });
+  widget.addSpacer();
+}
+
 function renderList(widget, C, plan, family, payload) {
   const large = family === "large" || family === "extraLarge";
   const small = family === "small";
@@ -1144,13 +1190,25 @@ function renderList(widget, C, plan, family, payload) {
     widget.addSpacer();
     return;
   }
+  const exam = examInfo(payload);
+  if (exam) {
+    centered(widget, C, plan.empty);
+    renderExam(widget, C, exam);
+    return;
+  }
   centered(widget, C, plan.empty);
 }
 
-function renderSmall(widget, C, plan) {
+function renderSmall(widget, C, plan, payload) {
   const focus = plan.lessons.find((l) => l.state === "live" || l.state === "next") || plan.lessons[0];
   const cancelled = plan.cancelled || [];
   if (!focus) {
+    const exam = examInfo(payload);
+    if (exam) {
+      centered(widget, C, plan.empty, 12);
+      renderExam(widget, C, exam);
+      return;
+    }
     if (plan.preview) {
       widget.addSpacer(6);
       addText(widget, plan.empty, { size: 11, color: C.sub, lines: 2 });
@@ -1362,19 +1420,20 @@ function widgetSize(family) {
   }
 }
 
-function renderAccessory(widget, plan, family) {
+function renderAccessory(widget, plan, family, payload) {
   const focus = plan.lessons.find((l) => l.state === "live" || l.state === "next");
+  const exam = !focus ? examInfo(payload) : null;
   const mark = focus && focus.changed ? "（调）" : "";
   if (family === "accessoryInline") {
-    widget.addText(focus ? `${focus.start} ${focus.name}${mark}${focus.room ? ` @${focus.room}` : ""}` : plan.empty || "今天没有课");
+    widget.addText(focus ? `${focus.start} ${focus.name}${mark}${focus.room ? ` @${focus.room}` : ""}` : exam ? `${exam.time || "考试"} ${exam.course}` : plan.empty || "今天没有课");
     return;
   }
   if (family === "accessoryCircular") {
     // 上课中 → 下课时间；有下一节 → 上课时间；今天没了 → 下次上课那天的第一节
     const first = !focus && plan.preview ? plan.preview.lessons[0] : null;
     const label = focus ? (focus.changed ? "调课" : focus.state === "live" ? "下课" : "上课")
-      : first ? `周${WEEKDAY[plan.preview.day.weekday]}` : "";
-    const value = focus ? (focus.state === "live" ? focus.end : focus.start) : first ? first.start : "—";
+      : first ? `周${WEEKDAY[plan.preview.day.weekday]}` : exam ? "考试" : "";
+    const value = focus ? (focus.state === "live" ? focus.end : focus.start) : first ? first.start : exam ? exam.start_at.slice(11, 16) : "—";
     if (label) addText(widget, label, { size: 10 }).centerAlignText();
     addText(widget, value, { size: 14, weight: "bold" }).centerAlignText();
     return;
@@ -1385,6 +1444,10 @@ function renderAccessory(widget, plan, family) {
     else if (plan.preview) {
       addText(widget, plan.preview.title, { size: 11 });
       addText(widget, `${plan.preview.lessons[0].start} ${plan.preview.lessons[0].name}`, { size: 12 });
+    }
+    if (exam) {
+      addText(widget, `${exam.type || "考试"} ${exam.course}`, { size: 12, weight: "semibold" });
+      addText(widget, `${exam.time || exam.start_at} ${exam.room || ""}`, { size: 11 });
     }
     return;
   }
@@ -1440,12 +1503,12 @@ function buildWidget(payload, { family, mode, offline, resync = false, smallList
   const plan = buildPlan(payload, mode, now);
   widget.url = rerun || siteLink(base, payload, plan.lessons.length ? plan.day : (plan.preview && plan.preview.day) || plan.day);
   if (accessory) {
-    renderAccessory(widget, plan, family);
+    renderAccessory(widget, plan, family, payload);
     return widget;
   }
   header(widget, C, plan.title, daySubtitle(plan.day),
     headerNote(payload, offline, plan.day, family, { changed: planHasChanges(plan), resync: Boolean(rerun), nowMs }), family);
-  if (family === "small" && !smallList) renderSmall(widget, C, plan);
+  if (family === "small" && !smallList) renderSmall(widget, C, plan, payload);
   else renderList(widget, C, plan, family, payload);
   return widget;
 }
@@ -1900,7 +1963,7 @@ if (typeof ListWidget === "undefined") {
   globalThis.__nufeWidget = {
     SCRIPT_VERSION, parseMode, parseParam, remindLead, shanghaiNow, lessonDate, daysBetween, isOutdated, cacheName, siteLink,
     resolveDays, annotate, cancelledOn, termState, buildPlan, weekToShow, weekColumns, widgetSizeFor, unitRange, gridLayout, textWidth, lineHeight, chipNeed, fitRoom, splitRoom, linesNeeded, chipPlan, showsChanges, planHasChanges,
-    needsReminderResync, headerNote, nextRefreshMs, lessonDays, refreshUrl, reminderPlan, reminderDiff,
+    needsReminderResync, headerNote, nextRefreshMs, lessonDays, refreshUrl, reminderPlan, reminderDiff, examInfo,
     uploadUrl, calendarUrl, webcalUrl, isLoginUrl, jwxtUrl, resolveLocation, delegatedFetch,
   };
 } else {

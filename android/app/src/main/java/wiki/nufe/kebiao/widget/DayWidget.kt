@@ -27,6 +27,7 @@ import androidx.glance.layout.height
 import androidx.glance.layout.width
 import wiki.nufe.kebiao.data.Cancelled
 import wiki.nufe.kebiao.data.DayPlan
+import wiki.nufe.kebiao.data.Exam
 import wiki.nufe.kebiao.data.Now
 import wiki.nufe.kebiao.data.Note
 import wiki.nufe.kebiao.data.Tone
@@ -136,7 +137,7 @@ private fun DayContent(context: Context, data: WidgetData) {
             Spacer(GlanceModifier.height(4.dp))
             when {
                 tomorrowList != null -> LessonList(context, tomorrowList.slots, tomorrowList.cancelled, null, size.height.value - PADDING.value * 2 - HEADER_H)
-                plan.slots.isEmpty() -> EmptyState(context, plan, small && !smallList)
+                plan.slots.isEmpty() -> EmptyState(context, plan, small && !smallList, snapshot.payload.nextExam)
                 smallList -> LessonList(context, plan.slots, plan.cancelled, null, size.height.value - PADDING.value * 2 - HEADER_H)
                 small -> Focus(context, plan)
                 else -> LessonList(context, plan.slots, plan.cancelled, plan.day?.date, size.height.value - PADDING.value * 2 - HEADER_H)
@@ -293,7 +294,7 @@ private fun LessonRow(context: Context, slot: Slot, date: String?, showTeacher: 
  * 最后用分隔线隔开——明天有课就直接列明天课表，没课就重点显示"下次上课"。
  */
 @Composable
-private fun ColumnScope.EmptyState(context: Context, plan: DayPlan, small: Boolean) {
+private fun ColumnScope.EmptyState(context: Context, plan: DayPlan, small: Boolean, exam: Exam?) {
     val headlineRest = isRestMessage(plan.empty)
     Label("⭐️ ${plan.empty}", size = if (small) 13.sp else 14.sp, bold = true, lines = 2,
         color = if (headlineRest) solid(REST) else GlanceTheme.colors.onSurface)
@@ -303,6 +304,12 @@ private fun ColumnScope.EmptyState(context: Context, plan: DayPlan, small: Boole
             color = if (isRestMessage(hint)) solid(REST) else GlanceTheme.colors.onSurfaceVariant)
     }
     if (plan.cancelled.isNotEmpty()) Label(cancelledText(plan.cancelled), size = 10.sp, color = solid(WARN), lines = 2)
+    if (exam != null) {
+        Spacer(GlanceModifier.height(6.dp))
+        WidgetDivider()
+        Label("${exam.type} · ${exam.course}", size = 12.sp, bold = true, color = solid(WARN), lines = 2)
+        Label("${exam.time} · ${exam.campus} ${exam.room}", size = 10.sp, color = GlanceTheme.colors.onSurfaceVariant, lines = 2)
+    }
     val preview = plan.preview ?: return
     val first = preview.slots.firstOrNull()?.lesson ?: return
     Spacer(GlanceModifier.height(6.dp))

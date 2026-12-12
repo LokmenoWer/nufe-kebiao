@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS users (
     last_success_at  REAL,
     next_refresh_at  REAL,             -- 状态 ok：预计下次刷新（展示用）；error：退避到这之前不重试；NULL：暂停
     current_semester_id INTEGER,
+    person_id        INTEGER,             -- 教务内部 StudentAssoc，供成绩/教材等接口使用
     semesters_json   TEXT,
     ics_token_hash   TEXT UNIQUE,
     enc_ics_token    BLOB,
@@ -172,6 +173,16 @@ CREATE TABLE IF NOT EXISTS selection_events (
     created_at   REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_selection_events_plan ON selection_events(plan_id, id);
+-- 学习助手：按用户、模块和查询键隔离的规范化数据，内容使用 AES-GCM 加密
+CREATE TABLE IF NOT EXISTS academic_cache (
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL,
+    cache_key    TEXT NOT NULL,
+    data_json    BLOB NOT NULL,
+    fetched_at   REAL NOT NULL,
+    PRIMARY KEY (user_id, kind, cache_key)
+);
+CREATE INDEX IF NOT EXISTS idx_academic_cache_user ON academic_cache(user_id, kind);
 CREATE TABLE IF NOT EXISTS admin_sessions (
     token_hash  TEXT PRIMARY KEY,
     csrf        TEXT NOT NULL,
@@ -284,7 +295,8 @@ def init() -> None:
                      ("webvpn_enabled", "INTEGER NOT NULL DEFAULT 0"), ("enc_webvpn_cookies", "BLOB"),
                      ("webvpn_updated_at", "REAL"), ("selection_assistant_hash", "TEXT"),
                      ("selection_assistant_at", "REAL"), ("selection_assistant_last_seen", "REAL"),
-                     ("selection_assistant_features", "TEXT NOT NULL DEFAULT '[]'")):
+                     ("selection_assistant_features", "TEXT NOT NULL DEFAULT '[]'"),
+                     ("person_id", "INTEGER")):
         if col not in cols:
             conn.execute(f"ALTER TABLE users ADD COLUMN {col} {typ}")
     if "course_key" not in {r["name"] for r in conn.execute("PRAGMA table_info(lesson_slots)")}:

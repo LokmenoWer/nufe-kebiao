@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, CalendarRange, ChevronRight, Cloud, Menu, Moon, RefreshCw, Settings2, Sun, X, Zap } from "lucide-react";
+import { AlertCircle, CalendarRange, ChevronRight, Cloud, GraduationCap, Menu, Moon, RefreshCw, Settings2, Sun, X, Zap } from "lucide-react";
 import { api, setCsrfToken, setUnauthorizedHandler } from "./api";
 import { Login } from "./pages/Login";
 import { Schedule } from "./pages/Schedule";
+import { Academic } from "./pages/Academic";
 import { Selection } from "./pages/Selection";
 import { Connections, type ConnectionTab } from "./pages/Connections";
 import { Settings } from "./pages/Settings";
@@ -14,11 +15,12 @@ import type { Me, Page } from "./types";
 
 const NAV = [
   ["schedule", "我的课表", "一周安排", CalendarRange],
+  ["academic", "学习助手", "考试·成绩·更多", GraduationCap],
   ["selection", "自动抢课", "志愿与计划", Zap],
   ["connections", "同步与订阅", "连接你的设备", Cloud],
   ["settings", "设置", "账号与外观", Settings2],
 ] as const;
-const TITLES: Record<Page, string> = { schedule: "我的课表", selection: "自动抢课", connections: "同步与订阅", settings: "设置与账号" };
+const TITLES: Record<Page, string> = { schedule: "我的课表", academic: "学习助手", selection: "自动抢课", connections: "同步与订阅", settings: "设置与账号" };
 
 export default function App() {
   const [me, setMe] = useState<Me | null>(null);
@@ -85,9 +87,9 @@ function Workspace({ me, onMeChange, onLogout, onLogoutAll, onDeleted, onReauth 
       <div className="sidebar-semester"><span>当前学期</span><strong>{semester}</strong><i className={me.status}>{me.status === "ok" ? "课表同步正常" : "课表同步需要处理"}</i></div>
       <nav className="main-nav" aria-label="主导航">
         <span className="nav-label">学习与日常</span>
-        {NAV.slice(0, 3).map(([value, label, sub, Icon]) => <button key={value} className={page === value ? "active" : ""} aria-current={page === value ? "page" : undefined} onClick={() => navigate(value)}><span className="nav-icon"><Icon /></span><span><strong>{label}</strong><small>{sub}</small></span><ChevronRight className="nav-chevron" /></button>)}
+        {NAV.slice(0, 4).map(([value, label, sub, Icon]) => <button key={value} className={page === value ? "active" : ""} aria-current={page === value ? "page" : undefined} onClick={() => navigate(value)}><span className="nav-icon"><Icon /></span><span><strong>{label}</strong><small>{sub}</small></span><ChevronRight className="nav-chevron" /></button>)}
         <span className="nav-label second">偏好与管理</span>
-        {NAV.slice(3).map(([value, label, sub, Icon]) => <button key={value} className={page === value ? "active" : ""} aria-current={page === value ? "page" : undefined} onClick={() => navigate(value)}><span className="nav-icon"><Icon /></span><span><strong>{label}</strong><small>{sub}</small></span><ChevronRight className="nav-chevron" /></button>)}
+        {NAV.slice(4).map(([value, label, sub, Icon]) => <button key={value} className={page === value ? "active" : ""} aria-current={page === value ? "page" : undefined} onClick={() => navigate(value)}><span className="nav-icon"><Icon /></span><span><strong>{label}</strong><small>{sub}</small></span><ChevronRight className="nav-chevron" /></button>)}
       </nav>
       <OpenSourceCard className="sidebar-source" />
       <button className="sidebar-profile" onClick={() => navigate("settings")}><span className="avatar">{avatar}</span><span><strong>{me.name || "已登录"}</strong><small>{me.student_id}</small></span><Settings2 /></button>
@@ -102,6 +104,7 @@ function Workspace({ me, onMeChange, onLogout, onLogoutAll, onDeleted, onReauth 
       <div className="workspace-scroll" ref={scrollArea}>
         <main className="main-content" key={page}>
           {page === "schedule" && <Schedule me={me} onMeChange={onMeChange} onReauth={onReauth} />}
+          {page === "academic" && <Academic me={me} />}
           {page === "selection" && <Selection me={me} onOpenVpn={openVpn} />}
           {page === "connections" && <Connections me={me} onMeChange={onMeChange} initialTab={connectionTab} />}
           {page === "settings" && <Settings me={me} onMeChange={onMeChange} onLogout={onLogout} onLogoutAll={onLogoutAll} onDeleted={onDeleted} />}
@@ -109,6 +112,6 @@ function Workspace({ me, onMeChange, onLogout, onLogoutAll, onDeleted, onReauth 
         <footer className="app-footer"><span>课表数据来自南京财经大学教务系统</span><span>如与教务系统不一致，请以教务系统为准</span></footer>
       </div>
     </div>
-    <LiquidGlass className="mobile-glass-nav" radius={28}><nav className="mobile-bottom-nav" aria-label="移动端导航">{NAV.map(([value, label, , Icon]) => <button key={value} className={page === value ? "active" : ""} aria-current={page === value ? "page" : undefined} onClick={() => navigate(value)}><Icon /><span>{label === "同步与订阅" ? "同步" : label === "自动抢课" ? "抢课" : label === "我的课表" ? "课表" : label}</span></button>)}</nav></LiquidGlass>
+    <LiquidGlass className="mobile-glass-nav" radius={28}><nav className="mobile-bottom-nav" aria-label="移动端导航">{NAV.map(([value, label, , Icon]) => <button key={value} className={page === value ? "active" : ""} aria-current={page === value ? "page" : undefined} onClick={() => navigate(value)}><Icon /><span>{label === "同步与订阅" ? "同步" : label === "自动抢课" ? "抢课" : label === "我的课表" ? "课表" : label === "学习助手" ? "学习" : label}</span></button>)}</nav></LiquidGlass>
   </div>;
 }

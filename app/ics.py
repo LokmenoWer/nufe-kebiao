@@ -81,8 +81,9 @@ def _alarm(minutes: int, summary: str) -> list[str]:
             f"DESCRIPTION:{_esc(summary)}", "END:VALARM"]
 
 
-def build(student_id: str, semesters: list[tuple[dict, str]], alarm_minutes: int = 0) -> str:
-    """semesters: [(timetable_view, week1_monday_iso)]；alarm_minutes > 0 时每节课带一条课前提醒（VALARM）。"""
+def build(student_id: str, semesters: list[tuple[dict, str]], alarm_minutes: int = 0,
+          exams: list[dict] | None = None) -> str:
+    """semesters: [(timetable_view, week1_monday_iso)]；exams 为可选的考试事件。"""
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//nufe-kebiao//CN", "CALSCALE:GREGORIAN",
              "METHOD:PUBLISH", "X-WR-CALNAME:南财课表", "X-WR-CALDESC:南京财经大学课表（非官方）",
@@ -124,5 +125,30 @@ def build(student_id: str, semesters: list[tuple[dict, str]], alarm_minutes: int
                     *(_alarm(alarm_minutes, a.get("courseName", "")) if alarm_minutes > 0 else []),
                     "END:VEVENT",
                 ]
+    now = dt.datetime.now(dt.timezone.utc)
+    for exam in exams or []:
+        if not isinstance(exam, dict):
+            continue
+        try:
+            start = dt.datetime.fromisoformat(str(exam.get("start_at") or ""))
+            end = dt.datetime.fromisoformat(str(exam.get("end_at") or ""))
+            if start.tzinfo is None or end.tzinfo is None or end <= start or end <= now:
+                continue
+        except ValueError:
+            continue
+        course = str(exam.get("course") or "未命名考试")
+        summary = f"[{exam.get('type') or '考试'}] {course}"
+        location = " ".join(x for x in (exam.get("campus"), exam.get("room") or exam.get("building")) if x)
+        seat = exam.get("seat_no")
+        description = f"{exam.get('type') or '考试'}\n{course}" + (f"\n座位号：{seat}" if seat not in (None, "") else "")
+        uid = hashlib.sha1(f"{student_id}|exam|{exam.get('exam_id')}|{course}|{start.isoformat()}".encode()).hexdigest()
+        lines += [
+            "BEGIN:VEVENT", f"UID:{uid}@nufe-kebiao", f"DTSTAMP:{stamp}",
+            f"DTSTART:{start.astimezone(dt.timezone.utc):%Y%m%dT%H%M%SZ}",
+            f"DTEND:{end.astimezone(dt.timezone.utc):%Y%m%dT%H%M%SZ}",
+            f"SUMMARY:{_esc(summary)}", f"LOCATION:{_esc(location)}", f"DESCRIPTION:{_esc(description)}",
+            *(_alarm(alarm_minutes, summary) if alarm_minutes > 0 else []),
+            "END:VEVENT",
+        ]
     lines.append("END:VCALENDAR")
     return "\r\n".join(_fold(line) for line in lines) + "\r\n"

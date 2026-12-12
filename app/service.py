@@ -1524,11 +1524,11 @@ def _save_success(c, uid: int, cookies: list[dict], data: dict, trigger: str) ->
          encrypt_timetable_data({"student": data["student"], "activities": data["activities"]}, uid), now))
     c.execute(
         """UPDATE users SET name=?, enc_cookies=?, status='ok', fail_count=0, last_error=NULL,
-           last_refresh_at=?, last_success_at=?, current_semester_id=?, semesters_json=?,
+           last_refresh_at=?, last_success_at=?, current_semester_id=?, person_id=?, semesters_json=?,
            refresh_requested_at=NULL, refresh_request_reason=NULL, sso_session_only=?
            WHERE id=?""",
         (encrypt_user_name(data["student"].get("name"), uid), crypto.encrypt_json(cookies, "cookies", uid), now, now,
-         data["current_semester_id"], json.dumps(data["semesters"], ensure_ascii=False),
+         data["current_semester_id"], data.get("person_id"), json.dumps(data["semesters"], ensure_ascii=False),
          int(sso_session_only(cookies)), uid))
     if trigger == "login":
         # 刚登录：认证中心和教务的登录态都是新的，保活从现在算起
@@ -1854,6 +1854,10 @@ def ics_body(uid: int, student_id: str, alarm_minutes: int = 0) -> tuple[str, st
         tuple(sorted(ov.items())),
         alarm_minutes,
     )
+    from . import academic
+    exam_data = academic.cache_get(uid, "exams", "default")
+    exam_rows = (exam_data or {}).get("exams") or []
+    key = (*key, (exam_data or {}).get("fetched_at"), len(exam_rows))
     cached = _ics_cache.get(uid)
     if cached and cached[0] == key:
         return cached[1], cached[2]
@@ -1882,7 +1886,7 @@ def ics_body(uid: int, student_id: str, alarm_minutes: int = 0) -> tuple[str, st
             **payload,
         }
         sems.append((view, week1))
-    body = ics.build(student_id, sems, alarm_minutes)
+    body = ics.build(student_id, sems, alarm_minutes, exams=exam_rows)
     # ETag 必须跟随正文（校历/学期数据变化时正文会变），不能只看 fetched_at
     version = hashlib.sha256(body.encode()).hexdigest()[:24]
     _ics_cache[uid] = (key, version, body)

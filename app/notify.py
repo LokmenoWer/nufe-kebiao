@@ -225,3 +225,43 @@ def timetable_changed(uid: int, semester_name: str, added: list[str], removed: l
                 parts.append(f"  …… 另有 {len(items) - MAX_LISTED_CHANGES} 条")
     parts.append(f"\n以教务系统为准。查看课表：{PUBLIC_BASE_URL}/")
     mailer.send(email, f"【南财课表】{semester_name} 课表有变动", "\n".join(parts) + _FOOTER)
+
+
+def exams_changed(uid: int, added: list[str], removed: list[str]) -> None:
+    """考试安排出现或变化时提醒；首次建立缓存不群发历史考试。"""
+    if not MAIL_ENABLED or not (added or removed):
+        return
+    email = _email_of(uid, "notify_changes")
+    if not email:
+        return
+    parts = ["教务系统的考试安排有变动："]
+    if added:
+        parts += ["\n新增 / 调整后：", *[f"  · {x}" for x in added[:MAX_LISTED_CHANGES]]]
+    if removed:
+        parts += ["\n取消 / 调整前：", *[f"  · {x}" for x in removed[:MAX_LISTED_CHANGES]]]
+    parts.append(f"\n以教务系统为准。查看：{PUBLIC_BASE_URL}/")
+    mailer.send(email, "【南财课表】考试安排有变动", "\n".join(parts) + _FOOTER)
+
+
+def grades_published(uid: int, semester_name: str, grades: list[str]) -> None:
+    if not MAIL_ENABLED or not grades:
+        return
+    email = _email_of(uid, "notify_changes")
+    if not email:
+        return
+    body = (f"{semester_name} 有新成绩发布或成绩更新：\n\n" +
+            "\n".join(f"  · {x}" for x in grades[:MAX_LISTED_CHANGES]) +
+            f"\n\n查看成绩：{PUBLIC_BASE_URL}/")
+    mailer.send(email, "【南财课表】有新成绩发布", body + _FOOTER)
+
+
+def notices_published(uid: int, titles: list[str]) -> None:
+    if not MAIL_ENABLED or not titles:
+        return
+    email = _email_of(uid, "notify_changes")
+    if not email:
+        return
+    body = ("教务系统发布了新通知：\n\n" +
+            "\n".join(f"  · {x}" for x in titles[:MAX_LISTED_CHANGES]) +
+            f"\n\n查看通知：{PUBLIC_BASE_URL}/")
+    mailer.send(email, "【南财课表】教务系统有新通知", body + _FOOTER)

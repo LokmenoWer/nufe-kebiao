@@ -3380,3 +3380,32 @@ def test_disabled_password_storage_blocks_background_relogin_and_purges_on_init(
 
 
 
+
+
+def test_academic_api_auth_routes_and_csrf(up, monkeypatch):
+    from app import academic
+    expected = {"/api/exams", "/api/grades", "/api/grades/trend", "/api/grades/process", "/api/notices",
+                "/api/rooms/options", "/api/rooms/free", "/api/program-completion", "/api/lessons",
+                "/api/other-exams", "/api/textbooks", "/api/student-info", "/api/student/avatar",
+                "/api/adminclasses", "/api/adminclasses/{adminclass_id}/timetable"}
+    assert expected <= set(app.openapi()["paths"])
+
+    anonymous = TestClient(app)
+    assert anonymous.get("/api/exams").status_code == 401
+    assert anonymous.get("/api/adminclasses").status_code == 401
+
+    client = TestClient(app)
+    assert _login(client, "2023001").status_code == 200
+    monkeypatch.setattr(academic, "exams", lambda uid, refresh=False: {"next_exam": None, "cached": not refresh})
+    assert client.get("/api/exams").json()["next_exam"] is None
+    monkeypatch.setattr(academic, "adminclass_timetable", lambda uid, class_id, semester_id=None, refresh=False: {
+        "adminclass": {"id": class_id}, "semester": {"id": semester_id}, "activities": []})
+    result = client.get("/api/adminclasses/3422/timetable?semester_id=161").json()
+    assert result["adminclass"]["id"] == 3422 and result["semester"]["id"] == 161
+
+    captured = {}
+    monkeypatch.setattr(academic, "free_rooms", lambda uid, query: captured.update(query) or {"rooms": [], "count": 0})
+    payload = {"date": "2026-12-12", "units": [10, 11], "campus_id": 2}
+    assert client.post("/api/rooms/free", headers=ORIGIN, json=payload).status_code == 403
+    response = client.post("/api/rooms/free", headers=_csrf(client), json=payload)
+    assert response.status_code == 200 and captured["units"] == [10, 11]

@@ -1,0 +1,433 @@
+package wiki.nufe.kebiao.data
+
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.util.concurrent.TimeUnit
+
+data class AcademicEntry(
+    val title: String,
+    val subtitle: String = "",
+    val detail: String = "",
+    val badge: String = "",
+    val id: Int? = null,
+)
+
+data class AcademicResult(
+    val items: List<AcademicEntry>,
+    val summary: String = "",
+)
+
+/** Android 本机学校会话的学习助手客户端。只保留页面需要的字段，不写入本机课表。 */
+class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
+    private data class Page(val url: HttpUrl, val body: String)
+    private data class Identity(val personId: Int, val semesterId: Int)
+
+    private val client = OkHttpClient.Builder()
+        .cookieJar(jar)
+        .followRedirects(false).followSslRedirects(false)
+        .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(35, TimeUnit.SECONDS).build()
+    private var identity: Identity? = null
+
+    private fun execute(request: Request): Page {
+        if (!SchoolUrls.allowed(request.url.toString())) throw IOException("已阻止非学校地址")
+        client.newCall(request.newBuilder().header("User-Agent", userAgent).build()).execute().use { response ->
+            if (response.code in 300..399) throw IOException("需要处理学校跳转")
+            if (response.code in 401..403) throw SchoolSessionExpired()
+            if (response.code >= 400) throw IOException("学校请求失败（${response.code}）")
+            val body = response.body ?: throw IOException("学校返回空响应")
+            val output = ByteArrayOutputStream()
+            body.byteStream().use { input ->
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val size = input.read(buffer)
+                    if (size < 0) break
+                    if (output.size() + size > MAX_BODY_BYTES) throw IOException("教务数据过大")
+                    output.write(buffer, 0, size)
+                }
+            }
+            val page = Page(response.request.url, output.toString("UTF-8"))
+            if (SchoolUrls.loginPage(page.url)) throw SchoolSessionExpired()
+            return page
+        }
+    }
+
+    /** 保留重定向 Location 的 GET；与 LocalFetch 一样限制在学校域名。 */
+    private fun getFollowing(path: String): Page {
+        var target = if (path.startsWith("https://")) path.toHttpUrl() else "$BASE$path".toHttpUrl()
+        repeat(9) {
+            if (!SchoolUrls.allowed(target.toString())) throw IOException("已阻止非学校跳转")
+            client.newCall(Request.Builder().url(target).header("User-Agent", userAgent).build()).execute().use { response ->
+                val location = response.header("Location")
+                if (response.code in 300..399 && location != null) {
+                    target = target.resolve(location) ?: throw IOException("无效学校跳转")
+                    return@repeat
+                }
+                if (response.code in 401..403) throw SchoolSessionExpired()
+                if (response.code >= 400) throw IOException("学校请求失败（${response.code}）")
+                val body = response.body ?: throw IOException("学校返回空响应")
+                val text = body.byteStream().use { input ->
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val size = input.read(buffer)
+                        if (size < 0) break
+                        if (output.size() + size > MAX_BODY_BYTES) throw IOException("教务数据过大")
+                        output.write(buffer, 0, size)
+                    }
+                    output.toString("UTF-8")
+                }
+                val page = Page(response.request.url, text)
+                if (SchoolUrls.loginPage(page.url)) throw SchoolSessionExpired()
+                return page
+            }
+        }
+        throw IOException("学校跳转次数过多")
+    }
+
+    private fun json(path: String): String {
+        val page = getFollowing(path)
+        if (!page.body.trimStart().startsWith("{") && !page.body.trimStart().startsWith("[")) {
+            throw SchoolSessionExpired()
+        }
+        return page.body
+    }
+
+    private fun postJson(path: String, payload: JSONObject): String {
+        val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        return execute(Request.Builder().url("$BASE$path").post(body).header("Accept", "application/json").build()).body
+    }
+
+    private fun identity(): Identity {
+        identity?.let { return it }
+        val page = getFollowing("/student/for-std/course-table")
+        val person = Regex("\\bpersonId\\s*=\\s*(\\d+)").find(page.body)?.groupValues?.get(1)?.toIntOrNull()
+            ?: throw IOException("课表页缺少学生标识")
+        val start = Regex("\\bcurrentSemester\\s*=\\s*\\{").find(page.body)?.range?.last
+            ?: throw IOException("课表页缺少学期")
+        val semester = Regex("\\bid\\s*:\\s*(\\d+)").find(page.body.substring(start))?.groupValues?.get(1)?.toIntOrNull()
+            ?: throw IOException("课表页缺少当前学期")
+        return Identity(person, semester).also { identity = it }
+    }
+
+    fun exams(): AcademicResult {
+        val html = getFollowing("/student/for-std/exam-arrange").body
+        val items = mutableListOf<AcademicEntry>()
+        ROW.findAll(html).forEach { match ->
+            val attrs = match.groupValues[1]
+            if (!attrs.contains("data-finished")) return@forEach
+            val cells = CELLS.findAll(match.groupValues[2]).map { clean(it.groupValues[1]) }.toList()
+            if (cells.size != 3) return@forEach
+            val time = Regex("class=.time[^>]*>(.*?)</div>", RegexOption.DOT_MATCHES_ALL)
+                .find(match.groupValues[2])?.let { clean(it.groupValues[1]) }.orEmpty()
+            val places = SPANS.findAll(cells[0]).map { clean(it.groupValues[1]) }.toList()
+            val title = Regex("font-weight:\\s*bold[^>]*>(.*?)</span>", RegexOption.DOT_MATCHES_ALL)
+                .find(cells[1])?.let { clean(it.groupValues[1]) }.orEmpty()
+            val type = Regex("tag-span[^>]*>(.*?)</span>", RegexOption.DOT_MATCHES_ALL)
+                .find(cells[1])?.let { clean(it.groupValues[1]) }.orEmpty()
+            items += AcademicEntry(title, time, places.joinToString(" · "), type.ifBlank { cells[2] })
+        }
+        return AcademicResult(items, "共 ${items.size} 场考试")
+    }
+
+    /** 供本机小组件使用的最小考试事件；不含学生或座位图数据。 */
+    fun nextExam(): JSONObject? {
+        val html = getFollowing("/student/for-std/exam-arrange").body
+        val now = OffsetDateTime.now()
+        val upcoming = mutableListOf<JSONObject>()
+        ROW.findAll(html).forEach { match ->
+            val attrs = match.groupValues[1]
+            if (!attrs.contains("data-finished=\"false\"")) return@forEach
+            val row = match.groupValues[2]
+            val time = Regex("class=.time[^>]*>(.*?)</div>", RegexOption.DOT_MATCHES_ALL)
+                .find(row)?.let { clean(it.groupValues[1]) }.orEmpty()
+            val parts = Regex("(\\d{4}-\\d{2}-\\d{2}) (\\d{2}:\\d{2})~(\\d{2}:\\d{2})").matchEntire(time)
+                ?: return@forEach
+            val start = "${parts.groupValues[1]}T${parts.groupValues[2]}:00+08:00"
+            val end = "${parts.groupValues[1]}T${parts.groupValues[3]}:00+08:00"
+            if (runCatching { OffsetDateTime.parse(start).isAfter(now) }.getOrDefault(false)) {
+                val cells = CELLS.findAll(row).map { clean(it.groupValues[1]) }.toList()
+                val course = cells.getOrNull(1)?.let { cell ->
+                    Regex("font-weight:\\s*bold[^>]*>(.*?)</span>", RegexOption.DOT_MATCHES_ALL)
+                        .find(cell)?.let { clean(it.groupValues[1]) }
+                } ?: return@forEach
+                val places = SPANS.findAll(cells.getOrElse(0) { "" }).map { clean(it.groupValues[1]) }.toList()
+                upcoming += JSONObject().put("course", course).put("start_at", start).put("end_at", end)
+                    .put("time", time).put("campus", places.getOrElse(0) { "" })
+                    .put("building", places.getOrElse(1) { "" }).put("room", places.getOrElse(2) { "" })
+                    .put("type", "考试")
+            }
+        }
+        return upcoming.minByOrNull { OffsetDateTime.parse(it.getString("start_at")).toInstant() }
+    }
+
+    fun grades(): AcademicResult {
+        val id = identity()
+        val body = JSONObject(json("/student/for-std/grade/sheet/info/${id.personId}?semester=${id.semesterId}"))
+        val groups = body.optJSONObject("semesterId2studentGrades") ?: throw IOException("成绩格式异常")
+        val items = mutableListOf<AcademicEntry>()
+        var creditSum = 0.0
+        var gpSum = 0.0
+        groups.keys().forEach { key ->
+            val rows = groups.optJSONArray(key) ?: JSONArray()
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val credits = row.optDouble("credits", 0.0)
+                val gp = row.optDouble("gp", Double.NaN)
+                if (row.optBoolean("published") && !gp.isNaN() && credits > 0) {
+                    creditSum += credits
+                    gpSum += credits * gp
+                }
+                items += AcademicEntry(
+                    row.optString("courseName"),
+                    "${row.optString("courseCode")} · ${row.optString("lessonCode")}",
+                    "$credits 学分 · ${if (row.optBoolean("passed")) "通过" else "未通过"}",
+                    if (row.optBoolean("published")) row.optString("gaGrade") else "未发布",
+                )
+            }
+        }
+        val gpText = if (creditSum > 0) " · 加权绩点 ${"%.2f".format(gpSum / creditSum)}" else ""
+        return AcademicResult(items, "${items.size} 门$gpText")
+    }
+
+    fun notices(): AcademicResult {
+        val body = JSONObject(json("/student/my-notification/get-notices"))
+        val alerts = JSONObject(json("/student/ws/notification/get-alert-notifications"))
+        val items = mutableListOf<AcademicEntry>()
+        val notices = body.optJSONArray("notices") ?: JSONArray()
+        for (i in 0 until notices.length()) {
+            val row = notices.optJSONObject(i) ?: continue
+            items += AcademicEntry(row.optString("title"), row.optString("sendDateTime"), clean(row.optString("content")),
+                if (row.optBoolean("read")) "已读" else "未读")
+        }
+        val alertRows = alerts.optJSONArray("alertNotifications") ?: JSONArray()
+        for (i in 0 until alertRows.length()) {
+            val row = alertRows.optJSONObject(i) ?: continue
+            items += AcademicEntry(row.optString("item", "消息提醒"), row.optString("createDateTime"), row.optString("content"), "消息")
+        }
+        return AcademicResult(items, "${items.count { it.badge == "未读" }} 条未读")
+    }
+
+    fun freeRooms(date: String, units: List<Int>, campus: Int): AcademicResult {
+        require(date.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) && units.isNotEmpty())
+        val segment = JSONObject().put("startDateTime", date).put("endDateTime", date)
+            .put("startTime", "").put("endTime", "").put("units", JSONArray(units.map { it.toString() }))
+        val payload = JSONObject().put("buildingId", "").put("campusId", campus).put("roomId", "")
+            .put("dateTimeSegmentCmd", segment).put("seatsForLessonGte", "").put("hasDataPermission", false)
+        val body = JSONObject(postJson("/student/ws/room-borrow/free-list", payload))
+        val rooms = body.optJSONArray("roomList") ?: throw IOException("空闲教室格式异常")
+        val items = mutableListOf<AcademicEntry>()
+        for (i in 0 until rooms.length()) {
+            val room = rooms.optJSONObject(i) ?: continue
+            val building = room.optJSONObject("building") ?: JSONObject()
+            items += AcademicEntry(room.optString("nameZh"),
+                "${building.optJSONObject("campus")?.optString("nameZh")} · ${building.optString("nameZh")} · ${room.optInt("floor")} 层",
+                room.optString("remark"), "${room.optInt("seatsForLesson")} 座")
+        }
+        return AcademicResult(items, "$date · 第 ${units.joinToString("、")} 节 · ${items.size} 间")
+    }
+
+    fun program(): AcademicResult {
+        val html = getFollowing("/student/for-std/program-completion-preview").body
+        val model = JSONObject(jsObject(html, "model") ?: throw IOException("培养方案格式异常"))
+        val summary = model.optJSONObject("completionSummary") ?: JSONObject()
+        val items = mutableListOf<AcademicEntry>()
+        val modules = model.optJSONArray("moduleList") ?: JSONArray()
+        for (i in 0 until modules.length()) {
+            val module = modules.optJSONObject(i) ?: continue
+            val courses = module.optJSONArray("allCourseList") ?: JSONArray()
+            for (j in 0 until courses.length()) {
+                val course = courses.optJSONObject(j) ?: continue
+                val result = course.optJSONObject("resultType")?.optString("\$name") ?: ""
+                items += AcademicEntry(course.optString("nameZh"),
+                    "${module.optString("nameZh")} · ${course.optString("code")}",
+                    "${course.optDouble("credits")} 学分 · ${course.optString("termsContent")}",
+                    result.ifBlank { course.optString("gradeStr") })
+            }
+        }
+        val text = "通过 ${summary.optDouble("passedCredits")} · 未通过 ${summary.optDouble("failedCredits")} · 在读 ${summary.optDouble("inCredits")} 学分"
+        return AcademicResult(items, text)
+    }
+
+    fun lessons(query: String = ""): AcademicResult {
+        val id = identity()
+        val body = JSONObject(json("/student/for-std/lesson-search/semester/${id.semesterId}/search/${id.personId}"))
+        val rows = body.optJSONArray("data") ?: throw IOException("开课查询格式异常")
+        val items = mutableListOf<AcademicEntry>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val course = row.optJSONObject("course") ?: JSONObject()
+            val teachers = mutableListOf<String>()
+            val assignments = row.optJSONArray("teacherAssignmentList") ?: JSONArray()
+            for (j in 0 until assignments.length()) {
+                assignments.optJSONObject(j)?.optJSONObject("person")?.optString("nameZh")?.takeIf(String::isNotBlank)?.let(teachers::add)
+            }
+            val schedule = row.optJSONObject("scheduleText")?.optJSONObject("dateTimePlacePersonText")?.optString("textZh").orEmpty()
+            val haystack = "${course.optString("nameZh")} ${course.optString("code")} ${row.optString("nameZh")} ${teachers.joinToString(" ")}"
+            if (query.isNotBlank() && !haystack.contains(query, true)) continue
+            val limit = row.optInt("limitCount", -1)
+            val count = row.optInt("stdCount", -1)
+            items += AcademicEntry(course.optString("nameZh"), "${row.optString("code")} · ${teachers.joinToString("、")}", schedule,
+                if (limit >= 0 && count >= 0) "余量 ${limit - count}" else "人数待定")
+        }
+        return AcademicResult(items, "${items.size} 个教学班")
+    }
+
+    fun otherExams(): AcademicResult {
+        val html = getFollowing("/student/for-std/other-exam-signup").body
+        val items = mutableListOf<AcademicEntry>()
+        TABLE.findAll(html).forEach { table ->
+            val rows = tableRows(table.value)
+            if (rows.isEmpty()) return@forEach
+            val headers = rows.first()
+            val kind = when {
+                headers.any("证书编号"::contains) -> "成绩"
+                headers.any("准考证号"::contains) -> "考试安排"
+                headers.any("金额"::contains) -> "报名"
+                else -> return@forEach
+            }
+            rows.drop(1).forEach { row ->
+                items += AcademicEntry(row.getOrElse(1) { kind }, row.getOrElse(0) { "" },
+                    headers.indices.joinToString(" · ") { "${headers[it]} ${row.getOrElse(it) { ""}}" }, kind)
+            }
+        }
+        return AcademicResult(items, "${items.size} 条等级考试记录")
+    }
+
+    fun textbooks(): AcademicResult {
+        val id = identity()
+        val body = JSONObject(json("/student/for-std/my-textbook/search?semesterAssoc=${id.semesterId}&studentId=${id.personId}"))
+        val groups = body.optJSONArray("data") ?: throw IOException("教材格式异常")
+        val items = mutableListOf<AcademicEntry>()
+        for (i in 0 until groups.length()) {
+            val rows = groups.optJSONObject(i)?.optJSONArray("studentTextbooks") ?: continue
+            for (j in 0 until rows.length()) {
+                val row = rows.optJSONObject(j) ?: continue
+                val book = row.optJSONObject("textbook") ?: continue
+                items += AcademicEntry(book.optString("nameZh"), book.optString("author"),
+                    "${book.optString("publishingHouse")} · ${book.optString("edition")}", book.optString("isbn"))
+            }
+        }
+        return AcademicResult(items, "${items.size} 本教材")
+    }
+
+    fun adminclasses(grade: String): AcademicResult {
+        val suffix = if (grade.isBlank()) "" else "&grades%5B%5D=$grade"
+        val rows = JSONArray(json("/student/ws/adminclass/search-adminclass?enabled=true&bizTypeId=2$suffix"))
+        val items = mutableListOf<AcademicEntry>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            items += AcademicEntry(row.optString("nameZh"), row.optString("code"),
+                "${row.optString("grade")} 级", "${row.optInt("stdCount")} 人", row.optInt("id"))
+        }
+        return AcademicResult(items, "${items.size} 个行政班")
+    }
+
+    fun adminclass(id: Int): AcademicResult {
+        val semester = identity().semesterId
+        val body = JSONObject(json("/student/for-std/adminclass-course-table/get-all-course-data?bizTypeId=2&semesterId=$semester&adminclassId=$id"))
+        val classInfo = body.optJSONObject("adminclass") ?: throw IOException("班级课表格式异常")
+        if (classInfo.optInt("id") != id) throw IOException("学校返回了不同班级")
+        val rows = body.optJSONArray("lessons") ?: JSONArray()
+        val items = mutableListOf<AcademicEntry>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val course = row.optJSONObject("course") ?: JSONObject()
+            items += AcademicEntry(course.optString("nameZh"), row.optString("code"),
+                row.optJSONObject("scheduleText")?.optJSONObject("dateTimePlacePersonText")?.optString("textZh").orEmpty(),
+                "${row.optInt("stdCount")}/${row.optInt("limitCount")} 人", row.optInt("id"))
+        }
+        return AcademicResult(items, "${classInfo.optString("nameZh")} · 第 ${body.optInt("currentWeek")} 周 · ${items.size} 门")
+    }
+
+    fun profile(): AcademicResult {
+        val html = getFollowing("/student/for-std/student-info").body
+        val allowed = setOf("姓名", "学号", "年级", "学历层次", "学生类别", "专业院系", "专业", "专业方向", "行政班")
+        val items = mutableListOf<AcademicEntry>()
+        TABLE.findAll(html).forEach { table ->
+            tableRows(table.value).forEach { row ->
+                var i = 0
+                while (i + 1 < row.size) {
+                    val key = row[i].trimEnd('：', ':')
+                    if (key in allowed) items += AcademicEntry(key, row[i + 1])
+                    i += 2
+                }
+            }
+        }
+        return AcademicResult(items, "学校学籍信息")
+    }
+
+    companion object {
+        private const val BASE = "https://jwxt.nufe.edu.cn"
+        private const val MAX_BODY_BYTES = 8 * 1024 * 1024
+        private val ROW = Regex("<tr\\b([^>]*)>(.*?)</tr>", RegexOption.DOT_MATCHES_ALL)
+        private val CELLS = Regex("<td\\b[^>]*>(.*?)</td>", RegexOption.DOT_MATCHES_ALL)
+        private val SPANS = Regex("<span[^>]*>(.*?)</span>", RegexOption.DOT_MATCHES_ALL)
+        private val TABLE = Regex("<table\\b[^>]*>.*?</table>", RegexOption.DOT_MATCHES_ALL)
+
+        internal fun clean(value: String): String = value.replace(Regex("<[^>]+>"), " ")
+            .replace(Regex("\\s+"), " ").trim()
+
+        private fun tableRows(table: String): List<List<String>> = ROW.findAll(table).map { row ->
+            Regex("<t[dh]\\b[^>]*>(.*?)</t[dh]>", RegexOption.DOT_MATCHES_ALL)
+                .findAll(row.groupValues[1]).map { clean(it.groupValues[1]) }.toList()
+        }.filter(List<String>::isNotEmpty).toList()
+
+        /** 提取并转换学校页面的单引号 JS 对象为 JSON，支持嵌套括号和字符串中的括号。 */
+        internal fun jsObject(html: String, name: String): String? {
+            val startMatch = Regex("\\b(?:var|let|const)\\s+${Regex.escape(name)}\\s*=").find(html) ?: return null
+            val start = html.substring(startMatch.range.last + 1).indexOfFirst { it == '{' || it == '[' }
+                .let { if (it < 0) return null else startMatch.range.last + 1 + it }
+            val opening = html[start]
+            val closing = if (opening == '{') '}' else ']'
+            var depth = 0
+            var quote = ' '
+            var escaped = false
+            for (i in start until html.length) {
+                val ch = html[i]
+                if (quote != ' ') {
+                    if (escaped) escaped = false
+                    else if (ch == '\\') escaped = true
+                    else if (ch == quote) quote = ' '
+                    continue
+                }
+                if (ch == '\'' || ch == '"') quote = ch
+                else if (ch == opening) depth++
+                else if (ch == closing && --depth == 0) return jsQuotes(html.substring(start..i))
+            }
+            return null
+        }
+
+        private fun jsQuotes(raw: String): String {
+            val out = StringBuilder(raw.length)
+            var quote = ' '
+            var escaped = false
+            raw.forEach { ch ->
+                if (quote == ' ') {
+                    if (ch == '\'' || ch == '"') { quote = ch; out.append('"') } else out.append(ch)
+                    return@forEach
+                }
+                if (escaped) {
+                    if (ch == '\'' && quote == '\'') out.append('\'') else out.append('\\').append(ch)
+                    escaped = false
+                    return@forEach
+                }
+                if (ch == '\\') { escaped = true; return@forEach }
+                if (ch == quote) { quote = ' '; out.append('"'); return@forEach }
+                if (ch == '"' && quote == '\'') out.append('\\')
+                out.append(ch)
+            }
+            return out.toString()
+        }
+    }
+}

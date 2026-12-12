@@ -365,6 +365,9 @@ internal fun AppRoot(
                             onViewConsumed = { widgetPulse = 0 },
                             rhythmClock12h = rhythmClock12h,
                         )
+                        Tab.Academic -> EnterUp {
+                            AcademicScreen(repo = repo, needsLogin = needsLogin, onLogin = ::openSchoolLogin)
+                        }
                         Tab.CourseSelection -> EnterUp {
                             CourseSelectionScreen(
                                 onNeedHosting = { tab = Tab.Mine },

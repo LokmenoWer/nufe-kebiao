@@ -191,6 +191,15 @@ class Repository(context: Context) {
                 } catch (_: SchoolSessionExpired) {
                     client.collect(client.renewWithTgc(), previous)
                 }
+                // 下一场考试最多每 7 天随常规课表刷新一次；考试接口失败不影响课表保存。
+                val cachedExam = previous?.optJSONObject("next_exam")
+                val examDue = System.currentTimeMillis() - prefs.getLong("exam_fetched_at", 0L) >= 7 * 86_400_000L
+                val nextExam = if (examDue) {
+                    runCatching { AcademicClient(jar, userAgent).nextExam() }
+                        .also { prefs.edit().putLong("exam_fetched_at", System.currentTimeMillis()).apply() }
+                        .getOrNull()
+                } else cachedExam
+                if (nextExam != null) timetable.put("next_exam", nextExam)
                 // 抓取期间用户可能已“清除本机数据”：代数变了就丢弃这次结果，不复活课表与登录态。
                 if (generation.get() != epoch) return@withLock null
                 // 后台自动刷新遇到同学期“非空→空”多半是教务未发布或会话半失效，宁可保留旧课表，
@@ -334,6 +343,11 @@ class Repository(context: Context) {
     private val userAgent: String get() = prefs.getString("school_user_agent", null)
         ?: "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36"
 
+    /** 学习助手只复用本机学校会话；调用方负责在 Dispatchers.IO 中执行实际请求。 */
+    suspend fun academicClient(): AcademicClient = withContext(Dispatchers.IO) {
+        AcademicClient(session.load(), userAgent)
+    }
+
     suspend fun cachedProfile(): Profile? = withContext(Dispatchers.IO) {
         stored()?.optJSONObject("student")?.let { Profile(StudentInfo.parse(it).takeIf { student -> student.hasData }, null) }
     }
@@ -347,7 +361,7 @@ class Repository(context: Context) {
         session.clear()
         File(app.filesDir, "profile.enc").delete()
         prefs.edit().remove("school_user_agent").remove("local_error").remove("local_offline")
-            .remove("change_alert_at").remove("change_seen").putBoolean("needs_login", true).apply()
+            .remove("exam_fetched_at").remove("change_alert_at").remove("change_seen").putBoolean("needs_login", true).apply()
         DeviceKeys.reset()
         if (Hosting.active(app)) {
             // 先签最后一次“取消托管”，立即删签名密钥，再把网络请求放到后台线程，不卡清除按钮

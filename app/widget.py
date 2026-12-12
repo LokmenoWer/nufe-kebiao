@@ -219,7 +219,7 @@ def recent_changes(events: list | None, semester_id, now: dt.datetime) -> list:
 
 
 def build(view: dict | None, week1_iso: str | None, *, status: str = "ok", now: dt.datetime | None = None,
-          script_version: str | None = None, changes: list | None = None) -> dict:
+          script_version: str | None = None, changes: list | None = None, exams: list | None = None) -> dict:
     """view: service.timetable_view() 的结果（当前学期）；week1_iso: 第 1 周周一。
 
     script_version：服务器上最新的小组件脚本版本，旧脚本据此提示“可更新”。
@@ -241,6 +241,17 @@ def build(view: dict | None, week1_iso: str | None, *, status: str = "ok", now: 
     known_days = {d["date"]: d for d in (*this_week["days"], *next_week["days"])}
     today_d = known_days[today.isoformat()]
     tomorrow_d = known_days[(today + dt.timedelta(days=1)).isoformat()]
+    future_exams = []
+    for exam in exams or []:
+        if not isinstance(exam, dict):
+            continue
+        try:
+            start = dt.datetime.fromisoformat(str(exam.get("start_at") or ""))
+            if start.tzinfo and start > now:
+                future_exams.append((start, exam))
+        except ValueError:
+            continue
+    next_exam = min(future_exams, key=lambda x: x[0])[1] if future_exams else None
     return {
         "v": PAYLOAD_VERSION,
         "now": now.isoformat(timespec="seconds"),
@@ -257,6 +268,7 @@ def build(view: dict | None, week1_iso: str | None, *, status: str = "ok", now: 
         "next_week": next_week,
         "term": term_bounds(activities, week1),
         "upcoming": upcoming(today, activities, week1, units, colors, recent, known_days),
+        "next_exam": next_exam,
         "next_change": next_change(now, [today_d, tomorrow_d]),
         # 最近一次发现调课的时刻：脚本据此在标题栏提示，并提醒到 Scriptable 里重排上课通知
         "changed_at": max((ev["at"] for ev in recent), default=None),

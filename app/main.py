@@ -23,6 +23,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 
 from . import (
+    academic,
     admin,
     android_releases,
     assist,
@@ -31,6 +32,7 @@ from . import (
     crypto,
     db,
     ics,
+    jwxt,
     mailer,
     mobile_devices,
     notify,
@@ -647,6 +649,127 @@ def refresh_log(sess=Depends(current_session)):
     return [dict(r) for r in rows]
 
 
+# ---------- 学习助手 ----------
+def _academic_result(fn):
+    try:
+        return fn()
+    except jwxt.SessionExpired:
+        raise HTTPException(401, "教务登录态已失效，请重新登录") from None
+    except academic.AcademicError as e:
+        raise HTTPException(e.status, str(e)) from None
+
+
+@app.get("/api/exams")
+async def academic_exams(refresh: bool = False, sess=Depends(current_session)):
+    return await _upstream_call(lambda: _academic_result(lambda: academic.exams(sess["id"], refresh)))
+
+
+@app.get("/api/grades")
+async def academic_grades(semester_id: int | None = Query(None, ge=1), refresh: bool = False,
+                          sess=Depends(current_session)):
+    return await _upstream_call(lambda: _academic_result(
+        lambda: academic.grades(sess["id"], semester_id, refresh)))
+
+
+@app.get("/api/grades/trend")
+async def academic_grade_trend(refresh: bool = False, sess=Depends(current_session)):
+    return await _upstream_call(lambda: _academic_result(lambda: academic.grade_trend(sess["id"], refresh)))
+
+
+@app.get("/api/grades/process")
+async def academic_process_grade(lesson_id: int = Query(ge=1), grade_type_id: int = Query(ge=1),
+                                 sess=Depends(current_session)):
+    return await _upstream_call(lambda: _academic_result(
+        lambda: academic.process_grade(sess["id"], lesson_id, grade_type_id)))
+
+
+@app.get("/api/notices")
+async def academic_notices(refresh: bool = False, sess=Depends(current_session)):
+    return await _upstream_call(lambda: _academic_result(lambda: academic.notices(sess["id"], refresh)))
+
+
+@app.post("/api/notices/{notice_id}/read")
+async def academic_notice_read(notice_id: int, sess=Depends(csrf_protected)):
+    return await _upstream_call(lambda: _academic_result(lambda: academic.mark_notice_read(sess["id"], notice_id)))
+
+
+@app.get("/api/rooms/options")
+async def academic_room_options(refresh: bool = False, sess=Depends(current_session)):
+    return await _upstream_call(lambda: _academic_result(lambda: academic.room_options(sess["id"], refresh)))
+
+
+class FreeRoomIn(BaseModel):
+    date: str | None = None
+    units: list[int] = Field(default_factory=list, max_length=12)
+    weeks: list[int] = Field(default_factory=list, max_length=60)
+    weekdays: list[int] = Field(default_factory=list, max_length=7)
+    start_time: str | None = None
+    end_time: str | None = None
+    campus_id: int = 2
+    min_seats: int | None = Field(None, ge=0, le=10000)
+    room_type: int | None = Field(None, ge=1)
+
+
+@app.post("/api/rooms/free")
+async def academic_free_rooms(body: FreeRoomIn, sess=Depends(csrf_protected)):
+    query = body.model_dump()
+    return await _upstream_call(lambda: _academic_result(lambda: academic.free_rooms(sess["id"], query)))
+
+
+@app.get("/api/program-completion")
+async def academic_program(refresh: bool = False, sess=Depends(current_session)):
+    return await _upstream_call(lambda: _academic_result(lambda: academic.program_completion(sess["id"], refresh)))
+
+
+@app.get("/api/lessons/filters")
+async def academic_lesson_filters(sess=Depends(current_session)):
+    return await _upstream_call(lambda: _academic_result(lambda: academic.lesson_filter_metadata(sess["id"])))
+
+
+@app.get("/api/lessons")
+async def academic_lessons(semester_id: int | None = Query(None, ge=1), q: str = Query("", max_length=80),
+                           refresh: bool = False, available_only: bool = False, no_conflict: bool = False,
+                           sess=Depends(current_session)):
+    return await _upstream_call(lambda: _academic_result(
+        lambda: academic.lesson_search(sess["id"], semester_id, q, refresh, available_only, no_conflict)))
+
+
+@app.get("/api/other-exams")
+async def academic_other_exams(refresh: bool = False, sess=Depends(current_session)):
+    return await _upstream_call(lambda: _academic_result(lambda: academic.other_exams(sess["id"], refresh)))
+
+
+@app.get("/api/textbooks")
+async def academic_textbooks(semester_id: int | None = Query(None, ge=1), refresh: bool = False,
+                             sess=Depends(current_session)):
+    return await _upstream_call(lambda: _academic_result(
+        lambda: academic.textbooks(sess["id"], semester_id, refresh)))
+
+
+@app.get("/api/student-info")
+async def academic_student_info(refresh: bool = False, sess=Depends(current_session)):
+    return await _upstream_call(lambda: _academic_result(lambda: academic.student_info(sess["id"], refresh)))
+
+
+@app.get("/api/student/avatar")
+async def academic_student_avatar(sess=Depends(current_session)):
+    content, media_type = await _upstream_call(lambda: _academic_result(lambda: academic.student_avatar(sess["id"])))
+    return Response(content, media_type=media_type, headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.get("/api/adminclasses")
+async def academic_adminclasses(grade: str = Query("", max_length=4), refresh: bool = False,
+                                sess=Depends(current_session)):
+    return await _upstream_call(lambda: _academic_result(lambda: academic.adminclasses(sess["id"], grade, refresh)))
+
+
+@app.get("/api/adminclasses/{adminclass_id}/timetable")
+async def academic_adminclass_timetable(adminclass_id: int, semester_id: int | None = Query(None, ge=1),
+                                        refresh: bool = False, sess=Depends(current_session)):
+    return await _upstream_call(lambda: _academic_result(
+        lambda: academic.adminclass_timetable(sess["id"], adminclass_id, semester_id, refresh)))
+
+
 # ---------- 学校官方 VPN（仅选课链路） ----------
 
 webvpn_login_by_user = RateLimiter(5, 900, prev=globals().get("webvpn_login_by_user"))
@@ -1131,7 +1254,7 @@ def _feed(user, refresh: int, via: str, delegate: bool):
     week1 = view.get("week1_monday") if view else None
     _template, version = _widget_template()
     payload = widget.build(view, week1, status=user["status"], script_version=version,
-                           changes=service.recent_changes(user["id"]))
+                           changes=service.recent_changes(user["id"]), exams=academic.cached_exam_events(user["id"]))
     try:
         payload["refresh"] = service.widget_refresh_state(user["id"])
     except Exception as e:
@@ -1230,7 +1353,8 @@ def _widget_payload(user) -> dict:
     view = service.timetable_view(user["id"], None)
     _template, version = _widget_template()
     payload = widget.build(view, view.get("week1_monday") if view else None, status=user["status"],
-                           script_version=version, changes=service.recent_changes(user["id"]))
+                           script_version=version, changes=service.recent_changes(user["id"]),
+                           exams=academic.cached_exam_events(user["id"]))
     payload["refresh"] = service.widget_refresh_state(user["id"])
     payload["delegate"] = _widget_fetch_enabled(user["id"])
     payload["poll_after"] = service.widget_poll_after(user["id"])

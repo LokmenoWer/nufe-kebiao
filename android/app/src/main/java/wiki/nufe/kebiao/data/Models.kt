@@ -25,6 +25,7 @@ data class Payload(
     val refresh: Refresh,
     val delegate: Boolean,         // 这台设备在替服务器向学校拉课表
     val pollAfterSeconds: Long?,   // 服务器建议多久后再来问
+    val nextExam: Exam? = null,
 ) {
     companion object {
         fun parse(text: String): Payload = fromJson(JSONObject(text))
@@ -50,6 +51,7 @@ data class Payload(
                 },
                 delegate = o.optBoolean("delegate"),
                 pollAfterSeconds = o.long("poll_after"),
+                nextExam = o.optJSONObject("next_exam")?.let(Exam::parse),
             )
         }
     }
@@ -174,6 +176,15 @@ data class TimetableChange(val week: Int?, val date: String, val name: String, v
 }
 
 data class Refresh(val pending: Boolean, val due: Boolean)
+
+data class Exam(val course: String, val startAt: String, val endAt: String, val time: String,
+                val campus: String, val room: String, val type: String) {
+    companion object {
+        fun parse(o: JSONObject) = Exam(o.optString("course"), o.optString("start_at"),
+            o.optString("end_at"), o.optString("time"), o.optString("campus"),
+            o.optString("room"), o.optString("type", "考试"))
+    }
+}
 
 fun toMinutes(hm: String): Int {
     val parts = hm.split(":")
