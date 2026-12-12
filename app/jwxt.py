@@ -187,17 +187,17 @@ def _as_int(value) -> int | None:
 
 
 def schedule_remark_map(body: dict) -> dict[int, str]:
-    """从课程详情的逐次排课中提取备注；详情接口的学期字段和嵌套结构不转发给客户端。"""
+    """提取教学班的 scheduleRemark；scheduleList.room.remark 是校区说明，不是课程备注。"""
     result = body.get("result") if isinstance(body, dict) else None
-    rows = result.get("scheduleList") if isinstance(result, dict) else None
+    if not isinstance(result, dict):
+        return {}
     remarks = {}
-    for item in rows or []:
+    for item in result.get("lessonList") or []:
         if not isinstance(item, dict):
             continue
-        lesson = item.get("lesson") if isinstance(item.get("lesson"), dict) else {}
-        lesson_id = _as_int(item.get("lessonId") or item.get("lesson_id") or lesson.get("id"))
+        lesson_id = _as_int(item.get("id") or item.get("lessonId"))
         remark = next((str(value).strip() for value in (
-            item.get("remark"), item.get("scheduleRemark"), item.get("activityRemark"), lesson.get("remark")
+            item.get("scheduleRemark"), item.get("remark")
         ) if value and str(value).strip()), "")
         if lesson_id and remark:
             remarks[lesson_id] = remark

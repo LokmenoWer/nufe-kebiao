@@ -59,11 +59,14 @@ def test_normalize_strips_teacher_ids():
 
 
 def test_schedule_detail_supplies_remark_missing_from_print_data():
-    detail = {"result": {"scheduleList": [
-        {"lessonId": 101, "remark": "  需携带实验报告  ", "private": "drop"},
-        {"lesson": {"id": 102, "remark": "使用机房"}},
-        {"lessonId": 103, "remark": ""},
-    ]}}
+    detail = {"result": {
+        "lessonList": [
+            {"id": 101, "scheduleRemark": "  需携带实验报告  ", "private": "drop"},
+            {"id": 102, "remark": "使用机房"},
+            {"id": 103, "scheduleRemark": ""},
+        ],
+        "scheduleList": [{"lessonId": 101, "room": {"remark": "仙林校区"}}],
+    }}
     remarks = jwxt.schedule_remark_map(detail)
     assert remarks == {101: "需携带实验报告", 102: "使用机房"}
     data = jwxt.normalize({"studentTableVms": [{"activities": [

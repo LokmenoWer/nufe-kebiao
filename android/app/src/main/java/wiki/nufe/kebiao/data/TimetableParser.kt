@@ -306,16 +306,14 @@ object TimetableParser {
             clock("startTime"), clock("endTime"), remark)
     }
 
-    /** print-data 省略备注时，用学校逐次排课详情按 lessonId 补齐；只保留备注文本。 */
+    /** 学校把排课备注放在 lessonList.scheduleRemark；教室 remark 只是校区说明，不能混入课程。 */
     internal fun applyScheduleRemarks(timetable: JSONObject, detail: JSONObject): JSONObject {
-        val rows = detail.optJSONObject("result")?.optJSONArray("scheduleList") ?: return timetable
+        val rows = detail.optJSONObject("result")?.optJSONArray("lessonList") ?: return timetable
         val remarks = mutableMapOf<Int, String>()
         for (i in 0 until rows.length()) {
-            val row = rows.optJSONObject(i) ?: continue
-            val lesson = row.optJSONObject("lesson")
-            val id = integer(row.opt("lessonId")) ?: integer(row.opt("lesson_id")) ?: integer(lesson?.opt("id"))
-            val remark = listOf(row.optString("remark"), row.optString("scheduleRemark"),
-                row.optString("activityRemark"), lesson?.optString("remark").orEmpty())
+            val lesson = rows.optJSONObject(i) ?: continue
+            val id = integer(lesson.opt("id")) ?: integer(lesson.opt("lessonId"))
+            val remark = listOf(lesson.optString("scheduleRemark"), lesson.optString("remark"))
                 .firstOrNull(String::isNotBlank)?.trim().orEmpty()
             if (id != null && remark.isNotEmpty()) remarks[id] = remark
         }

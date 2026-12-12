@@ -632,29 +632,6 @@ def program_completion(uid: int, refresh: bool = False) -> dict:
     return _cached_or_fetch(uid, "program", "default", refresh, load)
 
 
-def schedule_detail_shape(uid: int, lesson_id: int) -> dict:
-    """临时诊断逐次排课字段：只返回字段路径和备注类文本，不返回教师或学生关联信息。"""
-    session = _session(uid)
-    body, _ = _json(session, "/student/ws/schedule-table/datum", method="POST", payload={"lessonIds": [lesson_id]})
-    paths = set()
-    candidates = []
-
-    def walk(value, path=""):
-        if isinstance(value, dict):
-            for key, child in value.items():
-                walk(child, f"{path}.{key}" if path else str(key))
-        elif isinstance(value, list):
-            for child in value[:3]:
-                walk(child, f"{path}[]")
-        else:
-            paths.add(path)
-            lowered = path.casefold()
-            if value not in (None, "") and any(word in lowered for word in ("remark", "note", "comment", "memo", "description")):
-                candidates.append({"path": path, "value": str(value)[:1000]})
-    walk(body)
-    return {"paths": sorted(paths), "candidates": candidates}
-
-
 def normalize_lessons(body: Any) -> list[dict]:
     rows = body.get("data") if isinstance(body, dict) else None
     if not isinstance(rows, list):

@@ -721,12 +721,6 @@ async def academic_program(refresh: bool = False, sess=Depends(current_session))
     return await _upstream_call(lambda: _academic_result(lambda: academic.program_completion(sess["id"], refresh)))
 
 
-@app.get("/api/schedule-detail-shape")
-async def academic_schedule_detail_shape(lesson_id: int = Query(ge=1), sess=Depends(current_session)):
-    return await _upstream_call(lambda: _academic_result(
-        lambda: academic.schedule_detail_shape(sess["id"], lesson_id)))
-
-
 @app.get("/api/lessons/filters")
 async def academic_lesson_filters(sess=Depends(current_session)):
     return await _upstream_call(lambda: _academic_result(lambda: academic.lesson_filter_metadata(sess["id"])))
