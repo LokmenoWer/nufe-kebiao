@@ -28,8 +28,8 @@ android {
         applicationId = "wiki.nufe.kebiao"
         minSdk = 26
         targetSdk = 37
-        versionCode = 38
-        versionName = "2.4.3"
+        versionCode = 39
+        versionName = "2.4.4"
         buildConfigField("String", "SITE", "\"$kebiaoSite\"")
     }
 
