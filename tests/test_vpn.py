@@ -1,4 +1,6 @@
 import json
+import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -29,7 +31,7 @@ def uid():
         return uid
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture()
 def tunnel_ok(monkeypatch):
     calls = []
     monkeypatch.setattr(vpn.vpn_tunnel, "start", lambda uid, twfid: calls.append((uid, twfid)))
@@ -60,6 +62,93 @@ def test_tunnel_session_uses_local_proxy():
     assert session.via_vpn is True
     assert session.proxies["http"] == "http://127.0.0.1:19081"
     assert session.proxies["https"] == "http://127.0.0.1:19081"
+
+
+class _FakeProcess:
+    def __init__(self):
+        self.stopped = False
+
+    def poll(self):
+        return 0 if self.stopped else None
+
+    def terminate(self):
+        self.stopped = True
+
+    def kill(self):
+        self.stopped = True
+
+    def wait(self, timeout=None):
+        return 0
+
+
+def test_connector_enables_http_keepalive(uid, monkeypatch):
+    captured = {}
+    monkeypatch.setattr(vpn_tunnel, "CONNECTOR", Path(sys.executable))
+    monkeypatch.setattr(vpn_tunnel, "_free_port", iter([19081, 19082]).__next__)
+    monkeypatch.setattr(vpn_tunnel, "_wait_port", lambda port, process: None)
+    monkeypatch.setattr(vpn_tunnel, "db_now", lambda: NOW)
+
+    def popen(args, **kwargs):
+        captured.update(args=args, kwargs=kwargs)
+        return _FakeProcess()
+
+    monkeypatch.setattr(vpn_tunnel.subprocess, "Popen", popen)
+    vpn_tunnel._start(uid, "authorized-session")
+    args = captured["args"]
+    index = args.index("-keep-alive-url")
+    assert args[index + 1] == "https://jwxt.nufe.edu.cn/student/login"
+    assert captured["kwargs"]["stdout"] == vpn_tunnel.subprocess.DEVNULL
+
+
+def test_concurrent_cold_start_builds_only_one_tunnel(uid, monkeypatch):
+    created = []
+    create_lock = threading.Lock()
+    second_started = threading.Event()
+    ready = threading.Barrier(3)
+
+    def fake_start(user_id, twfid):
+        with create_lock:
+            created.append((user_id, twfid))
+            if len(created) == 2:
+                second_started.set()
+        second_started.wait(0.1)
+        return vpn_tunnel.Tunnel(user_id, _FakeProcess(), 19081, vpn_tunnel._twfid_hash(twfid), NOW, NOW)
+
+    class FakeSession:
+        @staticmethod
+        def get(*_args, **_kwargs):
+            return type("Reply", (), {"status_code": 200})()
+
+    monkeypatch.setattr(vpn_tunnel, "_start", fake_start)
+    monkeypatch.setattr(vpn_tunnel, "_session", lambda tunnel: FakeSession())
+    errors = []
+
+    def open_tunnel():
+        ready.wait()
+        try:
+            vpn_tunnel.session(uid, "authorized-session")
+        except Exception as error:
+            errors.append(error)
+
+    threads = [threading.Thread(target=open_tunnel) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    ready.wait()
+    for thread in threads:
+        thread.join(timeout=2)
+    assert not errors
+    assert created == [(uid, "authorized-session")]
+    vpn_tunnel.stop(uid)
+
+
+def test_academic_vpn_failure_returns_actionable_error(uid, monkeypatch):
+    client, _headers = _web_client(uid)
+    _set_vpn_session(uid)
+    monkeypatch.setattr(vpn_tunnel, "session", lambda *_args: (_ for _ in ()).throw(
+        vpn_tunnel.TunnelError("tunnel expired")))
+    response = client.get("/api/exams")
+    assert response.status_code == 409
+    assert "重新登录 VPN" in response.json()["detail"]
 
 
 def test_login_encrypts_password_and_stores_only_vpn_cookies(uid, monkeypatch, tunnel_ok):

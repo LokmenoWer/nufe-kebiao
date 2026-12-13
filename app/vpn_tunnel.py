@@ -19,6 +19,9 @@ from .polite import PoliteSession
 log = logging.getLogger("kebiao.vpn_tunnel")
 
 CONNECTOR = Path(os.getenv("WEBVPN_CONNECTOR_PATH", str(ROOT / "vendor" / "zju-connect")))
+# zju-connect 默认靠 VPN 下发的远端 DNS 保活；学校未下发 DNS 时该保活会整体关闭。
+# 显式走教务登录页后，无论是否拿到远端 DNS，连接器都会每 60 秒通过隧道发一次请求。
+KEEP_ALIVE_URL = os.getenv("WEBVPN_KEEP_ALIVE_URL", "https://jwxt.nufe.edu.cn/student/login")
 IDLE_SECONDS = 1800
 START_TIMEOUT = 15
 VERIFY_TIMEOUT = 20
@@ -48,6 +51,17 @@ class Tunnel:
 
 _lock: threading.RLock = globals().get("_lock") or threading.RLock()
 _tunnels: dict[int, Tunnel] = globals().get("_tunnels") if "_tunnels" in globals() else {}
+_user_locks: dict[int, threading.RLock] = globals().get("_user_locks") if "_user_locks" in globals() else {}
+
+
+def _user_lock(uid: int) -> threading.RLock:
+    """同一用户的冷启动串行化，避免并发请求互相 terminate 对方刚建的隧道。"""
+    with _lock:
+        lock = _user_locks.get(uid)
+        if lock is None:
+            lock = threading.RLock()
+            _user_locks[uid] = lock
+        return lock
 
 
 def _twfid_hash(twfid: str) -> str:
@@ -120,6 +134,7 @@ def _start(uid: int, twfid: str) -> Tunnel:
         "-disable-zju-config",
         "-skip-domain-resource",
         "-remote-dns-server", "auto",
+        "-keep-alive-url", KEEP_ALIVE_URL,
         "-disable-multi-line",
         "-socks-bind", f"127.0.0.1:{socks_port}",
         "-http-bind", f"127.0.0.1:{port}",
@@ -158,43 +173,44 @@ def start(uid: int, twfid: str) -> None:
     """启动并用真实教务请求验证隧道；失败时抛 TunnelError。"""
     if not twfid:
         raise TunnelError("VPN 会话缺少 TWFID")
-    stop(uid)
-    with _lock:
-        tunnel = _start(uid, twfid)
-        _tunnels[uid] = tunnel
-    session = _session(tunnel)
-    try:
-        response = session.get("https://jwxt.nufe.edu.cn/student/login",
-                               allow_redirects=False, timeout=VERIFY_TIMEOUT)
-        if response.status_code >= 500:
-            raise TunnelError(f"VPN 隧道返回 HTTP {response.status_code}")
-    except Exception as error:
+    with _user_lock(uid):
         stop(uid)
-        if isinstance(error, TunnelError):
-            raise
-        log.warning("user %s: vpn tunnel verification failed: %s", uid, type(error).__name__)
-        raise TunnelError("VPN 隧道未能访问教务系统") from None
+        with _lock:
+            tunnel = _start(uid, twfid)
+            _tunnels[uid] = tunnel
+        session = _session(tunnel)
+        try:
+            response = session.get("https://jwxt.nufe.edu.cn/student/login",
+                                   allow_redirects=False, timeout=VERIFY_TIMEOUT)
+            if response.status_code >= 500:
+                raise TunnelError(f"VPN 隧道返回 HTTP {response.status_code}")
+        except Exception as error:
+            stop(uid)
+            if isinstance(error, TunnelError):
+                raise
+            log.warning("user %s: vpn tunnel verification failed: %s", uid, type(error).__name__)
+            raise TunnelError("VPN 隧道未能访问教务系统") from None
 
 
 def session(uid: int, twfid: str) -> TunnelSession:
     now = time.time()
-    need_start = False
     with _lock:
         for other_uid, other in list(_tunnels.items()):
             if other_uid != uid and now - other.last_used > IDLE_SECONDS:
                 _tunnels.pop(other_uid, None)
                 _stop(other)
-        tunnel = _tunnels.get(uid)
-        wanted = _twfid_hash(twfid)
-        if tunnel and (not _alive(tunnel) or tunnel.twfid_hash != wanted):
-            _tunnels.pop(uid, None)
-            _stop(tunnel)
-            tunnel = None
+    with _user_lock(uid):
+        # 必须在用户锁内重查：等待期间另一个请求可能已经完成了冷启动。
+        with _lock:
+            tunnel = _tunnels.get(uid)
+            wanted = _twfid_hash(twfid)
+            if tunnel and (not _alive(tunnel) or tunnel.twfid_hash != wanted):
+                _tunnels.pop(uid, None)
+                _stop(tunnel)
+                tunnel = None
         if tunnel is None:
-            need_start = True
-    if need_start:
-        start(uid, twfid)
-    with _lock:
-        tunnel = _tunnels[uid]
-        tunnel.last_used = now
-        return _session(tunnel)
+            start(uid, twfid)
+        with _lock:
+            tunnel = _tunnels[uid]
+            tunnel.last_used = time.time()
+            return _session(tunnel)

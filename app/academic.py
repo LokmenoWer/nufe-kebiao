@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 import requests
 
-from . import course_selection, crypto, db, jwxt
+from . import course_selection, crypto, db, jwxt, vpn
 
 JW_BASE = "https://jwxt.nufe.edu.cn"
 MAX_HTML_BYTES = 8 * 1024 * 1024
@@ -36,7 +36,7 @@ class AcademicError(Exception):
 def _session(uid: int):
     try:
         return course_selection._session(uid)
-    except course_selection.SelectionError as e:
+    except (course_selection.SelectionError, vpn.VpnError) as e:
         raise AcademicError(str(e), e.status) from None
 
 
