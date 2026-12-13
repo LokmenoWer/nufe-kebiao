@@ -91,6 +91,37 @@ class TimetableParserTest {
         assertEquals("新备注", lesson.remark)
     }
 
+    @Test fun nullScheduleRemarkAndPollutedOrLegacyCachesDoNotProduceFalseChanges() {
+        val detailWithNulls = JSONObject().put("result", JSONObject().put("lessonList", JSONArray()
+            .put(JSONObject().put("id", 101).put("scheduleRemark", JSONObject.NULL).put("remark", JSONObject.NULL))
+            .put(JSONObject().put("id", 102).put("scheduleRemark", "null"))
+            .put(JSONObject().put("id", 103).put("scheduleRemark", "  实验楼302  "))))
+        assertEquals(mapOf(103 to "实验楼302"), TimetableParser.scheduleRemarkMap(detailWithNulls))
+
+        val source = activity().put("lessonId", 101)
+        val polluted = parse(source).also { t ->
+            t.getJSONArray("activities").getJSONObject(0).put("remark", "null")
+        }
+        val cleaned = parse(source, previous = polluted, now = ms() + 60_000, scheduleRemarks = emptyMap())
+        assertEquals(0, cleaned.getJSONArray("changes").length())
+        assertNull(TimetableParser.payload(cleaned, ms() + 60_000).changedAt)
+        assertEquals("", cleaned.getJSONArray("activities").getJSONObject(0).getString("remark"))
+
+        val legacy = parse(source).also { t ->
+            t.getJSONArray("activities").getJSONObject(0).remove("remark")
+        }
+        val migrated = parse(source, previous = legacy, now = ms() + 60_000, scheduleRemarks = mapOf(101 to "实验楼302"))
+        assertEquals(0, migrated.getJSONArray("changes").length())
+        assertNull(TimetableParser.payload(migrated, ms() + 60_000).changedAt)
+        assertEquals("实验楼302", migrated.getJSONArray("activities").getJSONObject(0).getString("remark"))
+
+        val realChange = parse(source, previous = migrated, now = ms() + 120_000, scheduleRemarks = mapOf(101 to "实验楼405"))
+        assertEquals(1, realChange.getJSONArray("changes").length())
+        val lesson = TimetableParser.payload(realChange, ms() + 120_000).today!!.lessons.single()
+        assertTrue(lesson.changed)
+        assertEquals("原备注 实验楼302", lesson.was)
+    }
+
     @Test fun parsesSyntheticFixtureAndNeverPersistsRawIdentity() {
         val t = TimetableParser.parse(html, fixture("print-data.json"), fixture("detail.json"), nowMs = ms())
         assertEquals(901, TimetableParser.semesterId(html))

@@ -135,6 +135,11 @@ class LocalFetch(
         return course.body
     }
 
+    fun scheduleRemarks(printData: String): Map<Int, String> {
+        val lessonIds = TimetableParser.lessonIds(printData)
+        return if (lessonIds.isEmpty()) emptyMap() else TimetableParser.scheduleRemarkMap(scheduleDetail(lessonIds))
+    }
+
     fun collect(courseHtml: String? = null, previous: JSONObject? = null): JSONObject {
         val html = courseHtml ?: coursePage()
         val semester = TimetableParser.semesterId(html)
@@ -151,9 +156,8 @@ class LocalFetch(
         } catch (_: IOException) {
             null
         }
-        val lessonIds = TimetableParser.lessonIds(print.body)
-        val scheduleRemarks = if (lessonIds.isEmpty()) emptyMap() else try {
-            TimetableParser.scheduleRemarkMap(scheduleDetail(lessonIds))
+        val scheduleRemarks = try {
+            scheduleRemarks(print.body)
         } catch (_: IOException) {
             TimetableParser.activityRemarks(previous, semester)
         } catch (_: JSONException) {
