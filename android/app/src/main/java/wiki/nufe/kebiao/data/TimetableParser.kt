@@ -105,9 +105,14 @@ object TimetableParser {
             else mutableListOf()
         if (sameSemester) {
             val oldMonday = cachedMonday ?: invalid("已有课表缺少有效校历，不能比较调课")
-            val old = occurrences(readActivities(previous.optJSONArray("activities")
-                ?: invalid("已有课表缺少 activities 数组")), oldMonday)
-            val current = occurrences(activities, monday)
+            val oldActivitiesArr = previous.optJSONArray("activities")
+                ?: invalid("已有课表缺少 activities 数组")
+            val oldHasRemarkField = oldActivitiesArr.length() == 0 ||
+                (0 until oldActivitiesArr.length()).any { oldActivitiesArr.optJSONObject(it)?.has("remark") == true }
+            val oldRaw = occurrences(readActivities(oldActivitiesArr), oldMonday)
+            val currentRaw = occurrences(activities, monday)
+            val old = if (oldHasRemarkField) oldRaw else oldRaw.map { it.copy(remark = "") }.toSet()
+            val current = if (oldHasRemarkField) currentRaw else currentRaw.map { it.copy(remark = "") }.toSet()
             val removed = old - current
             val added = current - old
             if (removed.isNotEmpty() || added.isNotEmpty()) {
@@ -305,8 +310,8 @@ object TimetableParser {
         fun clock(key: String): String = scalarText(a, key).let { hm(it) ?: it }
         val lessonId = integer(a.opt("lessonId")) ?: integer(a.opt("lesson_id"))
         val rawRemark = listOf("remark", "scheduleRemark", "activityRemark")
-            .firstOrNull { scalarText(a, it).isNotBlank() }?.let { scalarText(a, it).trim() }.orEmpty()
-        val remark = rawRemark.ifEmpty { lessonId?.let(scheduleRemarks::get).orEmpty() }
+            .firstNotNullOfOrNull { cleanRemark(a.opt(it)).ifEmpty { null } }.orEmpty()
+        val remark = rawRemark.ifEmpty { lessonId?.let(scheduleRemarks::get)?.let(::cleanRemark).orEmpty() }
         Activity(name, lessonId, names, weekday, su, maxOf(eu ?: su, su), weeks, weeksText,
             scalarText(a, "room"), scalarText(a, "building"), scalarText(a, "campus"),
             clock("startTime"), clock("endTime"), remark)
@@ -335,8 +340,7 @@ object TimetableParser {
         for (i in 0 until rows.length()) {
             val lesson = rows.optJSONObject(i) ?: continue
             val id = integer(lesson.opt("id")) ?: integer(lesson.opt("lessonId"))
-            val remark = listOf(lesson.optString("scheduleRemark"), lesson.optString("remark"))
-                .firstOrNull(String::isNotBlank)?.trim().orEmpty()
+            val remark = cleanRemark(lesson.opt("scheduleRemark")).ifEmpty { cleanRemark(lesson.opt("remark")) }
             if (id != null && id > 0 && remark.isNotEmpty()) remarks[id] = remark
         }
         return remarks
@@ -350,7 +354,7 @@ object TimetableParser {
         for (i in 0 until activities.length()) {
             val activity = activities.optJSONObject(i) ?: continue
             val id = integer(activity.opt("lessonId")) ?: integer(activity.opt("lesson_id"))
-            val remark = activity.optString("remark").trim()
+            val remark = cleanRemark(activity.opt("remark"))
             if (id != null && id > 0 && remark.isNotEmpty()) remarks[id] = remark
         }
         return remarks
@@ -448,7 +452,7 @@ object TimetableParser {
                         integer(o.opt("endUnit")) ?: invalid("调课历史缺少节次"),
                         scalarText(o, "room"), scalarText(o, "campus"),
                         (0 until teachers.length()).map { t -> teachers.getString(t) }.distinct().sorted(),
-                        scalarText(o, "remark"))
+                        cleanRemark(o.opt("remark")))
                 }
             }
             Change(at, entries("removed"), entries("added"))
@@ -719,6 +723,12 @@ object TimetableParser {
         }
         value(0); space()
         require(i == text.length) { "JSON 尾部包含额外内容" }
+    }
+
+    private fun cleanRemark(value: Any?): String {
+        if (value == null || value == JSONObject.NULL) return ""
+        val text = (value as? String ?: value as? Number)?.toString()?.trim().orEmpty()
+        return if (text == "null") "" else text
     }
 
     private fun scalarText(o: JSONObject, key: String): String {

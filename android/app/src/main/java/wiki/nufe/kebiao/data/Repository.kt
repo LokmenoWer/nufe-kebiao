@@ -304,7 +304,10 @@ class Repository(context: Context) {
         withContext(Dispatchers.IO) {
             syncMutex.withLock {
                 val epoch = generation.get()
-                commitImport(TimetableParser.parse(html, printData, detail), jar, agent, epoch)
+                val remarks = if (jar.hasSession) {
+                    runCatching { LocalFetch(jar, agent).scheduleRemarks(printData) }.getOrDefault(emptyMap())
+                } else emptyMap()
+                commitImport(TimetableParser.parse(html, printData, detail, scheduleRemarks = remarks), jar, agent, epoch)
             }
         }
 
