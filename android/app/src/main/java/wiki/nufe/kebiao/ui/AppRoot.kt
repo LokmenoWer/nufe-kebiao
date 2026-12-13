@@ -57,6 +57,8 @@ import wiki.nufe.kebiao.sync.LoginAlert
 import wiki.nufe.kebiao.sync.Sync
 import wiki.nufe.kebiao.widget.WidgetVersion
 
+private enum class MinePage { Main, Settings, About }
+
 @Composable
 internal fun AppRoot(
     loginRequested: Boolean,
@@ -95,7 +97,8 @@ internal fun AppRoot(
     var widgetPulse by remember { mutableIntStateOf(0) }
     var rhythmClock12h by remember { mutableStateOf(repo.rhythmClock12h) }
     var focusVpn by remember { mutableStateOf(false) }
-    var showAbout by remember { mutableStateOf(false) }
+    var hostingVersion by remember { mutableIntStateOf(0) }
+    var minePage by remember { mutableStateOf(MinePage.Main) }
     var selectionCreating by remember { mutableStateOf(false) }
     var notificationsOk by remember { mutableStateOf(Reminders.canNotify(context)) }
     var exactOk by remember {
@@ -305,14 +308,14 @@ internal fun AppRoot(
         }
     }
 
-    BackHandler(enabled = tab == Tab.Mine && showAbout) {
-        showAbout = false
+    BackHandler(enabled = tab == Tab.Mine && minePage != MinePage.Main) {
+        minePage = MinePage.Main
     }
 
     LaunchedEffect(widgetView) {
         val view = widgetView ?: return@LaunchedEffect
         consumeWidgetView()
-        showAbout = false
+        minePage = MinePage.Main
         tab = Tab.Timetable
         if (view == MainActivity.VIEW_CHANGES) {
             // 通知是用户显式要求查看详情；即使此前关过卡片，这次也必须重新展示当前明细。
@@ -375,18 +378,18 @@ internal fun AppRoot(
                         }
                         Tab.CourseSelection -> EnterUp {
                             CourseSelectionScreen(
-                                onNeedHosting = { tab = Tab.Mine },
-                                onOpenVpnSettings = { focusVpn = true; tab = Tab.Mine },
+                                onNeedHosting = { minePage = MinePage.Settings; tab = Tab.Mine },
+                                onOpenVpnSettings = { focusVpn = true; minePage = MinePage.Settings; tab = Tab.Mine },
                                 onCreatingChange = { selectionCreating = it },
                             )
                         }
                         Tab.Mine -> EnterUp {
                             AnimatedContent(
-                                targetState = showAbout,
-                                label = "mine-about",
-                            ) { aboutOpen ->
-                                if (aboutOpen) {
-                                    AboutScreen(
+                                targetState = minePage,
+                                label = "mine-subpage",
+                            ) { page ->
+                                when (page) {
+                                    MinePage.About -> AboutScreen(
                                         currentVersion = updater.currentVersion,
                                         update = update,
                                         updateFlow = updateFlow,
@@ -396,43 +399,51 @@ internal fun AppRoot(
                                             updateDismissed = found?.let(updater::isDismissed) == true
                                             found
                                         },
-                                        onBack = { showAbout = false },
+                                        onBack = { minePage = MinePage.Main },
                                     )
-                                } else {
-                                    MineScreen(
+                                    MinePage.Settings -> SettingsScreen(
                                         repo = repo,
-                                        snapshot = snapshot,
-                                        profile = profile,
-                                        needsLogin = needsLogin,
-                                        busy = busy || loggingIn,
                                         notificationsOk = notificationsOk,
                                         exactOk = exactOk,
                                         promotedOk = promotedOk,
                                         batteryOk = batteryOk,
                                         onLogin = ::openSchoolLogin,
-                                        onRemove = ::clearLocalData,
                                         rhythmClock12h = rhythmClock12h,
                                         onRhythmClockChange = { twelve ->
                                             rhythmClock12h = twelve
                                             repo.rhythmClock12h = twelve
                                         },
+                                        hostingVersion = hostingVersion,
+                                        onHostingChanged = { hostingVersion++ },
                                         focusVpn = focusVpn,
                                         onVpnFocusHandled = { focusVpn = false },
+                                        onBack = { minePage = MinePage.Main },
+                                    )
+                                    MinePage.Main -> MineScreen(
+                                        repo = repo,
+                                        snapshot = snapshot,
+                                        profile = profile,
+                                        needsLogin = needsLogin,
+                                        busy = busy || loggingIn,
+                                        onLogin = ::openSchoolLogin,
+                                        onRemove = ::clearLocalData,
+                                        hostingVersion = hostingVersion,
                                         appVersion = updater.currentVersion,
                                         availableUpdateVersion = update?.version,
-                                        onOpenAbout = { showAbout = true },
+                                        onOpenSettings = { minePage = MinePage.Settings },
+                                        onOpenAbout = { minePage = MinePage.About },
                                     )
                                 }
                             }
                         }
                     }
                 }
-                if (!(tab == Tab.Mine && showAbout) && !(tab == Tab.CourseSelection && selectionCreating)) {
+                if (!(tab == Tab.Mine && minePage != MinePage.Main) && !(tab == Tab.CourseSelection && selectionCreating)) {
                     GlassNav(
                         tab,
                         { next ->
                             if (next != tab) {
-                                showAbout = false
+                                minePage = MinePage.Main
                                 pagePulse++
                                 tab = next
                             }
