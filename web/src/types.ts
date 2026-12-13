@@ -53,8 +53,32 @@ export interface MailSettings {
 export interface VpnSettings {
   enabled: boolean;
   logged_in: boolean;
+  mode?: "server" | "local";
   student_id?: string;
   updated_at?: number | null;
+}
+
+export interface LocalVpnDevice {
+  id: string;
+  platform: string;
+  status: "pending" | "active" | "paused" | "revoked";
+  active: boolean;
+  online: boolean;
+  port: number;
+  last_seen?: number | null;
+  device_error?: string | null;
+  subscription_url?: string | null;
+  target?: "mihomo" | "clash" | "sing-box";
+  enabled: boolean;
+  updated_at?: number | null;
+  last_refresh_at?: number | null;
+  last_error?: string | null;
+}
+
+export interface ProxySubscriptionSettings {
+  devices: LocalVpnDevice[];
+  platforms: string[];
+  targets: Array<"mihomo" | "clash" | "sing-box">;
 }
 
 export interface Me {

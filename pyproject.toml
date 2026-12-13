@@ -9,6 +9,7 @@ dependencies = [
     "fastapi>=0.110",
     "python-dotenv>=1.0",
     "requests>=2.31",
+    "PyYAML>=6.0",
     "uvicorn[standard]>=0.29",
     "tzdata>=2024.1",
 ]

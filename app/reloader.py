@@ -48,6 +48,8 @@ _RELOAD_ORDER = (
     "app.config",
     "app.crypto",
     "app.db",
+    "app.proxy_formats",
+    "app.proxy_subscription",
     "app.polite",
     "app.vpn_tunnel",
     "app.vpn",

@@ -4,6 +4,7 @@ import android.appwidget.AppWidgetProviderInfo
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,6 +16,8 @@ import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import wiki.nufe.kebiao.data.LocalVpnManager
 import wiki.nufe.kebiao.diag.Diag
 import wiki.nufe.kebiao.remind.LiveUpdates
 import wiki.nufe.kebiao.remind.Reminders
@@ -34,6 +37,7 @@ class MainActivity : ComponentActivity() {
         intent?.removeExtra(EXTRA_LOGIN)
         widgetView = intent?.getStringExtra(EXTRA_VIEW)
         intent?.removeExtra(EXTRA_VIEW)
+        handleLocalVpnIntent(intent)
         setContent {
             KebiaoTheme {
                 AppRoot(
@@ -68,6 +72,21 @@ class MainActivity : ComponentActivity() {
         publishWidgetPreviews()
     }
 
+    private fun handleLocalVpnIntent(source: Intent?) {
+        val uri = source?.data ?: return
+        if (uri.scheme != "nufekebiao" || uri.host != "local-vpn") return
+        val code = uri.getQueryParameter("code")
+        source.data = null
+        if (code.isNullOrBlank()) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = runCatching { LocalVpnManager.pairAndStart(this@MainActivity, code) }
+            withContext(kotlinx.coroutines.Dispatchers.Main) {
+                Toast.makeText(this@MainActivity,
+                    result.exceptionOrNull()?.message ?: "本机校园 VPN 已启动", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     /** Android 15+ 的小组件选择器支持 App 生成的预览；每天最多发一次，避免系统限流。 */
     private fun publishWidgetPreviews() {
         if (Build.VERSION.SDK_INT < 35) return
@@ -98,6 +117,7 @@ class MainActivity : ComponentActivity() {
         intent.removeExtra(EXTRA_LOGIN)
         intent.getStringExtra(EXTRA_VIEW)?.let { widgetView = it }
         intent.removeExtra(EXTRA_VIEW)
+        handleLocalVpnIntent(intent)
         setIntent(intent)
     }
 

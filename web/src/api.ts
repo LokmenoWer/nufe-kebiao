@@ -84,6 +84,7 @@ export const api = {
   get: <T = any>(path: string) => request<T>(path),
   post: <T = any>(path: string, body: unknown = {}) => request<T>(path, { method: "POST", body }),
   put: <T = any>(path: string, body: unknown = {}) => request<T>(path, { method: "PUT", body }),
+  delete: <T = any>(path: string) => request<T>(path, { method: "DELETE" }),
 };
 
 export function withQuery(path: string, params: Record<string, string | number | null | undefined>) {

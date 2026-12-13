@@ -127,6 +127,43 @@ CREATE TABLE IF NOT EXISTS mobile_pairings (
     code_hash  TEXT NOT NULL,       -- 一次性配对码的哈希
     expires_at REAL NOT NULL
 );
+-- 本机智能订阅：学校 VPN 和原代理都在用户设备运行，这里只保存控制面状态
+CREATE TABLE IF NOT EXISTS local_vpn_devices (
+    id              TEXT PRIMARY KEY,
+    user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash      TEXT UNIQUE NOT NULL,
+    platform        TEXT NOT NULL,
+    socks_port      INTEGER NOT NULL,
+    socks_username  TEXT NOT NULL,
+    enc_socks_password BLOB NOT NULL,
+    server_ips_json TEXT NOT NULL DEFAULT '[]',
+    status          TEXT NOT NULL DEFAULT 'pending', -- pending | active | paused | revoked
+    last_seen       REAL,
+    device_error    TEXT,
+    created_at      REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS proxy_subscriptions (
+    token_hash      TEXT PRIMARY KEY,
+    user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    device_id       TEXT NOT NULL UNIQUE REFERENCES local_vpn_devices(id) ON DELETE CASCADE,
+    enc_token       BLOB NOT NULL,
+    enc_source_url  BLOB NOT NULL,
+    enc_cached      BLOB,
+    target          TEXT NOT NULL,
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    created_at      REAL NOT NULL,
+    updated_at      REAL NOT NULL,
+    last_refresh_at REAL,
+    last_error      TEXT
+);
+CREATE TABLE IF NOT EXISTS local_vpn_pairings (
+    code_hash       TEXT PRIMARY KEY,
+    user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    device_id       TEXT NOT NULL REFERENCES local_vpn_devices(id) ON DELETE CASCADE,
+    enc_device_token BLOB NOT NULL,
+    expires_at      REAL NOT NULL,
+    used_at         REAL
+);
 CREATE TABLE IF NOT EXISTS widget_tasks (
     task_id     TEXT PRIMARY KEY,
     user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -213,6 +250,9 @@ CREATE TABLE IF NOT EXISTS app_installs (
 );
 CREATE INDEX IF NOT EXISTS idx_app_installs_seen ON app_installs(last_seen_at);
 CREATE INDEX IF NOT EXISTS idx_mobile_devices_user ON mobile_devices(user_id);
+CREATE INDEX IF NOT EXISTS idx_local_vpn_devices_user ON local_vpn_devices(user_id);
+CREATE INDEX IF NOT EXISTS idx_proxy_subscriptions_user ON proxy_subscriptions(user_id);
+CREATE INDEX IF NOT EXISTS idx_local_vpn_pairings_device ON local_vpn_pairings(device_id);
 CREATE INDEX IF NOT EXISTS idx_widget_tasks_user ON widget_tasks(user_id);
 CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires ON admin_sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_admin_attempts_at ON admin_login_attempts(at);

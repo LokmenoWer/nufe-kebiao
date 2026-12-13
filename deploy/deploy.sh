@@ -49,15 +49,16 @@ git archive HEAD | tar -x -C "$SRC"
 chmod 755 "$SRC"  # rsync 会把这个权限带给 APP_DIR；mktemp 默认的 700 会让服务用户进不去
 if command -v go >/dev/null 2>&1; then
   "$SRC/assistant/build.sh"
+  "$SRC/localvpn/build.sh"
 else
-  echo "注意：本机没有 Go，本次不会生成可下载的本地抢课助手；网站其他功能不受影响。" >&2
+  echo "注意：本机没有 Go，本次不会生成可下载的本地助手与本机 VPN 连接器；网站其他功能不受影响。" >&2
 fi
 
 # 下面的 exclude 保护服务器上已有的文件不被 --delete 删掉
 rsync -az --delete -e "ssh ${SSH_OPTS[*]}" \
   --exclude .venv --exclude data --exclude .env --exclude debug --exclude my.json \
   --exclude .nufe_device_id --exclude __pycache__ --exclude .pytest_cache --exclude .git \
-  --exclude deploy/deploy.env --exclude .DS_Store --exclude vendor \
+  --exclude deploy/deploy.env --exclude .DS_Store --exclude vendor/zju-connect --exclude vendor/connector-cache \
   --exclude node_modules --exclude test-results --exclude playwright-report \
   --exclude .ruff_cache --exclude .claude \
   "$SRC/" "$HOST:$APP_DIR/"

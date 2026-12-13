@@ -69,6 +69,17 @@ object VpnClient {
         request(context, "/mobile/me/vpn/preference", "POST", JSONObject().put("enabled", enabled)),
     )
 
+    fun localStatus(context: Context): JSONObject = request(context, "/mobile/me/vpn/local", "GET")
+
+    fun createLocal(context: Context, sourceUrl: String, target: String): JSONObject = request(
+        context, "/mobile/me/vpn/local", "POST",
+        JSONObject().put("source_url", sourceUrl).put("target", target),
+    )
+
+    fun removeLocal(context: Context, deviceId: String) {
+        request(context, "/mobile/me/vpn/local/$deviceId/remove", "POST")
+    }
+
     fun disconnect(context: Context): Status {
         val reply = request(context, "/mobile/me/vpn/disconnect", "POST")
         return Status.parse(reply.getJSONObject("webvpn"))

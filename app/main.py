@@ -37,6 +37,7 @@ from . import (
     mobile_devices,
     notify,
     presence,
+    proxy_subscription,
     reloader,
     scheduler,
     selection_assistant,
@@ -78,7 +79,8 @@ logging.getLogger("urllib3").setLevel(logging.WARNING)
 log = logging.getLogger("kebiao.web")
 
 
-_TOKEN_PATHS = ("/ics/", "/widget/", "/mobile/", "/kebiao/ics/", "/kebiao/widget/", "/kebiao/mobile/")
+_TOKEN_PATHS = ("/ics/", "/widget/", "/mobile/", "/proxy-sub/", "/local-vpn/",
+                "/kebiao/ics/", "/kebiao/widget/", "/kebiao/mobile/", "/kebiao/proxy-sub/", "/kebiao/local-vpn/")
 
 
 def _safe_log_path(path: str) -> str:
@@ -202,6 +204,7 @@ def _widget_post(request: Request) -> bool:
                  or (path.startswith("/mobile/") and path.endswith(("/pair", "/upload", "/leave", "/push", "/forget-session")))
                  or (path.startswith("/mobile/") and "/course-selection/" in path)
                  or (path.startswith("/mobile/") and "/vpn/" in path)
+                 or path in ("/local-vpn/pair", "/local-vpn/heartbeat")
                  or path.startswith("/assistant/") or path in _APP_POSTS))
 
 
@@ -831,6 +834,101 @@ async def webvpn_sms_verify(body: WebVpnSmsIn, sess=Depends(csrf_protected)):
 async def webvpn_disconnect(sess=Depends(csrf_protected)):
     await _upstream_call(lambda: vpn.disconnect(sess["id"]))
     return {"ok": True, "webvpn": vpn.snapshot(sess["id"])}
+
+
+# ---------- 本机智能订阅（仅控制面，业务流量不经过本站） ----------
+
+local_pair_by_ip = RateLimiter(20, 900, prev=globals().get("local_pair_by_ip"))
+proxy_subscription_by_user = RateLimiter(10, 900, prev=globals().get("proxy_subscription_by_user"))
+
+
+class ProxySubscriptionCreateIn(BaseModel):
+    source_url: str = Field(min_length=10, max_length=2048)
+    target: str = "mihomo"
+    platform: str
+
+
+class ProxySubscriptionDeviceIn(BaseModel):
+    device_id: str = Field(min_length=8, max_length=64)
+
+
+class LocalVpnPairIn(BaseModel):
+    code: str = Field(min_length=16, max_length=128)
+    platform: str
+
+
+class LocalVpnHeartbeatIn(BaseModel):
+    port: int = Field(ge=1, le=65535)
+    server_ips: list[str] = Field(default_factory=list, max_length=8)
+    error: str = Field("", max_length=160)
+
+
+def _proxy_subscription_result(fn):
+    try:
+        return fn()
+    except proxy_subscription.ProxySubscriptionError as error:
+        raise HTTPException(error.status, str(error)) from None
+
+
+@app.get("/api/proxy-subscription")
+def proxy_subscription_status(sess=Depends(current_session)):
+    return proxy_subscription.snapshot(sess["id"])
+
+
+@app.post("/api/proxy-subscription")
+async def proxy_subscription_create(body: ProxySubscriptionCreateIn, sess=Depends(csrf_protected)):
+    if not proxy_subscription_by_user.hit(str(sess["id"])):
+        raise HTTPException(429, "订阅生成过于频繁，请稍后再试")
+    return await _upstream_call(lambda: _proxy_subscription_result(
+        lambda: proxy_subscription.create(sess["id"], body.source_url.strip(), body.target, body.platform)))
+
+
+@app.post("/api/proxy-subscription/pair")
+def proxy_subscription_pair(body: ProxySubscriptionDeviceIn, sess=Depends(csrf_protected)):
+    return _proxy_subscription_result(lambda: proxy_subscription.pair(sess["id"], body.device_id))
+
+
+@app.post("/api/proxy-subscription/rotate")
+def proxy_subscription_rotate(body: ProxySubscriptionDeviceIn, sess=Depends(csrf_protected)):
+    return _proxy_subscription_result(lambda: proxy_subscription.rotate(sess["id"], body.device_id))
+
+
+@app.delete("/api/proxy-subscription/{device_id}")
+def proxy_subscription_remove(device_id: str, sess=Depends(csrf_protected)):
+    return _proxy_subscription_result(lambda: proxy_subscription.remove(sess["id"], device_id) or {"ok": True})
+
+
+@app.get("/proxy-sub/{token}")
+def proxy_subscription_download(token: str, target: str | None = Query(None, max_length=20)):
+    content, media_type = _proxy_subscription_result(lambda: proxy_subscription.render(token, target))
+    return Response(content, media_type=media_type, headers={
+        "Cache-Control": "no-store", "Profile-Update-Interval": "6",
+        "Content-Disposition": f'inline; filename="nufe-campus.{ "json" if "json" in media_type else "yaml" }"',
+    })
+
+
+@app.post("/local-vpn/pair")
+def local_vpn_pair(body: LocalVpnPairIn, request: Request):
+    if not local_pair_by_ip.hit(_client_ip(request)):
+        raise HTTPException(429, "配对尝试过于频繁，请稍后再试")
+    result = _proxy_subscription_result(lambda: proxy_subscription.redeem(body.code, body.platform))
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/local-vpn/heartbeat")
+def local_vpn_heartbeat(body: LocalVpnHeartbeatIn, request: Request):
+    authorization = request.headers.get("Authorization", "")
+    if not authorization.startswith("Bearer ") or len(authorization) > 180:
+        raise HTTPException(401, "设备凭证无效")
+    return _proxy_subscription_result(lambda: proxy_subscription.heartbeat(
+        authorization[7:], body.port, body.server_ips, body.error.strip()))
+
+
+@app.get("/local-vpn/package/{code}/{platform}")
+def local_vpn_package(code: str, platform: str):
+    content = _proxy_subscription_result(lambda: proxy_subscription.package(code, platform))
+    return Response(content, media_type="application/zip", headers={
+        "Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="nufe-campus-{platform}.zip"'})
 
 
 # ---------- 抢课 ----------
@@ -1790,6 +1888,46 @@ class MobileVpnLoginIn(BaseModel):
 
 class MobileVpnPreferenceIn(BaseModel):
     enabled: bool
+
+
+class MobileLocalSubscriptionIn(BaseModel):
+    source_url: str = Field(min_length=10, max_length=2048)
+    target: str = "mihomo"
+
+
+@app.get("/mobile/{token}/vpn/local")
+def mobile_local_vpn_status(token: str, request: Request):
+    user, denied = _signed_device(token, request)
+    if denied:
+        return denied
+    return _mobile_json(proxy_subscription.snapshot(user["id"]))
+
+
+@app.post("/mobile/{token}/vpn/local")
+async def mobile_local_vpn_create(token: str, request: Request):
+    user, body = await _mobile_write(token, request)
+    if isinstance(body, JSONResponse):
+        return body
+    if body is None:
+        raise HTTPException(422, "请求参数不正确")
+    try:
+        data = MobileLocalSubscriptionIn(**body)
+    except ValueError:
+        raise HTTPException(422, "请求参数不正确") from None
+    if not proxy_subscription_by_user.hit(str(user["id"])):
+        raise HTTPException(429, "订阅生成过于频繁，请稍后再试")
+    result = await _upstream_call(lambda: _proxy_subscription_result(
+        lambda: proxy_subscription.create(user["id"], data.source_url.strip(), data.target, "android")))
+    return _mobile_json(result)
+
+
+@app.post("/mobile/{token}/vpn/local/{device_id}/remove")
+async def mobile_local_vpn_remove(token: str, device_id: str, request: Request):
+    user, body = await _mobile_write(token, request)
+    if isinstance(body, JSONResponse):
+        return body
+    proxy_subscription.remove(user["id"], device_id)
+    return _mobile_json({"ok": True})
 
 
 @app.get("/mobile/{token}/vpn")

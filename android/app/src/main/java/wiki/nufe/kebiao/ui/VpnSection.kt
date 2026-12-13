@@ -29,8 +29,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -41,6 +43,9 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import wiki.nufe.kebiao.data.LocalVpnManager
+import wiki.nufe.kebiao.data.LocalVpnService
+import wiki.nufe.kebiao.data.LocalVpnStore
 import wiki.nufe.kebiao.data.VpnClient
 
 /**
@@ -63,6 +68,10 @@ internal fun VpnSection(hosted: Boolean) {
     var phone by remember { mutableStateOf("") }
     var confirmLeave by remember { mutableStateOf(false) }
     var version by remember { mutableIntStateOf(0) }
+    var sourceUrl by remember { mutableStateOf("") }
+    var target by remember { mutableStateOf("mihomo") }
+    var localConfig by remember { mutableStateOf(LocalVpnStore.load(context)) }
+    val clipboard = LocalClipboardManager.current
     val divider = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
 
     LaunchedEffect(hosted, version) {
@@ -162,6 +171,40 @@ internal fun VpnSection(hosted: Boolean) {
         }
     }
 
+    fun startLocal() {
+        if (busy != null || sourceUrl.isBlank()) return
+        busy = "local"
+        error = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val created = VpnClient.createLocal(context, sourceUrl.trim(), target)
+                    LocalVpnManager.pairAndStart(context, created.getString("pair_code"))
+                }
+            }
+            busy = null
+            result.onSuccess {
+                localConfig = it
+                Toast.makeText(context, "本机校园 VPN 已启动", Toast.LENGTH_SHORT).show()
+            }.onFailure { error = it.message ?: "本机 VPN 启动失败" }
+        }
+    }
+
+    fun stopLocal() {
+        val config = localConfig ?: return
+        if (busy != null) return
+        busy = "local-stop"
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { VpnClient.removeLocal(context, config.deviceId) }
+                LocalVpnService.stop(context)
+                LocalVpnStore.clear(context)
+            }
+            localConfig = null
+            busy = null
+        }
+    }
+
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("学校 VPN", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -220,6 +263,39 @@ internal fun VpnSection(hosted: Boolean) {
                                 toggle(it)
                             },
                         )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(color = divider)
+                    Spacer(Modifier.height(10.dp))
+                    Text("本机智能订阅", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Hint("校园 VPN 和你的代理都在手机本机运行，网站不中继业务流量。")
+                    localConfig?.let { config ->
+                        DetailRow("本机 SOCKS5", "127.0.0.1:${config.socksPort}")
+                        LocalVpnStore.error(context).takeIf { it.isNotEmpty() }?.let { Hint(it) }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Button(onClick = { clipboard.setText(AnnotatedString(config.subscriptionUrl)) },
+                                modifier = Modifier.weight(1f)) { Text("复制智能订阅") }
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(onClick = ::stopLocal, enabled = busy == null) { Text("停用") }
+                        }
+                    } ?: run {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = sourceUrl, onValueChange = { sourceUrl = it },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            label = { Text("原代理订阅链接") }, shape = RoundedCornerShape(16.dp),
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            listOf("mihomo", "clash", "sing-box").forEach { item ->
+                                TextButton(onClick = { target = item }) {
+                                    Text((if (target == item) "✓ " else "") + item, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        Button(
+                            onClick = ::startLocal, enabled = sourceUrl.isNotBlank() && busy == null,
+                            modifier = Modifier.fillMaxWidth().height(46.dp), shape = RoundedCornerShape(16.dp),
+                        ) { Text(if (busy == "local") "正在生成并配对…" else "生成并启动本机 VPN") }
                     }
                     TextButton(
                         onClick = { confirmLeave = true },

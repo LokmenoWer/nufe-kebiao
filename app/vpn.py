@@ -190,11 +190,14 @@ def snapshot(uid: int) -> dict:
         "SELECT student_id, webvpn_enabled, enc_webvpn_cookies, webvpn_updated_at FROM users WHERE id=?", (uid,)
     ).fetchone()
     if not row:
-        return {"enabled": False, "logged_in": False, "updated_at": None, "official_url": OFFICIAL_URL}
+        return {"enabled": False, "logged_in": False, "mode": "server", "updated_at": None, "official_url": OFFICIAL_URL}
     logged_in = bool(row["enc_webvpn_cookies"] and _stored_cookies(uid))
+    local = db.connect().execute(
+        "SELECT 1 FROM local_vpn_devices WHERE user_id=? AND status='active' LIMIT 1", (uid,)).fetchone()
     return {
         "enabled": bool(row["webvpn_enabled"] and logged_in),
         "logged_in": logged_in,
+        "mode": "local" if local else "server",
         "student_id": row["student_id"],
         "updated_at": row["webvpn_updated_at"],
         "official_url": OFFICIAL_URL,
@@ -224,6 +227,7 @@ def _save_login_session(uid: int, session: PoliteSession) -> dict:
             (crypto.encrypt_json(cookies, "webvpn_cookies", uid), db.now(), uid),
         ).rowcount
         if changed:
+            c.execute("UPDATE local_vpn_devices SET status='revoked' WHERE user_id=? AND status IN ('active','paused')", (uid,))
             c.execute("""UPDATE users SET status='ok', fail_count=0, last_error=NULL,
                          refresh_requested_at=?, refresh_request_reason='学校 VPN 已重新登录'
                          WHERE id=? AND status='needs_rebind' AND last_error LIKE '%VPN%'""",
@@ -348,6 +352,9 @@ def set_enabled(uid: int, enabled: bool) -> dict:
         vpn_tunnel.stop(uid)
     with db.tx() as c:
         c.execute("UPDATE users SET webvpn_enabled=? WHERE id=?", (1 if enabled else 0, uid))
+        if enabled:
+            # 显式切回服务器模式后，本机连接器在下一次心跳收到撤销并停止。
+            c.execute("UPDATE local_vpn_devices SET status='paused' WHERE user_id=? AND status='active'", (uid,))
     return snapshot(uid)
 
 
@@ -367,6 +374,7 @@ def disconnect(uid: int) -> None:
                 "UPDATE users SET enc_webvpn_cookies=NULL, webvpn_enabled=0, webvpn_updated_at=NULL WHERE id=?",
                 (uid,),
             )
+            c.execute("UPDATE local_vpn_devices SET status='revoked' WHERE user_id=?", (uid,))
 
 
 def vpn_session(session) -> bool:

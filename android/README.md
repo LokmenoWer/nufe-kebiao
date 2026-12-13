@@ -5,6 +5,7 @@
 ## 功能特性
 
 - **学校 VPN**：在“我的 → 学校 VPN”中单独登录学校官方 EasyConnect、完成短信验证并启停通道；登录后服务器上的日常刷新与抢课都经该账号的独立隧道访问教务系统。VPN 密码只用于当次登录，不保存在手机或服务器；抢课页会显示当前通道状态并提供设置入口。
+- **本机智能订阅**：登录学校 VPN 后粘贴原代理订阅，生成 Mihomo、Clash 或 sing-box 配置并在本机启动带认证的 `127.0.0.1` SOCKS5 校园节点。校园资源走学校 VPN，其他流量继续走原代理节点/规则；独立 `:localvpn` 前台服务运行 userspace 协议栈，不占用系统 VpnService，业务流量不经过项目服务器。
 - **抢课**：底部独立“抢课”标签与网页端共用服务器志愿计划。可搜索真实教学班、选择单门或多门模式、设置最多 10 个有序志愿，通过拖拽手柄（可切换移动插入或位置互换）或上下按钮调整优先级，卡片展示课程代码、教师、时间与校区以区分同名课程；多门模式按学校限选门数累计抢中志愿，达到上限即停止，并分别展示每个志愿的选中状态；服务器到点直发最终选课请求，App 可查看执行状态、立即执行或取消计划。后台执行需要开启“服务器托管”，未托管时保留本机课表功能并显示开启引导。
 - **两种桌面小组件**（支持自由拉伸尺寸、按当前大小动态排版、跟随系统深浅色主题）：
   - **今天**：小尺寸（2×2）默认与 iOS 小号小组件一致，聚焦展示当前最关键的一节课——“上课中 / 下一节”（调课课程附注“· 调课”）、大号起止时间、课程名、教室及实时倒计时（上课中显示“还剩 mm:ss”，下一节显示“距上课 h:mm:ss”，由系统 `Chronometer` 组件每秒自动走时），底部提示“之后还有 N 节”或停课信息。在“我的 → 添加课表小组件到桌面”中开启“小号显示课程列表”后，改用小组件选择器预览中的课程卡片列表，最多按高度列出两节课，关闭即恢复单节聚焦；当天课程结束后会直接切换为明天列表。课程地址过窄时先去除校区前缀，仍放不下则与 iOS 窄卡片一致优先保留 `Z2-112` / `JB404` 等房间编号，纯数字教室保留楼名。更大尺寸按可用高度列出当天剩余课程：课程名（调课标注“调”）、“起止时间 · 教室”（空间充足时附带教师姓名，调课标橙色），右侧展示“上课中 / 下一节”与实时倒计时；超出高度的课程折叠为“还有 N 节 · 到 HH:mm”（停课信息优先展示）。当天无待上课程（今日课程已全部结束、全天无课、周末或假期）时，顶部以 `⭐️` 展示三态空态说明与明日提示，下方通过细分隔线隔开并直接列出明天课表或重点展示下次上课预告（2×2 小尺寸下将第一节课时间并入“下次上课”行并允许换行，避免截断）；标题栏同步显示今天/明天剩余课程门数；开学前显示“距开学还有 N 天”，结课后显示“本学期课程已结束”。
@@ -52,7 +53,9 @@
 cd android && ./gradlew :app:assembleDebug :app:testDebugUnitTest
 ```
 
-构建产物位于 `app/build/outputs/apk/debug/app-debug.apk`（Debug 包应用 ID 为 `wiki.nufe.kebiao.debug`，可与正式版并存安装）。构建正式签名发布包时，请在 `android/keystore.properties`（已加入 `.gitignore`）中配置 `storeFile` / `storePassword` / `keyAlias` / `keyPassword`，然后执行 `./gradlew :app:assembleRelease`。如需指定项目服务器地址（默认 `https://kebiao.nufe.wiki`），可附加 `-PkebiaoSite=https://beta.kebiao.nufe.wiki`。
+构建产物位于 `app/build/outputs/apk/debug/app-debug.apk`（Debug 包应用 ID 为 `wiki.nufe.kebiao.debug`，可与正式版并存安装）。本机智能订阅需要先在仓库根目录安装 Go 1.26+、gomobile/gobind 与 Android NDK，并运行 `localvpn/androidproxy/build.sh` 生成 `android/app/libs/zju-connect.aar`；未生成 AAR 时其余 App 功能仍可构建。
+
+构建正式签名发布包时，请在 `android/keystore.properties`（已加入 `.gitignore`）中配置 `storeFile` / `storePassword` / `keyAlias` / `keyPassword`，然后执行 `./gradlew :app:assembleRelease`。如需指定项目服务器地址（默认 `https://kebiao.nufe.wiki`），可附加 `-PkebiaoSite=https://beta.kebiao.nufe.wiki`。
 
 ## 调试方法
 

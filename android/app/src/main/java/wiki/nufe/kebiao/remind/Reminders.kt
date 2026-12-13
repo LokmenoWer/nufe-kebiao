@@ -22,6 +22,8 @@ import kotlinx.coroutines.launch
 import java.time.OffsetDateTime
 import wiki.nufe.kebiao.R
 import wiki.nufe.kebiao.data.Day
+import wiki.nufe.kebiao.data.LocalVpnService
+import wiki.nufe.kebiao.data.LocalVpnStore
 import wiki.nufe.kebiao.data.Now
 import wiki.nufe.kebiao.data.Payload
 import wiki.nufe.kebiao.data.Repository
@@ -367,6 +369,10 @@ class BootReceiver : BroadcastReceiver() {
                 Reminders.reschedule(app, force = true)
                 Sync.redraw(app)
                 Sync.schedule(app)
+                if (intent.action in setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED) &&
+                    LocalVpnStore.load(app) != null) {
+                    runCatching { LocalVpnService.start(app) }
+                }
                 Sync.now(app)
             } finally {
                 pending.finish()

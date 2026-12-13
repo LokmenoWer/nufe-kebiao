@@ -28,8 +28,8 @@ android {
         applicationId = "wiki.nufe.kebiao"
         minSdk = 26
         targetSdk = 37
-        versionCode = 39
-        versionName = "2.4.4"
+        versionCode = 40
+        versionName = "2.5.0"
         buildConfigField("String", "SITE", "\"$kebiaoSite\"")
     }
 
@@ -89,6 +89,7 @@ dependencies {
     implementation("androidx.glance:glance-material3:1.2.0")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    if (file("libs/zju-connect.aar").exists()) implementation(files("libs/zju-connect.aar"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

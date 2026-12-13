@@ -162,6 +162,14 @@ MAIL_MIN_INTERVAL = _float("MAIL_MIN_INTERVAL", 3.0, minimum=0.0)
 
 TIMEZONE = "Asia/Shanghai"
 
+# 本机智能订阅：VPN 数据面全部在用户设备，本站只处理配对、心跳和订阅文本。
+LOCAL_VPN_PORT = _int("LOCAL_VPN_PORT", 17890, minimum=1024)
+LOCAL_VPN_ONLINE_SECONDS = _int("LOCAL_VPN_ONLINE_SECONDS", 90, minimum=30)
+PROXY_SUBSCRIPTION_MAX_BYTES = _int("PROXY_SUBSCRIPTION_MAX_BYTES", 5 * 1024 * 1024, minimum=1024)
+CAMPUS_PROXY_DOMAINS = [item.strip().lower().lstrip(".") for item in
+                        os.getenv("CAMPUS_PROXY_DOMAINS", "nufe.edu.cn").split(",") if item.strip()]
+CAMPUS_PROXY_CIDRS = [item.strip() for item in os.getenv("CAMPUS_PROXY_CIDRS", "").split(",") if item.strip()]
+
 # 开发模式自动热重载：监听 app/*.py 与 .env 的修改时间自动触发进程内热重载
 HOT_RELOAD_WATCH = _bool("HOT_RELOAD_WATCH", False)
 HOT_RELOAD_INTERVAL = _float("HOT_RELOAD_INTERVAL", 1.0, minimum=0.2)
