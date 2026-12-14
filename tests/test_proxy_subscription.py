@@ -13,6 +13,13 @@ from app.main import app
 from app.security import create_session
 
 NOW = 1_800_000_000.0
+
+
+@pytest.fixture(autouse=True)
+def valid_school_vpn(monkeypatch):
+    monkeypatch.setattr(vpn, "validate_twfid", lambda _twfid: None)
+
+
 SOURCE = """proxies:
   - {name: demo, type: ss, server: example.com, port: 443, cipher: aes-128-gcm, password: pw}
 proxy-groups:
@@ -61,6 +68,33 @@ def test_local_pair_heartbeat_and_render(uid, monkeypatch):
     assert config["rules"][-1] == "MATCH,节点选择"
     with pytest.raises(proxy_subscription.ProxySubscriptionError, match="已过期或已使用"):
         proxy_subscription.redeem(created["pair_code"], "linux-amd64")
+
+
+def test_expired_school_session_does_not_consume_pair_code(uid, monkeypatch):
+    created = _create(uid, monkeypatch)
+
+    def expired(_twfid):
+        raise vpn.VpnError("学校 VPN 登录态已失效，请重新登录后再生成本机配对包", 409)
+
+    monkeypatch.setattr(vpn, "validate_twfid", expired)
+    with pytest.raises(proxy_subscription.ProxySubscriptionError, match="重新登录") as error:
+        proxy_subscription.redeem(created["pair_code"], "linux-amd64")
+    assert error.value.status == 409
+    pairing = db.connect().execute("SELECT used_at FROM local_vpn_pairings WHERE code_hash=?",
+                                   (proxy_subscription._hash(created["pair_code"]),)).fetchone()
+    device = db.connect().execute("SELECT status FROM local_vpn_devices WHERE id=?",
+                                  (created["device_id"],)).fetchone()
+    assert pairing["used_at"] is None
+    assert device["status"] == "pending"
+
+
+def test_mihomo_normalizes_legacy_boolean_process_mode(uid, monkeypatch):
+    monkeypatch.setattr(proxy_subscription, "download", lambda _url: (SOURCE + "find-process-mode: false\n").encode())
+    created = proxy_subscription.create(uid, "https://provider.example/sub", "mihomo", "linux-amd64")
+    paired = proxy_subscription.redeem(created["pair_code"], "linux-amd64")
+    proxy_subscription.heartbeat(paired["device_token"], paired["socks_port"], [])
+    content, _media_type = proxy_subscription.render(_token(created["subscription_url"]), "mihomo")
+    assert yaml.safe_load(content)["find-process-mode"] == "off"
 
 
 def test_server_mode_pauses_local_device(uid, monkeypatch):

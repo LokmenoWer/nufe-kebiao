@@ -168,6 +168,22 @@ def _school_cookies(uid: int) -> list[dict]:
     return value if isinstance(value, list) else []
 
 
+def validate_twfid(twfid: str) -> None:
+    """配对前轻量验证学校会话，避免失效 TWFID 消耗一次性配对码。"""
+    if not twfid:
+        raise VpnError("学校 VPN 登录态已失效，请重新登录后再生成本机配对包", 409)
+    session = PoliteSession()
+    session.headers["User-Agent"] = "EasyConnect_windows"
+    _set_twfid(session, twfid)
+    try:
+        reply = _xml(session.get(f"{VPN_BASE}/por/rclist.csp"))
+    except requests.RequestException:
+        raise VpnError("学校 VPN 暂时无法验证登录状态，请稍后重试", 502) from None
+    error_code = (reply.findtext("ErrorCode") or "0").strip()
+    if error_code not in ("", "0"):
+        raise VpnError("学校 VPN 登录态已失效，请重新登录后再生成本机配对包", 409)
+
+
 def open_session(uid: int):
     """按用户打开 VPN 通道；未启用返回 None，启用但不可用时抛 VpnError。"""
     row = db.connect().execute("SELECT webvpn_enabled FROM users WHERE id=?", (uid,)).fetchone()

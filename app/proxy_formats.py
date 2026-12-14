@@ -577,6 +577,9 @@ def render_subscription(sub: Subscription, target: str, device: DeviceProfile,
         }
         for key in ("proxies", "proxy-groups", "rules"):
             config.pop(key, None)
+        # 部分旧订阅使用 YAML 布尔值；Mihomo 只接受 off / strict / always 字符串。
+        if isinstance(config.get("find-process-mode"), bool):
+            config["find-process-mode"] = "strict" if config["find-process-mode"] else "off"
         config["proxies"] = [_clash_node(node) for node in sub.nodes] + [_clash_node(campus)]
         groups = copy.deepcopy(sub.groups) if sub.groups else _default_groups(sub.nodes)
         groups.append({"name": CAMPUS_GROUP, "type": "select", "proxies": [CAMPUS_NODE]})

@@ -291,6 +291,10 @@ def redeem(code: str, platform: str) -> dict:
     if not twfid:
         raise ProxySubscriptionError("学校 VPN 登录态已失效，请重新登录", 409)
     try:
+        vpn.validate_twfid(twfid)
+    except vpn.VpnError as error:
+        raise ProxySubscriptionError(str(error), error.status) from None
+    try:
         device_token = crypto.decrypt(row["enc_device_token"], "local_vpn_device_token", row["user_id"]).decode()
         socks_password = crypto.decrypt(row["enc_socks_password"], "local_vpn_socks", row["user_id"]).decode()
         subscription_token = crypto.decrypt(row["enc_token"], "proxy_subscription_token", row["user_id"]).decode()

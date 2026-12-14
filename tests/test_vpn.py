@@ -81,6 +81,30 @@ class _FakeProcess:
         return 0
 
 
+def test_twfid_validation_recognizes_real_school_error(monkeypatch):
+    class FakeSession:
+        def __init__(self):
+            self.headers = {}
+            self.cookies = requests.cookies.RequestsCookieJar()
+            self.payload = b""
+
+        def get(self, *_args, **_kwargs):
+            response = requests.Response()
+            response.status_code = 200
+            response._content = self.payload
+            return response
+
+    session = FakeSession()
+    monkeypatch.setattr(vpn, "PoliteSession", lambda: session)
+    session.payload = (b'<?xml version="1.0"?><Auth><Message><![CDATA[unexpected user service]]></Message>'
+                       b'<ErrorCode>20026</ErrorCode></Auth>')
+    with pytest.raises(vpn.VpnError, match="重新登录") as error:
+        vpn.validate_twfid("expired-session")
+    assert error.value.status == 409
+    session.payload = b'<?xml version="1.0"?><Resource><Rcs></Rcs><Dns dnsserver="1.1.1.1"></Dns></Resource>'
+    vpn.validate_twfid("authorized-session")
+
+
 def test_connector_enables_http_keepalive(uid, monkeypatch):
     captured = {}
     monkeypatch.setattr(vpn_tunnel, "CONNECTOR", Path(sys.executable))

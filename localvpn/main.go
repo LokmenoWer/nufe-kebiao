@@ -4,7 +4,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"flag"
 	"fmt"
@@ -24,6 +26,7 @@ import (
 )
 
 const appName = "nufe-campus"
+const revokedReason = "设备已撤销"
 
 type pairFile struct {
 	Code     string `json:"code"`
@@ -50,6 +53,7 @@ type pairResponse struct {
 type state struct {
 	Pair          pairResponse `json:"pair"`
 	ConnectorPath string       `json:"connector_path"`
+	PairCodeHash  string       `json:"pair_code_hash,omitempty"`
 	LastError     string       `json:"last_error,omitempty"`
 }
 
@@ -154,7 +158,7 @@ func postJSON(url string, token string, body any, result any) error {
 	return json.Unmarshal(data, result)
 }
 
-func redeem() (*state, error) {
+func readPairFile() (*pairFile, error) {
 	name := "pair.json"
 	raw, err := os.ReadFile(filepath.Join(executableDir(), name))
 	if err != nil {
@@ -167,6 +171,30 @@ func redeem() (*state, error) {
 	if err = json.Unmarshal(raw, &file); err != nil || file.Code == "" || file.PairURL == "" {
 		return nil, errors.New("配对文件格式无效")
 	}
+	return &file, nil
+}
+
+func pairCodeFingerprint() string {
+	file, err := readPairFile()
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(file.Code)))
+}
+
+func shouldTryPair(current *state) bool {
+	if current == nil {
+		return true
+	}
+	fingerprint := pairCodeFingerprint()
+	return fingerprint != "" && (current.PairCodeHash == "" || fingerprint != current.PairCodeHash)
+}
+
+func redeem() (*state, error) {
+	file, err := readPairFile()
+	if err != nil {
+		return nil, err
+	}
 	var reply pairResponse
 	if err = postJSON(file.PairURL, "", map[string]string{"code": file.Code, "platform": file.Platform}, &reply); err != nil {
 		return nil, err
@@ -174,12 +202,39 @@ func redeem() (*state, error) {
 	if reply.DeviceToken == "" || reply.TWFID == "" || reply.SocksPassword == "" {
 		return nil, errors.New("网站返回的配对信息不完整")
 	}
-	value := &state{Pair: reply}
+	value := &state{Pair: reply, PairCodeHash: fmt.Sprintf("%x", sha256.Sum256([]byte(file.Code)))}
 	if err = installConnector(value); err != nil {
 		return nil, err
 	}
 	if err = saveState(value); err != nil {
 		return nil, err
+	}
+	return value, nil
+}
+
+var redeemPair = redeem
+
+func cacheUsedPair(current *state, err error) {
+	if current == nil || err == nil ||
+		(!strings.Contains(err.Error(), "已过期或已使用") && !strings.Contains(err.Error(), "已被使用")) {
+		return
+	}
+	current.PairCodeHash = pairCodeFingerprint()
+	if current.PairCodeHash != "" {
+		_ = saveState(current)
+	}
+}
+
+// 删除订阅会删除服务端设备，但旧 state.json 仍在本机。仅这种明确的删除状态
+// 才使用新配对包恢复；服务器模式、暂停等其他 inactive 状态仍按原错误退出。
+func recoverRevoked(reason string, current *state) (*state, error) {
+	if reason != revokedReason || !shouldTryPair(current) {
+		return nil, nil
+	}
+	value, err := redeemPair()
+	if err != nil {
+		cacheUsedPair(current, err)
+		return nil, fmt.Errorf("设备已撤销，自动重新配对失败：%w", err)
 	}
 	return value, nil
 }
@@ -233,8 +288,43 @@ func availablePort(host string, wanted int) int {
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
+func validateSessionEndpoint(endpoint, twfid string) error {
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Cookie", "TWFID="+twfid)
+	req.Header.Set("User-Agent", "EasyConnect_windows")
+	resp, err := client.Do(req)
+	if err != nil {
+		return errors.New("连接学校 VPN 失败，请检查网络")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("学校 VPN 返回 HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return err
+	}
+	var reply struct {
+		ErrorCode int `xml:"ErrorCode"`
+	}
+	if err := xml.Unmarshal(data, &reply); err != nil {
+		return errors.New("学校 VPN 登录态已失效，请重新登录学校 VPN并重新生成配对包")
+	}
+	if reply.ErrorCode != 0 {
+		return fmt.Errorf("学校 VPN 登录态已失效，请重新登录学校 VPN并重新生成配对包（学校错误码 %d）", reply.ErrorCode)
+	}
+	return nil
+}
+
 func startTunnel(value *state, port int) (*exec.Cmd, chan error, error) {
 	p := value.Pair
+	endpoint := "https://" + net.JoinHostPort(p.Server, strconv.Itoa(p.Port)) + "/por/rclist.csp"
+	if err := validateSessionEndpoint(endpoint, p.TWFID); err != nil {
+		return nil, nil, err
+	}
 	args := []string{
 		"-server", p.Server, "-port", strconv.Itoa(p.Port), "-twf-id", p.TWFID,
 		"-disable-zju-config", "-skip-domain-resource", "-remote-dns-server", "auto",
@@ -307,11 +397,13 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	canRecoverWithPair := value != nil && shouldTryPair(value)
 	if value == nil {
 		value, err = redeem()
 		if err != nil {
 			return err
 		}
+		canRecoverWithPair = false
 		fmt.Println("本机配对成功，正在建立学校 VPN…")
 	}
 	pidPath, err := writePID()
@@ -327,6 +419,20 @@ func run() error {
 		_ = saveState(value)
 		cmd, done, err := startTunnel(value, port)
 		if err != nil {
+			if canRecoverWithPair {
+				canRecoverWithPair = false
+				pairPath := filepath.Join(executableDir(), "pair.json")
+				if _, statErr := os.Stat(pairPath); statErr == nil {
+					recovered, recoveryErr := redeemPair()
+					if recoveryErr != nil {
+						cacheUsedPair(value, recoveryErr)
+						return fmt.Errorf("%v；自动重新配对失败：%w", err, recoveryErr)
+					}
+					value = recovered
+					fmt.Println("旧连接已失效，已使用新配对包重新配对。")
+					continue
+				}
+			}
 			return err
 		}
 		reply, heartbeatErr := heartbeat(value, port, "")
@@ -335,8 +441,19 @@ func run() error {
 			if heartbeatErr != nil {
 				return heartbeatErr
 			}
+			recovered, recoveryErr := recoverRevoked(reply.Reason, value)
+			if recoveryErr != nil {
+				return recoveryErr
+			}
+			if recovered != nil {
+				value = recovered
+				canRecoverWithPair = false
+				fmt.Println("旧设备已撤销，已使用新配对包重新配对。")
+				continue
+			}
 			return errors.New(reply.Reason)
 		}
+		canRecoverWithPair = false
 		fmt.Printf("校园 SOCKS5 已就绪：%s:%d。业务流量仅在本机转发。\n", value.Pair.SocksHost, port)
 		seconds := reply.HeartbeatSecond
 		if seconds < 10 {
@@ -366,6 +483,16 @@ func run() error {
 				if !reply.Active {
 					ticker.Stop()
 					stopTunnel(cmd)
+					recovered, recoveryErr := recoverRevoked(reply.Reason, value)
+					if recoveryErr != nil {
+						return recoveryErr
+					}
+					if recovered != nil {
+						value = recovered
+						fmt.Println("旧设备已撤销，已使用新配对包重新配对。")
+						restart = true
+						continue
+					}
 					return errors.New(reply.Reason)
 				}
 				value.LastError = ""
