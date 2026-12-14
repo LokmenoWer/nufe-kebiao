@@ -193,4 +193,34 @@ class AcademicClientTest {
         assertEquals("合成专业", fields[3].subtitle)
         assertTrue(fields.none { it.title == "专业方向" || it.subtitle == "不下发" })
     }
+
+    @Test
+    fun adminclassKeepsLessonsWhenSchoolOmitsClassMetadata() {
+        val result = AcademicClient.parseAdminclass(JSONObject("""
+            {"adminclass":null,"currentWeek":15,"lessons":[{
+              "id":7,"code":"A.01","nameZh":"课程A",
+              "scheduleText":{"dateTimePlacePersonText":{"textZh":"1~16周 星期一 1~2节 仙林校区 A101 教师"}},
+              "stdCount":42,"limitCount":50
+            }]}
+        """), 3422, "经济2401")
+
+        assertEquals("经济2401 · 第 15 周 · 1 门", result.summary)
+        assertEquals("课程A", result.items[0].title)
+        assertEquals("42/50 人", result.items[0].badge)
+        assertTrue(result.items[0].detail.contains("仙林校区"))
+    }
+
+    @Test
+    fun adminclassUsesSelectedNameForEmptyScheduleAndChecksKnownMetadata() {
+        // 真实误把课程编号当班级编号时，学校会同时省略 adminclass 和 lessons。
+        val empty = AcademicClient.parseAdminclass(JSONObject("""{}"""), 3422, "经济2401")
+        assertEquals("经济2401 · 本学期 · 0 门", empty.summary)
+        assertTrue(empty.items.isEmpty())
+
+        val wrong = runCatching {
+            AcademicClient.parseAdminclass(JSONObject("""{"adminclass":{"id":9999},"lessons":[]}"""),
+                3422, "经济2401")
+        }.exceptionOrNull()
+        assertEquals("学校返回了不同班级", wrong?.message)
+    }
 }

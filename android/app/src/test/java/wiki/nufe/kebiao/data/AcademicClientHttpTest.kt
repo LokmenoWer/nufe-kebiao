@@ -81,6 +81,37 @@ class AcademicClientHttpTest {
     }
 
     @Test
+    fun adminclassReadsLessonsWhenClassMetadataIsNull() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setBody("""
+                <script>var personId = 123456; var currentSemester = {'id': 901};</script>
+                <select id="allSemesters"><option selected value="901">2026-2027-1</option></select>
+            """.trimIndent()))
+            server.enqueue(MockResponse().setBody("""
+                {"adminclass":null,"currentWeek":15,"lessons":[{
+                  "id":7,"code":"A.01","course":{"nameZh":"课程A"},"stdCount":42,"limitCount":50
+                }]}
+            """.trimIndent()))
+            val client = AcademicClient(SchoolCookieJar(), "emulator-test", server.url("/"), allowed = { true })
+
+            val result = client.adminclass(3422, "经济2401")
+            assertEquals("经济2401 · 第 15 周 · 1 门", result.summary)
+            assertEquals("课程A", result.items[0].title)
+            assertEquals("/student/for-std/course-table", take(server).path)
+            take(server).let { request ->
+                assertEquals("2", request.requestUrl?.queryParameter("bizTypeId"))
+                assertEquals("901", request.requestUrl?.queryParameter("semesterId"))
+                assertEquals("3422", request.requestUrl?.queryParameter("adminclassId"))
+                assertAjax(request)
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun textbooksUseTheCurrentStudentInfoAssociation() {
         val server = MockWebServer()
         server.start()

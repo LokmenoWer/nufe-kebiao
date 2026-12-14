@@ -382,21 +382,10 @@ class AcademicClient(
         return AcademicResult(items, "${items.size} 个行政班")
     }
 
-    fun adminclass(id: Int): AcademicResult {
+    fun adminclass(id: Int, selectedName: String = ""): AcademicResult {
         val semester = identity().semesterId
         val body = JSONObject(json("/student/for-std/adminclass-course-table/get-all-course-data?bizTypeId=2&semesterId=$semester&adminclassId=$id"))
-        val classInfo = body.optJSONObject("adminclass") ?: throw IOException("班级课表格式异常")
-        if (classInfo.optInt("id") != id) throw IOException("学校返回了不同班级")
-        val rows = body.optJSONArray("lessons") ?: JSONArray()
-        val items = mutableListOf<AcademicEntry>()
-        for (i in 0 until rows.length()) {
-            val row = rows.optJSONObject(i) ?: continue
-            val course = row.optJSONObject("course") ?: JSONObject()
-            items += AcademicEntry(course.optString("nameZh"), row.optString("code"),
-                row.optJSONObject("scheduleText")?.optJSONObject("dateTimePlacePersonText")?.optString("textZh").orEmpty(),
-                "${row.optInt("stdCount")}/${row.optInt("limitCount")} 人", row.optInt("id"))
-        }
-        return AcademicResult(items, "${classInfo.optString("nameZh")} · 第 ${body.optInt("currentWeek")} 周 · ${items.size} 门")
+        return parseAdminclass(body, id, selectedName)
     }
 
     fun profile(): AcademicResult {
@@ -447,6 +436,29 @@ class AcademicClient(
                 }
             }
             return fields.map { AcademicEntry(it.key, it.value) }
+        }
+
+        /** 部分班级没有 adminclass 元数据，但 lessons 仍然有效；以用户从行政班列表选择的班级作标题。 */
+        internal fun parseAdminclass(body: JSONObject, id: Int, selectedName: String): AcademicResult {
+            val classInfo = body.optJSONObject("adminclass")
+            if (classInfo != null && classInfo.optInt("id") != id) throw IOException("学校返回了不同班级")
+            val rows = body.optJSONArray("lessons") ?: JSONArray()
+            val items = mutableListOf<AcademicEntry>()
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val course = row.optJSONObject("course") ?: JSONObject()
+                val selected = row.optInt("stdCount", -1)
+                val limit = row.optInt("limitCount", -1)
+                items += AcademicEntry(
+                    course.optString("nameZh").ifBlank { row.optString("nameZh") }, row.optString("code"),
+                    row.optJSONObject("scheduleText")?.optJSONObject("dateTimePlacePersonText")?.optString("textZh").orEmpty(),
+                    if (selected >= 0 && limit >= 0) "$selected/$limit 人" else "", row.optInt("id"),
+                )
+            }
+            val name = classInfo?.optString("nameZh")?.ifBlank { selectedName } ?: selectedName
+            val week = body.optInt("currentWeek", 0)
+            val summary = listOf(name.ifBlank { "班级课表" }, if (week > 0) "第 $week 周" else "本学期", "${items.size} 门")
+            return AcademicResult(items, summary.joinToString(" · "))
         }
 
         internal fun parseIdentity(html: String): AcademicIdentity {

@@ -63,6 +63,7 @@ internal fun AcademicScreen(repo: Repository, needsLogin: Boolean, onLogin: () -
     var campus by remember { mutableIntStateOf(2) }
     var grade by remember { mutableStateOf((LocalDate.now().year - 2).toString()) }
     var classId by remember { mutableStateOf<Int?>(null) }
+    var className by remember { mutableStateOf("") }
     var requestJob by remember { mutableStateOf<Job?>(null) }
     var requestGeneration by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
@@ -78,7 +79,7 @@ internal fun AcademicScreen(repo: Repository, needsLogin: Boolean, onLogin: () -
             AcademicModule.Program -> client.program()
             AcademicModule.OtherExams -> client.otherExams()
             AcademicModule.Textbooks -> client.textbooks()
-            AcademicModule.Classes -> targetClass?.let(client::adminclass) ?: client.adminclasses(grade.trim())
+            AcademicModule.Classes -> targetClass?.let { client.adminclass(it, className) } ?: client.adminclasses(grade.trim())
             AcademicModule.Profile -> client.profile()
         }
     }
@@ -106,6 +107,7 @@ internal fun AcademicScreen(repo: Repository, needsLogin: Boolean, onLogin: () -
 
     LaunchedEffect(module) {
         classId = null
+        className = ""
         examHistory = false
         result = null
         error = null
@@ -157,7 +159,7 @@ internal fun AcademicScreen(repo: Repository, needsLogin: Boolean, onLogin: () -
             }
             AcademicModule.Classes -> Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 OutlinedTextField(grade, { grade = it }, Modifier.weight(1f), label = { Text("年级，如2024") }, enabled = classId == null)
-                Button(onClick = { if (classId == null) reload() else { classId = null; reload(null) } }) { Text(if (classId == null) "搜索" else "班级列表") }
+                Button(onClick = { if (classId == null) reload() else { classId = null; className = ""; reload(null) } }) { Text(if (classId == null) "搜索" else "班级列表") }
             }
             else -> Unit
         }
@@ -216,9 +218,10 @@ internal fun AcademicScreen(repo: Repository, needsLogin: Boolean, onLogin: () -
                     }
                 } else {
                     items(shown) { item ->
-                        AcademicCard(item, module == AcademicModule.Classes, onClick = {
-                            if (module == AcademicModule.Classes && item.id != null) {
+                        AcademicCard(item, module == AcademicModule.Classes && classId == null, onClick = {
+                            if (module == AcademicModule.Classes && classId == null && item.id != null) {
                                 classId = item.id
+                                className = item.title
                                 result = null
                                 reload(item.id)
                             }
@@ -280,19 +283,30 @@ private fun emptyAcademicMessage(
 }
 
 @Composable
-private fun AcademicCard(item: AcademicEntry, clickable: Boolean, onClick: () -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), onClick = if (clickable) onClick else ({})) {
-        Column(Modifier.padding(15.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                Text(item.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold)
-                if (item.badge.isNotBlank()) Text(item.badge, color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.labelLarge)
-            }
-            if (item.subtitle.isNotBlank()) Text(item.subtitle, Modifier.padding(top = 5.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-            if (item.detail.isNotBlank()) Text(item.detail, Modifier.padding(top = 5.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+internal fun AcademicCard(item: AcademicEntry, clickable: Boolean, onClick: () -> Unit) {
+    if (clickable) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), onClick = onClick) {
+            AcademicCardContent(item)
         }
+    } else {
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+            AcademicCardContent(item)
+        }
+    }
+}
+
+@Composable
+private fun AcademicCardContent(item: AcademicEntry) {
+    Column(Modifier.padding(15.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Text(item.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold)
+            if (item.badge.isNotBlank()) Text(item.badge, color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelLarge)
+        }
+        if (item.subtitle.isNotBlank()) Text(item.subtitle, Modifier.padding(top = 5.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        if (item.detail.isNotBlank()) Text(item.detail, Modifier.padding(top = 5.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
