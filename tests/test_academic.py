@@ -38,6 +38,58 @@ def test_parse_exams_and_optional_seats():
     assert data["exams"][1]["exam_id"] == 100
 
 
+def test_exam_history_groups_by_semester_date_range(monkeypatch):
+    db.init()
+    semesters = [{"id": 161, "name": "2026-2027-1"}, {"id": 141, "name": "2025-2026-2"}]
+    with db.tx() as c:
+        c.execute("INSERT OR REPLACE INTO users(id, student_id, created_at, semesters_json) VALUES(9201, 'u9201', 1, ?)",
+                  (json.dumps(semesters),))
+    html = """<table>
+    <tr data-finished="false"><td><div class="time">2027-01-17 08:40~10:40</div></td>
+      <td><span style="font-weight: bold">本学期考试</span></td><td>未开始</td></tr>
+    <tr data-finished="true"><td><div class="time">2026-07-12 08:40~10:40</div></td>
+      <td><span style="font-weight: bold">上学期考试</span></td><td>已结束</td></tr>
+    <tr data-finished="true"><td><div class="time">2026-08-01 08:40~10:40</div></td>
+      <td><span style="font-weight: bold">范围外考试</span></td><td>已结束</td></tr>
+    </table>"""
+    details = {
+        161: {"startDate": "2026-09-07T00:00:00+08:00", "endDate": "2027-01-17T23:59:59+08:00", "private": "drop"},
+        141: {"startDate": "2026-02-23", "endDate": "2026-07-12"},
+    }
+    calls = []
+
+    class Response:
+        url = "https://jwxt.nufe.edu.cn/student/for-std/exam-arrange"
+
+    def fake_json(session, path, **kwargs):
+        sid = int(path.rsplit("/", 1)[1])
+        calls.append(sid)
+        return details[sid], ""
+
+    monkeypatch.setattr(academic, "_session", lambda uid: object())
+    monkeypatch.setattr(academic, "_request", lambda *args, **kwargs: (html, Response()))
+    monkeypatch.setattr(academic, "_json", fake_json)
+    data = academic.exams(9201, refresh=True)
+    assert [x["semester_name"] for x in data["semester_groups"]] == ["2026-2027-1", "2025-2026-2"]
+    assert data["semester_groups"][0]["exams"][0]["course"] == "本学期考试"
+    assert data["semester_groups"][1]["exams"][0]["course"] == "上学期考试"
+    assert [x["course"] for x in data["ungrouped_exams"]] == ["范围外考试"]
+    assert "private" not in json.dumps(data, ensure_ascii=False)
+
+    academic.exams(9201, refresh=True)
+    assert calls == [161, 141]  # 已缓存的学期日期不重复请求
+
+
+def test_group_exams_keeps_missing_dates_and_includes_boundaries():
+    ranges = [{"semester_id": 161, "semester_name": "2026-2027-1",
+               "start_date": "2026-09-07", "end_date": "2027-01-17"}]
+    exams = [{"course": "开始日", "date": "2026-09-07"}, {"course": "结束日", "date": "2027-01-17"},
+             {"course": "无日期", "date": ""}]
+    data = academic.group_exams(exams, ranges)
+    assert [x["course"] for x in data["semester_groups"][0]["exams"]] == ["开始日", "结束日"]
+    assert [x["course"] for x in data["ungrouped_exams"]] == ["无日期"]
+
+
 def test_normalize_grades_stats_and_process_ids():
     body = {"semesterId2studentGrades": {"141": [
         {"id": 1, "semesterId": 141, "semesterName": "2025-2026-2", "courseCode": "A",

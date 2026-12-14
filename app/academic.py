@@ -22,7 +22,7 @@ JW_BASE = "https://jwxt.nufe.edu.cn"
 MAX_HTML_BYTES = 8 * 1024 * 1024
 MAX_JSON_BYTES = 4 * 1024 * 1024
 CACHE_KINDS = {
-    "exams", "grades", "notices", "program", "lessons", "other_exams",
+    "exams", "grades", "notices", "program", "lessons", "other_exams", "semester_ranges",
     "textbooks", "student_info", "room_options", "adminclasses", "adminclass_timetable",
 }
 
@@ -287,6 +287,65 @@ def parse_exams(html: str) -> dict:
             "seat_display_enabled": seat_enabled, "seat_records": seat_records}
 
 
+def _date_only(value: Any) -> str | None:
+    try:
+        return dt.date.fromisoformat(str(value or "")[:10]).isoformat()
+    except ValueError:
+        return None
+
+
+def semester_ranges(uid: int, session) -> list[dict]:
+    """读取学期起止日期；有效范围永久缓存，新增学期时只补取缺少的范围。"""
+    row = db.connect().execute("SELECT semesters_json FROM users WHERE id=?", (uid,)).fetchone()
+    try:
+        semesters = json.loads(row["semesters_json"] if row else "[]")
+    except (TypeError, json.JSONDecodeError):
+        semesters = []
+    if not isinstance(semesters, list):
+        return []
+    cached = cache_get(uid, "semester_ranges", "default") or {}
+    known = {x["semester_id"]: x for x in cached.get("semesters") or [] if isinstance(x, dict)}
+    ranges = []
+    changed = False
+    for raw in semesters:
+        if not isinstance(raw, dict) or not isinstance(raw.get("id"), int) or isinstance(raw.get("id"), bool):
+            continue
+        sid = raw["id"]
+        if sid in known:
+            ranges.append(known[sid])
+            continue
+        try:
+            detail, _ = _json(session, f"/student/ws/semester/get/{sid}")
+        except AcademicError:
+            continue  # 单个学期缺少校历不影响考试列表及其余学期分组
+        if not isinstance(detail, dict):
+            continue
+        start = next((_date_only(detail.get(key)) for key in ("startDate", "beginDate", "startOn", "start")
+                      if _date_only(detail.get(key))), None)
+        end = next((_date_only(detail.get(key)) for key in ("endDate", "endOn", "end")
+                    if _date_only(detail.get(key))), None)
+        if not start or not end or end < start:
+            continue
+        ranges.append({"semester_id": sid, "semester_name": str(raw.get("name") or sid),
+                       "start_date": start, "end_date": end})
+        changed = True
+    if changed:
+        cache_set(uid, "semester_ranges", "default", {"semesters": ranges})
+    return ranges
+
+
+def group_exams(exams: list[dict], ranges: list[dict]) -> dict:
+    """按考试日期所属学期分组，边界日期计入学期；范围外记录单独保留。"""
+    ordered = sorted(ranges, key=lambda x: (x["start_date"], x["semester_id"]), reverse=True)
+    groups = [{**semester, "exams": []} for semester in ordered]
+    ungrouped = []
+    for exam in exams:
+        date = _date_only(exam.get("date") or exam.get("start_at"))
+        group = next((x for x in groups if date and x["start_date"] <= date <= x["end_date"]), None)
+        (group["exams"] if group else ungrouped).append(exam)
+    return {"semester_groups": [x for x in groups if x["exams"]], "ungrouped_exams": ungrouped}
+
+
 def exams(uid: int, refresh: bool = False) -> dict:
     before = cache_get(uid, "exams", "default")
 
@@ -294,7 +353,8 @@ def exams(uid: int, refresh: bool = False) -> dict:
         session = _session(uid)
         html, response = _request(session, "GET", "/student/for-std/exam-arrange", limit=MAX_HTML_BYTES)
         _save_person_id(uid, response.url)
-        return parse_exams(html)
+        data = parse_exams(html)
+        return {**data, **group_exams(data["exams"], semester_ranges(uid, session))}
     result = _cached_or_fetch(uid, "exams", "default", refresh, load)
     if before and not result.get("cached"):
         def keyed(items):

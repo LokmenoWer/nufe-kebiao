@@ -26,6 +26,12 @@
 .next-exam-card p { display: flex; align-items: center; gap: 5px; margin-top: 7px; color: rgba(255,255,255,.72); font-size: 11px; }
 .next-exam-card svg { width: 13px; }
 .academic-card-list { display: grid; gap: 9px; }
+.exam-semester-groups { display: grid; gap: 22px; }
+.exam-semester-group { min-width: 0; }
+.exam-semester-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 9px; }
+.exam-semester-head h3 { font-size: 14px; }
+.exam-semester-head p { margin-top: 4px; color: var(--muted); font-size: 10px; }
+.exam-semester-head > span { flex: none; color: var(--muted); font-size: 10px; }
 .academic-item { display: flex; justify-content: space-between; gap: 18px; padding: 15px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); }
 .academic-item > div { min-width: 0; }
 .academic-item > div:last-child { text-align: right; }

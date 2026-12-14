@@ -59,12 +59,19 @@ function SemesterSelect({ me, value, onChange }: { me: Me; value: number; onChan
   </select>;
 }
 
+function ExamCards({ items }: { items: any[] }) {
+  return <div className="academic-card-list">{items.map((item: any, index: number) => <article className="academic-item" key={`${item.course}-${item.time}-${index}`}><div><span className="tag">{item.type || "考试"}</span><strong>{item.course}</strong><p>{item.time}</p></div><div><p><MapPin />{[item.campus, item.room || item.building].filter(Boolean).join(" · ")}</p>{item.seat_no != null && <p>座位号 {item.seat_no}</p>}<small>{item.status}</small></div></article>)}</div>;
+}
+
 function Exams() {
   const resource = useResource<any>("api/exams");
   const [history, setHistory] = useState(false);
   const exams = resource.data?.exams || [];
   const upcoming = exams.filter((item: any) => !item.finished);
   const shown = history ? [...exams].reverse() : upcoming;
+  const groups = resource.data?.semester_groups || [];
+  const ungrouped = resource.data?.ungrouped_exams || [];
+  const hasGrouping = Array.isArray(resource.data?.semester_groups);
   const next = resource.data?.next_exam;
   const days = next?.start_at ? Math.max(0, Math.ceil((new Date(next.start_at).getTime() - Date.now()) / 86_400_000)) : null;
   return <section className="academic-panel">
@@ -72,7 +79,10 @@ function Exams() {
     <Panel loading={resource.loading} error={resource.error}>
       {next && <article className="next-exam-card"><span>下一场考试</span><strong>{next.course}</strong><h3>{days === 0 ? "今天考试" : `还有 ${days} 天`}</h3><p><Clock3 />{formatDateTime(next.start_at)} – {next.end_at ? new Date(next.end_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) : ""}</p><p><MapPin />{[next.campus, next.room || next.building].filter(Boolean).join(" · ")}{next.seat_no != null && ` · 座位 ${next.seat_no}`}</p></article>}
       <div className="academic-toolbar"><span>共 {resource.data?.count || 0} 条 · 未结束 {resource.data?.upcoming_count || 0} 条</span><div className="segmented"><button className={!history ? "active" : ""} onClick={() => setHistory(false)}>未结束</button><button className={history ? "active" : ""} onClick={() => setHistory(true)}>全部历史</button></div></div>
-      {shown.length ? <div className="academic-card-list">{shown.map((item: any, index: number) => <article className="academic-item" key={`${item.course}-${item.time}-${index}`}><div><span className="tag">{item.type || "考试"}</span><strong>{item.course}</strong><p>{item.time}</p></div><div><p><MapPin />{[item.campus, item.room || item.building].filter(Boolean).join(" · ")}</p>{item.seat_no != null && <p>座位号 {item.seat_no}</p>}<small>{item.status}</small></div></article>)}</div> : <EmptyState icon={<CalendarCheck />} title={history ? "暂无考试记录" : "暂无未结束的考试"} text="学校发布后可点击刷新读取。" />}
+      {shown.length ? history && hasGrouping ? <div className="exam-semester-groups">
+        {groups.map((group: any) => <section className="exam-semester-group" key={group.semester_id}><div className="exam-semester-head"><div><h3>{group.semester_name}</h3><p>{group.start_date} 至 {group.end_date}</p></div><span>{group.exams.length} 场考试</span></div><ExamCards items={[...group.exams].reverse()} /></section>)}
+        {ungrouped.length > 0 && <section className="exam-semester-group"><div className="exam-semester-head"><div><h3>未匹配学期</h3><p>考试缺少日期，或日期不在已获取的学期范围内</p></div><span>{ungrouped.length} 场考试</span></div><ExamCards items={[...ungrouped].reverse()} /></section>}
+      </div> : <ExamCards items={shown} /> : <EmptyState icon={<CalendarCheck />} title={history ? "暂无考试记录" : "暂无未结束的考试"} text="学校发布后可点击刷新读取。" />}
       <p className="form-hint">考试会合并进已有 ICS 日历订阅；先刷新一次考试数据即可写入日历。</p>
     </Panel>
   </section>;
