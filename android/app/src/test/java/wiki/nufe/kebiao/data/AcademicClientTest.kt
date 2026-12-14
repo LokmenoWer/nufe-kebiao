@@ -156,4 +156,24 @@ class AcademicClientTest {
         assertNull(AcademicClient.semesterRange(options[0], JSONObject()
             .put("id", 161).put("startDate", "2027-01-17").put("endDate", "2026-09-07")))
     }
+
+    @Test
+    fun parsesQuotedNestedIdentityAndKeepsAllSemesterOptions() {
+        val identity = AcademicClient.parseIdentity("""
+            <script>
+            var personId = 123456;
+            var currentSemester = {'calendarAssoc': {'id': 1}, 'nested': [{'id': 2}],
+              'id': 901, 'name': '2026-2027-1'};
+            </script>
+            <select id="allSemesters">
+              <option value="900">2025-2026-2</option>
+              <option selected value="901">2026-2027-1</option>
+            </select>
+        """.trimIndent())
+
+        assertEquals(123456, identity.personId)
+        assertEquals(901, identity.semesterId)
+        assertEquals(listOf(SemesterOption(900, "2025-2026-2"), SemesterOption(901, "2026-2027-1")),
+            identity.semesters)
+    }
 }

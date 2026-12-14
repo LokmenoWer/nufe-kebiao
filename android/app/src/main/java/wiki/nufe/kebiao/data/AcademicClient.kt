@@ -13,6 +13,7 @@ import java.io.IOException
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.util.concurrent.TimeUnit
+import wiki.nufe.kebiao.diag.Diag
 
 data class AcademicEntry(
     val title: String,
@@ -42,6 +43,12 @@ internal data class SemesterRange(
     val endDate: LocalDate,
 )
 
+internal data class AcademicIdentity(
+    val personId: Int,
+    val semesterId: Int,
+    val semesters: List<SemesterOption>,
+)
+
 internal data class ParsedExam(
     val course: String,
     val time: String,
@@ -58,14 +65,14 @@ internal data class ParsedExam(
 /** Android 本机学校会话的学习助手客户端。只保留页面需要的字段，不写入本机课表。 */
 class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
     private data class Page(val url: HttpUrl, val body: String)
-    private data class Identity(val personId: Int, val semesterId: Int, val semesters: List<SemesterOption>)
 
     private val client = OkHttpClient.Builder()
         .cookieJar(jar)
         .followRedirects(false).followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(35, TimeUnit.SECONDS).build()
-    private var identity: Identity? = null
+    private var identity: AcademicIdentity? = null
+    private var cachedCoursePage: Page? = null
 
     private fun execute(request: Request): Page {
         if (!SchoolUrls.allowed(request.url.toString())) throw IOException("已阻止非学校地址")
@@ -136,37 +143,45 @@ class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
         return execute(Request.Builder().url("$BASE$path").post(body).header("Accept", "application/json").build()).body
     }
 
-    private fun identity(): Identity {
+    private fun coursePage(): Page = cachedCoursePage ?: getFollowing("/student/for-std/course-table")
+        .also { cachedCoursePage = it }
+
+    private fun identity(): AcademicIdentity {
         identity?.let { return it }
-        val page = getFollowing("/student/for-std/course-table")
-        val person = Regex("\\bpersonId\\s*=\\s*(\\d+)").find(page.body)?.groupValues?.get(1)?.toIntOrNull()
-            ?: throw IOException("课表页缺少学生标识")
-        val start = Regex("\\bcurrentSemester\\s*=\\s*\\{").find(page.body)?.range?.last
-            ?: throw IOException("课表页缺少学期")
-        val semester = Regex("\\bid\\s*:\\s*(\\d+)").find(page.body.substring(start))?.groupValues?.get(1)?.toIntOrNull()
-            ?: throw IOException("课表页缺少当前学期")
-        return Identity(person, semester, TimetableParser.semesterOptions(page.body)).also { identity = it }
+        return parseIdentity(coursePage().body).also { identity = it }
     }
 
-    private fun semesterRanges(): List<SemesterRange> = identity().semesters.mapNotNull { option ->
-        semesterRangeCache[option.id]?.let { return@mapNotNull it }
-        val range = try {
-            semesterRange(option, JSONObject(json("/student/ws/semester/get/${option.id}")))
-        } catch (expired: SchoolSessionExpired) {
-            throw expired
-        } catch (_: Exception) {
-            null // 单个学期缺少校历不影响考试列表及其他学期分组。
+    private fun semesterRanges(): List<SemesterRange> {
+        // 学期目录不依赖 personId/currentSemester：即使身份字段结构变化，也要读取全部 allSemesters。
+        val options = TimetableParser.semesterOptions(coursePage().body)
+        if (options.isEmpty()) {
+            Diag.w("semester catalog is empty")
+            return semesterRangeCache.values.toList()
         }
-        if (range != null) semesterRangeCache[option.id] = range
-        range
+        Diag.i("semester catalog loaded: ${options.size} semesters")
+        return options.mapNotNull { option ->
+            semesterRangeCache[option.id]?.let { return@mapNotNull it }
+            val range = try {
+                semesterRange(option, JSONObject(json("/student/ws/semester/get/${option.id}")))
+            } catch (expired: SchoolSessionExpired) {
+                throw expired
+            } catch (error: Exception) {
+                Diag.w("semester detail failed (${option.id}): ${error.javaClass.simpleName}")
+                null // 单个学期缺少校历不影响考试列表及其他学期分组。
+            }
+            if (range != null) semesterRangeCache[option.id] = range
+            range
+        }
     }
 
     fun exams(): AcademicResult {
         val html = getFollowing("/student/for-std/exam-arrange").body
         val exams = parseExams(html)
         val items = exams.map { examEntry(it) }
-        // 分组是增强信息；学期详情暂不可用时仍展示完整考试列表。
-        val ranges = runCatching { semesterRanges() }.getOrDefault(emptyList())
+        // 分组是增强信息；学期详情暂不可用时仍展示完整考试列表，并留下不含个人信息的诊断。
+        val ranges = runCatching { semesterRanges() }
+            .onFailure { Diag.w("semester catalog failed: ${it.javaClass.simpleName}") }
+            .getOrDefault(emptyList())
         val upcoming = exams.count { !it.finished }
         return AcademicResult(items, "共 ${items.size} 场考试 · 未结束 $upcoming 场", groupExams(exams, ranges))
     }
@@ -388,6 +403,13 @@ class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
         private val EXAM_TIME_PARTS = Regex("(\\d{4}-\\d{2}-\\d{2}) (\\d{2}:\\d{2})~(\\d{2}:\\d{2})")
         private val EXAM_FINISHED = Regex("data-finished\\s*=\\s*[\"']true[\"']")
         private val semesterRangeCache = java.util.concurrent.ConcurrentHashMap<Int, SemesterRange>()
+
+        internal fun parseIdentity(html: String): AcademicIdentity {
+            val person = Regex("\\bpersonId\\s*=\\s*(\\d+)").find(html)?.groupValues?.get(1)?.toIntOrNull()
+                ?: throw IOException("课表页缺少学生标识")
+            // 复用能识别引号、嵌套对象和顶层 id 的课表解析器，避免误取 calendarAssoc.id。
+            return AcademicIdentity(person, TimetableParser.semesterId(html), TimetableParser.semesterOptions(html))
+        }
 
         internal fun dateOnly(value: Any?): LocalDate? = runCatching {
             LocalDate.parse((value as? String)?.take(10).orEmpty())
