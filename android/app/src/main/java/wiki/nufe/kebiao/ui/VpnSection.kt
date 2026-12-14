@@ -269,9 +269,9 @@ internal fun VpnSection(hosted: Boolean) {
                     Spacer(Modifier.height(10.dp))
                     Text("本机智能订阅", fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     Hint("校园 VPN 和你的代理都在手机本机运行，网站不中继业务流量。")
+                    LocalVpnStore.error(context).takeIf { it.isNotEmpty() }?.let { Hint(it) }
                     localConfig?.let { config ->
                         DetailRow("本机 SOCKS5", "127.0.0.1:${config.socksPort}")
-                        LocalVpnStore.error(context).takeIf { it.isNotEmpty() }?.let { Hint(it) }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Button(onClick = { clipboard.setText(AnnotatedString(config.subscriptionUrl)) },
                                 modifier = Modifier.weight(1f)) { Text("复制智能订阅") }

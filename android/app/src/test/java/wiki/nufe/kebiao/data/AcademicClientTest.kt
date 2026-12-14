@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import wiki.nufe.kebiao.remind.Reminders
+import java.time.LocalDate
 import java.time.OffsetDateTime
 
 class AcademicClientTest {
@@ -112,5 +113,47 @@ class AcademicClientTest {
         assertEquals(1, items.size)
         assertTrue(items[0].title.contains("期末课程"))
         assertEquals(OffsetDateTime.parse("2099-01-10T08:10:00+08:00").toInstant().toEpochMilli(), items[0].atMs)
+    }
+
+    @Test
+    fun groupsExamHistoryBySemesterAndKeepsUnmatchedRecords() {
+        fun exam(course: String, date: String?) = ParsedExam(
+            course = course,
+            time = date?.let { "$it 08:40~10:40" }.orEmpty(),
+            campus = "仙林校区", building = "德业楼", room = "Z4-101", type = "期末",
+            status = "已结束", finished = true,
+            startAt = date?.let { "${it}T08:40:00+08:00" },
+            endAt = date?.let { "${it}T10:40:00+08:00" },
+        )
+        val ranges = listOf(
+            SemesterRange(141, "2025-2026-2", LocalDate.parse("2026-02-23"), LocalDate.parse("2026-07-12")),
+            SemesterRange(161, "2026-2027-1", LocalDate.parse("2026-09-07"), LocalDate.parse("2027-01-17")),
+        )
+        val groups = AcademicClient.groupExams(listOf(
+            exam("本学期结束日", "2027-01-17"),
+            exam("上学期开始日", "2026-02-23"),
+            exam("上学期结束日", "2026-07-12"),
+            exam("范围外", "2026-08-01"),
+            exam("无日期", null),
+        ), ranges)
+
+        assertEquals(listOf("2026-2027-1", "2025-2026-2", "未匹配学期"), groups.map { it.title })
+        assertEquals(listOf("本学期结束日"), groups[0].items.map { it.title })
+        assertEquals(listOf("上学期开始日", "上学期结束日"), groups[1].items.map { it.title })
+        assertEquals(listOf("范围外", "无日期"), groups[2].items.map { it.title })
+        assertTrue(groups.all { group -> group.items.all { it.finished } })
+        assertEquals("2026-09-07 至 2027-01-17", groups[0].subtitle)
+    }
+
+    @Test
+    fun parsesSemesterOptionsAndRejectsInvalidRanges() {
+        val options = TimetableParser.semesterOptions("""
+            <select id="other"><option value="9">其他</option></select>
+            <select id="allSemesters"><option value="161"> 2026-2027-1 &amp; </option>
+            <option value='141'>2025-2026-2</option><option>无编号</option></select>
+        """.trimIndent())
+        assertEquals(listOf(SemesterOption(161, "2026-2027-1 &"), SemesterOption(141, "2025-2026-2")), options)
+        assertNull(AcademicClient.semesterRange(options[0], JSONObject()
+            .put("id", 161).put("startDate", "2027-01-17").put("endDate", "2026-09-07")))
     }
 }

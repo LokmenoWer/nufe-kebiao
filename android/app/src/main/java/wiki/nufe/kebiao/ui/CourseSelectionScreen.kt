@@ -372,7 +372,7 @@ internal fun CourseSelectionScreen(
                         Hint("抢课由服务器在后台执行，需要有效的学校登录态。课表本机优先的使用方式不受影响。")
                         Spacer(Modifier.height(12.dp))
                         Button(onClick = onNeedHosting, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-                            Text("前往“我的 → 互助与同步”")
+                            Text("前往“我的 → 设置 → 互助与同步”")
                         }
                     }
                     Spacer(Modifier.height(110.dp))

@@ -10,6 +10,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
+internal data class SemesterOption(val id: Int, val name: String)
+
 /** Local, deterministic equivalent of jwxt.normalize / widget.build. No I/O or Android APIs.
  *
  * parse throws IllegalArgumentException on an unrecognised response: callers must only replace
@@ -45,6 +47,21 @@ object TimetableParser {
     private val JSON_NUMBER_REGEX = Regex("-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?")
 
     fun semesterId(courseHtml: String): Int = coursePage(courseHtml).first
+
+    /** 学习助手按学期归档历史考试时复用课表页的完整学期列表。 */
+    internal fun semesterOptions(courseHtml: String): List<SemesterOption> {
+        val select = SELECT_TAG_REGEX.findAll(courseHtml).firstOrNull {
+            ALL_SEMESTERS_ID_REGEX.containsMatchIn(it.groupValues[1])
+        } ?: return emptyList()
+        val end = courseHtml.indexOf("</select>", select.range.last + 1, ignoreCase = true)
+        if (end < 0) return emptyList()
+        val options = courseHtml.substring(select.range.last + 1, end)
+        return OPTION_TAG_REGEX.findAll(options).mapNotNull { option ->
+            val id = OPTION_VALUE_REGEX.find(option.groupValues[1])?.groupValues?.get(2)?.toIntOrNull()
+                ?.takeIf { it > 0 } ?: return@mapNotNull null
+            SemesterOption(id, unescapeHtml(option.groupValues[2]).trim())
+        }.toList()
+    }
 
     fun parse(
         courseHtml: String,
@@ -550,22 +567,8 @@ object TimetableParser {
         val values = objectScalars(html, start)
         val id = values["id"]?.toIntOrNull()?.takeIf { it > 0 }
             ?: invalid("课表页结构异常：currentSemester 缺少顶层 id")
-        val select = SELECT_TAG_REGEX.findAll(html).firstOrNull {
-            ALL_SEMESTERS_ID_REGEX.containsMatchIn(it.groupValues[1])
-        }
-        if (select != null) {
-            val end = html.indexOf("</select>", select.range.last + 1, ignoreCase = true)
-            if (end >= 0) {
-                val options = html.substring(select.range.last + 1, end)
-                for (option in OPTION_TAG_REGEX.findAll(options)) {
-                    val value = OPTION_VALUE_REGEX.find(option.groupValues[1])
-                    if (value?.groupValues?.get(2)?.toIntOrNull() == id) {
-                        val name = unescapeHtml(option.groupValues[2]).trim()
-                        if (name.isNotEmpty()) return id to name
-                    }
-                }
-            }
-        }
+        val selected = semesterOptions(html).firstOrNull { it.id == id }
+        if (selected != null && selected.name.isNotEmpty()) return id to selected.name
         return id to values["name"].orEmpty().ifBlank { id.toString() }
     }
 

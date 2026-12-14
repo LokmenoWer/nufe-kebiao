@@ -53,9 +53,11 @@ class LocalVpnService : Service() {
                 "本机 VPN 组件不可用，请更新 App 后重试"
             }
             if (error.isNotEmpty()) {
-                LocalVpnStore.rememberError(this@LocalVpnService, error)
-                runCatching { LocalVpnApi.heartbeat(this@LocalVpnService, config, error) }
-                updateNotification(error)
+                val heartbeat = runCatching { LocalVpnApi.heartbeat(this@LocalVpnService, config, error) }.getOrNull()
+                val message = if (heartbeat?.active == false) inactiveMessage(heartbeat) else error
+                if (heartbeat?.active == false) LocalVpnStore.invalidate(this@LocalVpnService, message)
+                else LocalVpnStore.rememberError(this@LocalVpnService, message)
+                updateNotification(message)
                 delay(2_000)
                 stopping = true
                 stopSelf()
@@ -63,9 +65,12 @@ class LocalVpnService : Service() {
             }
             updateNotification("校园 SOCKS5：127.0.0.1:$port")
             while (isActive && !stopping) {
-                val active = runCatching { LocalVpnApi.heartbeat(this@LocalVpnService, config) }.getOrDefault(true)
-                if (!active) {
-                    LocalVpnStore.clear(this@LocalVpnService)
+                // 网络失败时维持现状，下个周期重试；只有服务端明确 inactive 才撤销本机配置。
+                val heartbeat = runCatching { LocalVpnApi.heartbeat(this@LocalVpnService, config) }.getOrNull()
+                if (heartbeat?.active == false) {
+                    val message = inactiveMessage(heartbeat)
+                    LocalVpnStore.invalidate(this@LocalVpnService, message)
+                    updateNotification(message)
                     stopping = true
                     stopSelf()
                     break
@@ -74,6 +79,12 @@ class LocalVpnService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    private fun inactiveMessage(reply: LocalVpnHeartbeat): String = when {
+        reply.deviceRevoked -> "设备已撤销，请重新生成并配对"
+        reply.reason.isNotEmpty() -> reply.reason
+        else -> "本站已撤销本机模式，请重新配对"
     }
 
     private fun enterForeground(text: String) {

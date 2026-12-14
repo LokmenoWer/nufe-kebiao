@@ -71,7 +71,7 @@ object CourseSelectionClient {
 
     private fun request(context: Context, path: String, method: String, body: JSONObject? = null): JSONObject {
         val app = context.applicationContext
-        if (!Hosting.state(app).hosted) throw SelectionRejected("请先在“我的 → 互助与同步”中开启服务器托管")
+        if (!Hosting.state(app).hosted) throw SelectionRejected("请先在“我的 → 设置 → 互助与同步”中开启服务器托管")
         val payload = body?.toString()?.toRequestBody(Community.JSON)
         val builder = Request.Builder().url("${Community.site(app)}$path")
         when (method) {

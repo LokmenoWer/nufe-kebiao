@@ -47,6 +47,7 @@ private enum class AcademicModule(val label: String) {
 @Composable
 internal fun AcademicScreen(repo: Repository, needsLogin: Boolean, onLogin: () -> Unit) {
     var module by remember { mutableStateOf(AcademicModule.Exams) }
+    var examHistory by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<AcademicResult?>(null) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -86,6 +87,7 @@ internal fun AcademicScreen(repo: Repository, needsLogin: Boolean, onLogin: () -
 
     LaunchedEffect(module) {
         classId = null
+        examHistory = false
         result = null
         error = null
         reload()
@@ -143,6 +145,14 @@ internal fun AcademicScreen(repo: Repository, needsLogin: Boolean, onLogin: () -
         }
         result?.let { Text(it.summary, Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.primary,
             style = MaterialTheme.typography.titleSmall) }
+        if (module == AcademicModule.Exams && result != null) {
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (examHistory) OutlinedButton(onClick = { examHistory = false }, Modifier.weight(1f)) { Text("未结束") }
+                else Button(onClick = {}, Modifier.weight(1f)) { Text("未结束") }
+                if (examHistory) Button(onClick = {}, Modifier.weight(1f)) { Text("全部历史") }
+                else OutlinedButton(onClick = { examHistory = true }, Modifier.weight(1f)) { Text("全部历史") }
+            }
+        }
         if (loading) {
             Column(Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 CircularProgressIndicator()
@@ -158,17 +168,47 @@ internal fun AcademicScreen(repo: Repository, needsLogin: Boolean, onLogin: () -
                 }
             }
         } else {
+            val data = result
+            val shown = when {
+                data == null -> emptyList()
+                module == AcademicModule.Exams && !examHistory -> data.items.filterNot { it.finished }
+                module == AcademicModule.Exams -> data.items.asReversed()
+                else -> data.items
+            }
+            val grouped = module == AcademicModule.Exams && examHistory && data?.groups?.isNotEmpty() == true
             LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(result?.items.orEmpty()) { item ->
-                    AcademicCard(item, module == AcademicModule.Classes, onClick = {
-                        if (module == AcademicModule.Classes && item.id != null) {
-                            classId = item.id
-                            result = null
-                            reload(item.id)
+                if (grouped) {
+                    data.groups.forEach { group ->
+                        item {
+                            Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                                    Text(group.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold)
+                                    Text("${group.items.size} 场考试", color = MaterialTheme.colorScheme.primary,
+                                        style = MaterialTheme.typography.labelLarge)
+                                }
+                                Text(group.subtitle, Modifier.padding(top = 3.dp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
                         }
-                    })
+                        items(group.items.asReversed()) { item -> AcademicCard(item, clickable = false, onClick = {}) }
+                    }
+                } else {
+                    items(shown) { item ->
+                        AcademicCard(item, module == AcademicModule.Classes, onClick = {
+                            if (module == AcademicModule.Classes && item.id != null) {
+                                classId = item.id
+                                result = null
+                                reload(item.id)
+                            }
+                        })
+                    }
                 }
-                if (result?.items?.isEmpty() == true) item { Text("暂无数据", Modifier.padding(24.dp)) }
+                if (shown.isEmpty()) item {
+                    Text(if (module == AcademicModule.Exams && !examHistory) "暂无未结束的考试" else "暂无数据",
+                        Modifier.padding(24.dp))
+                }
                 item { Spacer(Modifier.height(100.dp)) }
             }
         }

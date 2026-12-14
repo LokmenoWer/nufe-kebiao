@@ -6,14 +6,22 @@ plugins {
 }
 
 // 发布签名：优先从环境变量（ANDROID_KEYSTORE_FILE / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD）读取；
-// 本地兼容回退：android/keystore.properties（不进仓库，不应将正式生产密钥明文驻留工作区）
+// 其后依次尝试 android/keystore.properties 与 ~/Downloads/keystore.properties。后者只接受本项目配套密钥，
+// 相对 storeFile 按 properties 所在目录解析，因此密钥与明文密码都无需复制进工作区。
 // 本 App 唯一会联系的项目服务器（心跳、托管、协助刷新、更新检查）。默认官网；
 // 给 beta 站测试的预发布包：./gradlew assembleRelease -PkebiaoSite=https://beta.kebiao.nufe.wiki
 val kebiaoSite = (findProperty("kebiaoSite") as String?)?.trimEnd('/') ?: "https://kebiao.nufe.wiki"
 require(Regex("""^https://[a-z0-9.-]+$""").matches(kebiaoSite)) { "kebiaoSite 必须是 https://主机名" }
 
-val keystore = rootProject.file("keystore.properties").takeIf { it.exists() }?.let { file ->
-    Properties().apply { file.inputStream().use { load(it) } }
+val localKeystoreProperties = rootProject.file("keystore.properties").takeIf { it.isFile }
+val downloadsKeystoreProperties = File(System.getProperty("user.home"), "Downloads/keystore.properties").takeIf { file ->
+    file.isFile && runCatching {
+        val properties = Properties().apply { file.inputStream().use { load(it) } }
+        File(properties.getProperty("storeFile", "")).name == "nufe-kebiao-release.jks"
+    }.getOrDefault(false)
+}
+val keystore = (localKeystoreProperties ?: downloadsKeystoreProperties)?.let { file ->
+    file to Properties().apply { file.inputStream().use { load(it) } }
 }
 val envKeystoreFile = System.getenv("ANDROID_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
 val envKeystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
@@ -28,8 +36,9 @@ android {
         applicationId = "wiki.nufe.kebiao"
         minSdk = 26
         targetSdk = 37
-        versionCode = 40
-        versionName = "2.5.0"
+        versionCode = 41
+        versionName = "2.6.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "SITE", "\"$kebiaoSite\"")
     }
 
@@ -43,10 +52,12 @@ android {
             }
         } else if (keystore != null) {
             create("release") {
-                storeFile = rootProject.file(keystore.getProperty("storeFile"))
-                storePassword = keystore.getProperty("storePassword")
-                keyAlias = keystore.getProperty("keyAlias")
-                keyPassword = keystore.getProperty("keyPassword")
+                val (propertiesFile, properties) = keystore
+                val configuredFile = File(properties.getProperty("storeFile"))
+                storeFile = if (configuredFile.isAbsolute) configuredFile else File(propertiesFile.parentFile, configuredFile.path)
+                storePassword = properties.getProperty("storePassword")
+                keyAlias = properties.getProperty("keyAlias")
+                keyPassword = properties.getProperty("keyPassword")
             }
         }
     }
@@ -62,6 +73,10 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release")
         }
+    }
+
+    sourceSets {
+        getByName("androidTest").assets.directories.add("src/test/resources")
     }
 
     buildFeatures {
@@ -90,6 +105,12 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     if (file("libs/zju-connect.aar").exists()) implementation(files("libs/zju-connect.aar"))
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+    androidTestImplementation(composeBom)
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

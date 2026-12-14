@@ -1326,6 +1326,9 @@ def test_android_signing_uses_env_and_no_workspace_keystore():
     assert 'System.getenv("ANDROID_KEYSTORE_PASSWORD")' in gradle_kts
     assert 'System.getenv("ANDROID_KEY_ALIAS")' in gradle_kts
     assert 'System.getenv("ANDROID_KEY_PASSWORD")' in gradle_kts
+    # 本机发布不再重复传密钥路径；外部配置的相对 storeFile 必须按下载目录而非仓库解析。
+    assert 'Downloads/keystore.properties' in gradle_kts
+    assert 'File(propertiesFile.parentFile, configuredFile.path)' in gradle_kts
     assert not (root / "android" / "keystore.properties").exists()
     assert not (root / "android" / "nufe-kebiao-release.jks").exists()
     assert not (root / "android" / "build" / "nufe-kebiao-signing.zip").exists()

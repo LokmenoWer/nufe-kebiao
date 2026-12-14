@@ -20,11 +20,26 @@ data class AcademicEntry(
     val detail: String = "",
     val badge: String = "",
     val id: Int? = null,
+    val finished: Boolean = false,
+)
+
+data class AcademicGroup(
+    val title: String,
+    val subtitle: String,
+    val items: List<AcademicEntry>,
 )
 
 data class AcademicResult(
     val items: List<AcademicEntry>,
     val summary: String = "",
+    val groups: List<AcademicGroup> = emptyList(),
+)
+
+internal data class SemesterRange(
+    val semesterId: Int,
+    val semesterName: String,
+    val startDate: LocalDate,
+    val endDate: LocalDate,
 )
 
 internal data class ParsedExam(
@@ -43,7 +58,7 @@ internal data class ParsedExam(
 /** Android 本机学校会话的学习助手客户端。只保留页面需要的字段，不写入本机课表。 */
 class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
     private data class Page(val url: HttpUrl, val body: String)
-    private data class Identity(val personId: Int, val semesterId: Int)
+    private data class Identity(val personId: Int, val semesterId: Int, val semesters: List<SemesterOption>)
 
     private val client = OkHttpClient.Builder()
         .cookieJar(jar)
@@ -130,20 +145,30 @@ class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
             ?: throw IOException("课表页缺少学期")
         val semester = Regex("\\bid\\s*:\\s*(\\d+)").find(page.body.substring(start))?.groupValues?.get(1)?.toIntOrNull()
             ?: throw IOException("课表页缺少当前学期")
-        return Identity(person, semester).also { identity = it }
+        return Identity(person, semester, TimetableParser.semesterOptions(page.body)).also { identity = it }
+    }
+
+    private fun semesterRanges(): List<SemesterRange> = identity().semesters.mapNotNull { option ->
+        semesterRangeCache[option.id]?.let { return@mapNotNull it }
+        val range = try {
+            semesterRange(option, JSONObject(json("/student/ws/semester/get/${option.id}")))
+        } catch (expired: SchoolSessionExpired) {
+            throw expired
+        } catch (_: Exception) {
+            null // 单个学期缺少校历不影响考试列表及其他学期分组。
+        }
+        if (range != null) semesterRangeCache[option.id] = range
+        range
     }
 
     fun exams(): AcademicResult {
         val html = getFollowing("/student/for-std/exam-arrange").body
-        val items = parseExams(html).map { exam ->
-            AcademicEntry(
-                title = exam.course,
-                subtitle = exam.time,
-                detail = listOf(exam.campus, exam.building, exam.room).filter(String::isNotBlank).joinToString(" · "),
-                badge = exam.type.ifBlank { exam.status },
-            )
-        }
-        return AcademicResult(items, "共 ${items.size} 场考试")
+        val exams = parseExams(html)
+        val items = exams.map { examEntry(it) }
+        // 分组是增强信息；学期详情暂不可用时仍展示完整考试列表。
+        val ranges = runCatching { semesterRanges() }.getOrDefault(emptyList())
+        val upcoming = exams.count { !it.finished }
+        return AcademicResult(items, "共 ${items.size} 场考试 · 未结束 $upcoming 场", groupExams(exams, ranges))
     }
 
     /** 供本机小组件使用的最小考试事件；不含学生或座位图数据。 */
@@ -362,6 +387,53 @@ class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
         private val EXAM_TYPE = Regex("tag-span[^>]*>(.*?)</span>", RegexOption.DOT_MATCHES_ALL)
         private val EXAM_TIME_PARTS = Regex("(\\d{4}-\\d{2}-\\d{2}) (\\d{2}:\\d{2})~(\\d{2}:\\d{2})")
         private val EXAM_FINISHED = Regex("data-finished\\s*=\\s*[\"']true[\"']")
+        private val semesterRangeCache = java.util.concurrent.ConcurrentHashMap<Int, SemesterRange>()
+
+        internal fun dateOnly(value: Any?): LocalDate? = runCatching {
+            LocalDate.parse((value as? String)?.take(10).orEmpty())
+        }.getOrNull()
+
+        internal fun semesterRange(option: SemesterOption, detail: JSONObject): SemesterRange? {
+            if (!detail.isNull("id") && detail.optInt("id", option.id) != option.id) return null
+            val start = listOf("startDate", "beginDate", "startOn", "start")
+                .firstNotNullOfOrNull { dateOnly(detail.opt(it)) } ?: return null
+            val end = listOf("endDate", "endOn", "end")
+                .firstNotNullOfOrNull { dateOnly(detail.opt(it)) } ?: return null
+            if (end < start) return null
+            return SemesterRange(option.id, option.name.ifBlank { option.id.toString() }, start, end)
+        }
+
+        internal fun examEntry(exam: ParsedExam) = AcademicEntry(
+            title = exam.course,
+            subtitle = exam.time,
+            detail = listOf(exam.campus, exam.building, exam.room).filter(String::isNotBlank).joinToString(" · "),
+            badge = exam.type.ifBlank { exam.status },
+            finished = exam.finished,
+        )
+
+        /** 与网页一致：学期按开始日期倒序，边界日期计入学期，范围外记录单独保留。 */
+        internal fun groupExams(exams: List<ParsedExam>, ranges: List<SemesterRange>): List<AcademicGroup> {
+            val ordered = ranges.sortedWith(compareBy<SemesterRange>({ it.startDate }, { it.semesterId }).reversed())
+            val grouped = ordered.map { it to mutableListOf<ParsedExam>() }
+            val ungrouped = mutableListOf<ParsedExam>()
+            exams.forEach { exam ->
+                val date = dateOnly(exam.startAt?.ifBlank { null } ?: exam.time)
+                val target = if (date == null) null else grouped.firstOrNull { (range, _) ->
+                    date >= range.startDate && date <= range.endDate
+                }
+                if (target == null) ungrouped += exam else target.second += exam
+            }
+            val result = mutableListOf<AcademicGroup>()
+            grouped.forEach { (range, rows) ->
+                if (rows.isNotEmpty()) result += AcademicGroup(
+                    range.semesterName, "${range.startDate} 至 ${range.endDate}", rows.map { examEntry(it) },
+                )
+            }
+            if (ungrouped.isNotEmpty()) result += AcademicGroup(
+                "未匹配学期", "考试缺少日期，或日期不在已获取的学期范围内", ungrouped.map { examEntry(it) },
+            )
+            return result
+        }
 
         internal fun clean(value: String): String = value.replace(Regex("<[^>]+>"), " ")
             .replace(Regex("\\s+"), " ").trim()

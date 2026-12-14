@@ -41,6 +41,10 @@ data class LocalVpnConfig(
     }
 }
 
+data class LocalVpnHeartbeat(val active: Boolean, val reason: String = "") {
+    val deviceRevoked: Boolean get() = !active && reason == "设备已撤销"
+}
+
 object LocalVpnStore {
     private const val PREFS = "local_vpn"
     private const val CONFIG = "config"
@@ -61,6 +65,12 @@ object LocalVpnStore {
 
     fun error(context: Context): String = prefs(context).getString(ERROR, "").orEmpty()
     fun rememberError(context: Context, message: String) { prefs(context).edit().putString(ERROR, message.take(160)).apply() }
+
+    /** 撤销后允许重新配对，但保留原因供设置页和冷启动后的界面展示。 */
+    fun invalidate(context: Context, message: String) {
+        prefs(context).edit().remove(CONFIG).putString(ERROR, message.take(160)).commit()
+    }
+
     fun clear(context: Context) { prefs(context).edit().clear().apply() }
 }
 
@@ -72,15 +82,19 @@ object LocalVpnApi {
     }
 
     /** active=false 表示网站撤销了本机模式；网络失败抛出异常并保留下次重试。 */
-    fun heartbeat(context: Context, config: LocalVpnConfig, error: String = ""): Boolean {
+    fun heartbeat(context: Context, config: LocalVpnConfig, error: String = ""): LocalVpnHeartbeat {
         val addresses = runCatching {
             InetAddress.getAllByName(config.server).mapNotNull { it.hostAddress }.filter { it.contains('.') }.take(8)
         }.getOrDefault(emptyList())
         val body = JSONObject().put("port", config.socksPort).put("error", error)
             .put("server_ips", org.json.JSONArray(addresses))
-        val reply = request(context, config.heartbeatUrl, body, config.deviceToken)
-        return reply.optBoolean("active")
+        return parseHeartbeat(request(context, config.heartbeatUrl, body, config.deviceToken))
     }
+
+    internal fun parseHeartbeat(reply: JSONObject) = LocalVpnHeartbeat(
+        active = reply.optBoolean("active"),
+        reason = if (reply.isNull("reason")) "" else reply.optString("reason").trim(),
+    )
 
     private fun request(context: Context, url: String, body: JSONObject, bearer: String? = null): JSONObject {
         val builder = Request.Builder().url(url).post(body.toString().toRequestBody(Community.JSON))
