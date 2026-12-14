@@ -3,12 +3,21 @@ package wiki.nufe.kebiao.data
 import java.util.concurrent.TimeUnit
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AcademicClientHttpTest {
+    private fun take(server: MockWebServer): RecordedRequest =
+        checkNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+
+    private fun assertAjax(request: RecordedRequest) {
+        assertEquals("XMLHttpRequest", request.getHeader("X-Requested-With"))
+        assertEquals("application/json, text/plain, */*", request.getHeader("Accept"))
+    }
+
     @Test
-    fun gradesAndLessonsUseSchoolAjaxHeadersAndExpectedParameters() {
+    fun featureLandingPagesResolveTheAuthorizedStudentAssociation() {
         val server = MockWebServer()
         server.start()
         try {
@@ -17,28 +26,84 @@ class AcademicClientHttpTest {
                 var currentSemester = {'calendarAssoc': {'id': 1}, 'id': 901};</script>
                 <select id="allSemesters"><option selected value="901">2026-2027-1</option></select>
             """.trimIndent()))
+            server.enqueue(MockResponse().setResponseCode(302)
+                .addHeader("Location", "/student/for-std/grade/sheet/info/654321"))
+            server.enqueue(MockResponse().setBody("<html>grades</html>"))
             server.enqueue(MockResponse().setBody("""{"semesterId2studentGrades":{}}"""))
+            server.enqueue(MockResponse().setResponseCode(302)
+                .addHeader("Location", "/student/for-std/lesson-search/search-index/654321"))
+            server.enqueue(MockResponse().setBody("<html>lessons</html>"))
             server.enqueue(MockResponse().setBody("""{"data":[]}"""))
             val client = AcademicClient(SchoolCookieJar(), "emulator-test", server.url("/"), allowed = { true })
 
             assertEquals(0, client.grades().items.size)
-            server.takeRequest(5, TimeUnit.SECONDS).let { request ->
-                assertEquals("/student/for-std/course-table", checkNotNull(request).path)
-            }
-            server.takeRequest(5, TimeUnit.SECONDS).let { request ->
-                checkNotNull(request)
-                assertEquals("/student/for-std/grade/sheet/info/123456?semester=901", request.path)
-                assertEquals("XMLHttpRequest", request.getHeader("X-Requested-With"))
-                assertEquals("application/json, text/plain, */*", request.getHeader("Accept"))
+            assertEquals("/student/for-std/course-table", take(server).path)
+            assertEquals("/student/for-std/grade/sheet", take(server).path)
+            assertEquals("/student/for-std/grade/sheet/info/654321", take(server).path)
+            take(server).let { request ->
+                assertEquals("/student/for-std/grade/sheet/info/654321?semester=901", request.path)
+                assertAjax(request)
             }
 
             assertEquals(0, client.lessons().items.size)
-            server.takeRequest(5, TimeUnit.SECONDS).let { request ->
-                checkNotNull(request)
-                assertEquals("/student/for-std/lesson-search/semester/901/search/123456", request.requestUrl?.encodedPath)
+            assertEquals("/student/for-std/lesson-search", take(server).path)
+            assertEquals("/student/for-std/lesson-search/search-index/654321", take(server).path)
+            take(server).let { request ->
+                assertEquals("/student/for-std/lesson-search/semester/901/search/654321", request.requestUrl?.encodedPath)
                 assertEquals("1,100", request.requestUrl?.queryParameter("queryPage__"))
-                assertEquals("XMLHttpRequest", request.getHeader("X-Requested-With"))
-                assertEquals("application/json, text/plain, */*", request.getHeader("Accept"))
+                assertAjax(request)
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun otherExamsReadTableCellsInsteadOfRowAttributes() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setBody("""
+                <table><tr><th>证书编号</th><th>考试名称</th></tr>
+                <tr><td>TEST-001</td><td>全国大学英语四级</td></tr></table>
+            """.trimIndent()))
+            val client = AcademicClient(SchoolCookieJar(), "emulator-test", server.url("/"), allowed = { true })
+
+            val result = client.otherExams()
+            assertEquals(1, result.items.size)
+            assertEquals("全国大学英语四级", result.items[0].title)
+            assertEquals("TEST-001", result.items[0].subtitle)
+            assertEquals("1 条等级考试记录", result.summary)
+            assertEquals("/student/for-std/other-exam-signup", take(server).path)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun textbooksUseTheCurrentStudentInfoAssociation() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setBody("""
+                <script>var personId = 123456; var currentSemester = {'id': 901};</script>
+                <select id="allSemesters"><option selected value="901">2026-2027-1</option></select>
+            """.trimIndent()))
+            server.enqueue(MockResponse().setResponseCode(302)
+                .addHeader("Location", "/student/for-std/student-info/info/654321"))
+            server.enqueue(MockResponse().setBody("<html>student</html>"))
+            server.enqueue(MockResponse().setBody("""{"data":[]}"""))
+            val client = AcademicClient(SchoolCookieJar(), "emulator-test", server.url("/"), allowed = { true })
+
+            assertEquals(0, client.textbooks().items.size)
+            assertEquals("/student/for-std/course-table", take(server).path)
+            assertEquals("/student/for-std/student-info", take(server).path)
+            assertEquals("/student/for-std/student-info/info/654321", take(server).path)
+            take(server).let { request ->
+                assertEquals("901", request.requestUrl?.queryParameter("semesterAssoc"))
+                assertEquals("654321", request.requestUrl?.queryParameter("studentId"))
+                assertEquals("/student/for-std/my-textbook/search", request.requestUrl?.encodedPath)
+                assertAjax(request)
             }
         } finally {
             server.shutdown()

@@ -176,4 +176,21 @@ class AcademicClientTest {
         assertEquals(listOf(SemesterOption(900, "2025-2026-2"), SemesterOption(901, "2026-2027-1")),
             identity.semesters)
     }
+
+    @Test
+    fun profileFieldsIgnoreSpacerCellsAndNeverConsumeTheNextLabel() {
+        val fields = AcademicClient.profileFields("""
+            <table><tr><td></td><td>姓名：</td><td>合成同学</td><td></td>
+              <td>学号</td><td>SYNTHETIC-002</td></tr>
+            <tr><td>专业方向：</td><td></td><td>年级：</td><td>2026</td></tr>
+            <tr><td>性别：</td><td>不下发</td><td>专业：</td><td>合成专业</td></tr></table>
+        """.trimIndent())
+
+        assertEquals(listOf("姓名", "学号", "年级", "专业"), fields.map { it.title })
+        assertEquals("合成同学", fields[0].subtitle)
+        assertEquals("SYNTHETIC-002", fields[1].subtitle)
+        assertEquals("2026", fields[2].subtitle)
+        assertEquals("合成专业", fields[3].subtitle)
+        assertTrue(fields.none { it.title == "专业方向" || it.subtitle == "不下发" })
+    }
 }

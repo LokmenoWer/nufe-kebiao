@@ -118,7 +118,13 @@ class AcademicClient(
                     return@repeat
                 }
                 if (response.code in 401..403) throw SchoolSessionExpired()
-                if (response.code >= 400) throw IOException("学校请求失败（${response.code}）")
+                if (response.code >= 400) {
+                    val failure = runCatching { response.peekBody(2048).string() }.getOrDefault("")
+                    val path = response.request.url.encodedPath.replace(Regex("/\\d+(?=/|$)"), "/#")
+                    val detail = clean(failure).replace(Regex("\\b\\d{5,}\\b"), "#").take(600)
+                    Diag.w("school HTTP ${response.code} path=$path body=${detail.ifEmpty { "<empty>" }}")
+                    throw IOException("学校请求失败（${response.code}）")
+                }
                 val body = response.body ?: throw IOException("学校返回空响应")
                 val text = body.byteStream().use { input ->
                     val output = ByteArrayOutputStream()
@@ -159,7 +165,16 @@ class AcademicClient(
 
     private fun identity(): AcademicIdentity {
         identity?.let { return it }
-        return parseIdentity(coursePage().body).also { identity = it }
+        val parsed = parseIdentity(coursePage().body)
+        return parsed.also { identity = it }
+    }
+
+    private fun featureIdentity(path: String): AcademicIdentity {
+        val base = identity()
+        val landing = getFollowing(path)
+        val featurePerson = Regex("/(?:info|index|semester-index|search-index)/(\\d+)")
+            .find(landing.url.encodedPath)?.groupValues?.get(1)?.toIntOrNull() ?: return base
+        return base.copy(personId = featurePerson)
     }
 
     private fun semesterRanges(): List<SemesterRange> {
@@ -204,7 +219,7 @@ class AcademicClient(
     }
 
     fun grades(): AcademicResult {
-        val id = identity()
+        val id = featureIdentity("/student/for-std/grade/sheet")
         val body = JSONObject(json("/student/for-std/grade/sheet/info/${id.personId}?semester=${id.semesterId}"))
         val groups = body.optJSONObject("semesterId2studentGrades") ?: throw IOException("成绩格式异常")
         val items = mutableListOf<AcademicEntry>()
@@ -294,7 +309,7 @@ class AcademicClient(
     }
 
     fun lessons(query: String = ""): AcademicResult {
-        val id = identity()
+        val id = featureIdentity("/student/for-std/lesson-search")
         val body = JSONObject(json("/student/for-std/lesson-search/semester/${id.semesterId}/search/${id.personId}?queryPage__=1,100"))
         val rows = body.optJSONArray("data") ?: throw IOException("开课查询格式异常")
         val items = mutableListOf<AcademicEntry>()
@@ -339,7 +354,7 @@ class AcademicClient(
     }
 
     fun textbooks(): AcademicResult {
-        val id = identity()
+        val id = featureIdentity("/student/for-std/student-info")
         val body = JSONObject(json("/student/for-std/my-textbook/search?semesterAssoc=${id.semesterId}&studentId=${id.personId}"))
         val groups = body.optJSONArray("data") ?: throw IOException("教材格式异常")
         val items = mutableListOf<AcademicEntry>()
@@ -385,18 +400,15 @@ class AcademicClient(
     }
 
     fun profile(): AcademicResult {
-        val html = getFollowing("/student/for-std/student-info").body
-        val allowed = setOf("姓名", "学号", "年级", "学历层次", "学生类别", "专业院系", "专业", "专业方向", "行政班")
-        val items = mutableListOf<AcademicEntry>()
-        TABLE.findAll(html).forEach { table ->
-            tableRows(table.value).forEach { row ->
-                var i = 0
-                while (i + 1 < row.size) {
-                    val key = row[i].trimEnd('：', ':')
-                    if (key in allowed) items += AcademicEntry(key, row[i + 1])
-                    i += 2
-                }
+        val page = getFollowing("/student/for-std/student-info")
+        val html = page.body
+        val items = profileFields(html)
+        if (items.isEmpty()) {
+            val counts = listOf("table", "tr", "td", "th", "div", "form", "a").joinToString(" ") { tag ->
+                "$tag=${Regex("<$tag\\b", RegexOption.IGNORE_CASE).findAll(html).count()}"
             }
+            val path = page.url.encodedPath.replace(Regex("/\\d+(?=/|$)"), "/#")
+            Diag.w("profile parser empty path=$path $counts")
         }
         return AcademicResult(items, "学校学籍信息")
     }
@@ -414,6 +426,28 @@ class AcademicClient(
         private val EXAM_TIME_PARTS = Regex("(\\d{4}-\\d{2}-\\d{2}) (\\d{2}:\\d{2})~(\\d{2}:\\d{2})")
         private val EXAM_FINISHED = Regex("data-finished\\s*=\\s*[\"']true[\"']")
         private val semesterRangeCache = java.util.concurrent.ConcurrentHashMap<Int, SemesterRange>()
+        private val profileAllowed = setOf("姓名", "学号", "年级", "学历层次", "学生类别", "专业院系", "专业", "专业方向", "行政班")
+
+        internal fun profileFields(html: String): List<AcademicEntry> {
+            val fields = linkedMapOf<String, String>()
+            TABLE.findAll(html).forEach { table ->
+                tableRows(table.value).forEach { row ->
+                    for (i in row.indices) {
+                        val key = row[i].trim().trimEnd('：', ':')
+                        if (key !in profileAllowed || fields.containsKey(key)) continue
+                        var value = ""
+                        for (j in i + 1 until row.size) {
+                            val candidate = row[j].trim()
+                            val candidateKey = candidate.trimEnd('：', ':')
+                            if (candidateKey in profileAllowed || candidate.endsWith('：') || candidate.endsWith(':')) break
+                            if (candidate.isNotEmpty()) { value = candidate; break }
+                        }
+                        if (value.isNotEmpty()) fields[key] = value
+                    }
+                }
+            }
+            return fields.map { AcademicEntry(it.key, it.value) }
+        }
 
         internal fun parseIdentity(html: String): AcademicIdentity {
             val person = Regex("\\bpersonId\\s*=\\s*(\\d+)").find(html)?.groupValues?.get(1)?.toIntOrNull()
@@ -559,8 +593,9 @@ class AcademicClient(
         }
 
         private fun tableRows(table: String): List<List<String>> = ROW.findAll(table).map { row ->
+            // ROW 的第 1 组是 tr 属性，第 2 组才是包含单元格的行内容。
             Regex("<t[dh]\\b[^>]*>(.*?)</t[dh]>", RegexOption.DOT_MATCHES_ALL)
-                .findAll(row.groupValues[1]).map { clean(it.groupValues[1]) }.toList()
+                .findAll(row.groupValues[2]).map { clean(it.groupValues[1]) }.toList()
         }.filter(List<String>::isNotEmpty).toList()
 
         /** 提取并转换学校页面的单引号 JS 对象为 JSON，支持嵌套括号和字符串中的括号。 */
