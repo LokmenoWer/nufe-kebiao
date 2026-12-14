@@ -65,6 +65,10 @@ def test_local_pair_heartbeat_and_render(uid, monkeypatch):
     assert campus["server"] == "127.0.0.1" and campus["password"] == paired["socks_password"]
     assert config["rules"][0] == "DOMAIN-SUFFIX,vpn.nufe.edu.cn,DIRECT"
     assert "IP-CIDR,8.8.8.8/32,DIRECT,no-resolve" in config["rules"]
+    assert "DOMAIN-SUFFIX,nufe.edu.cn,校园网" in config["rules"]
+    assert "DOMAIN-SUFFIX,cnki.net,校园网" in config["rules"]
+    assert "DOMAIN-SUFFIX,webofscience.com,校园网" in config["rules"]
+    assert config["rules"].index("DOMAIN-SUFFIX,cnki.net,校园网") < config["rules"].index("MATCH,节点选择")
     assert config["rules"][-1] == "MATCH,节点选择"
     with pytest.raises(proxy_subscription.ProxySubscriptionError, match="已过期或已使用"):
         proxy_subscription.redeem(created["pair_code"], "linux-amd64")

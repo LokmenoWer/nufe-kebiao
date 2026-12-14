@@ -166,8 +166,22 @@ TIMEZONE = "Asia/Shanghai"
 LOCAL_VPN_PORT = _int("LOCAL_VPN_PORT", 17890, minimum=1024)
 LOCAL_VPN_ONLINE_SECONDS = _int("LOCAL_VPN_ONLINE_SECONDS", 90, minimum=30)
 PROXY_SUBSCRIPTION_MAX_BYTES = _int("PROXY_SUBSCRIPTION_MAX_BYTES", 5 * 1024 * 1024, minimum=1024)
+# 校内站点、学校图书馆 CARSI 指南列出的数据库，以及常用中文文献数据库。
+# 只代理明确的资源域名，避免规则模式把日常上网流量也送进学校隧道。
+DEFAULT_CAMPUS_PROXY_DOMAINS = ",".join((
+    "nufe.edu.cn",
+    "cnki.net", "cnki.com", "cnki.com.cn",
+    "wanfangdata.com.cn", "cqvip.com", "pishu.com.cn",
+    "duxiu.com", "superlib.net", "sslibrary.com",
+    "ebsco.com", "ebscohost.com", "wiley.com", "emerald.com",
+    "airitilibrary.cn", "airitilibrary.com", "springer.com",
+    "proquest.com", "pqdtcn.com", "webofscience.com", "clarivate.com",
+    "sciencedirect.com", "elsevier.com", "acs.org",
+    "resset.com", "resset.cn", "sentuxueyuan.com",
+    "tandfonline.com", "koolearn.com",
+))
 CAMPUS_PROXY_DOMAINS = [item.strip().lower().lstrip(".") for item in
-                        os.getenv("CAMPUS_PROXY_DOMAINS", "nufe.edu.cn").split(",") if item.strip()]
+                        os.getenv("CAMPUS_PROXY_DOMAINS", DEFAULT_CAMPUS_PROXY_DOMAINS).split(",") if item.strip()]
 CAMPUS_PROXY_CIDRS = [item.strip() for item in os.getenv("CAMPUS_PROXY_CIDRS", "").split(",") if item.strip()]
 
 # 开发模式自动热重载：监听 app/*.py 与 .env 的修改时间自动触发进程内热重载
