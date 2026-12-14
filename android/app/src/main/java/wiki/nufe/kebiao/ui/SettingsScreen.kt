@@ -1,0 +1,270 @@
+package wiki.nufe.kebiao.ui
+
+import android.os.Build
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import wiki.nufe.kebiao.R
+import wiki.nufe.kebiao.data.Hosting
+import wiki.nufe.kebiao.data.Repository
+import wiki.nufe.kebiao.diag.Diag
+import wiki.nufe.kebiao.remind.LiveUpdates
+import wiki.nufe.kebiao.remind.Reminders
+
+@Composable
+internal fun SettingsScreen(
+    repo: Repository,
+    notificationsOk: Boolean,
+    exactOk: Boolean,
+    promotedOk: Boolean,
+    batteryOk: Boolean,
+    onLogin: () -> Unit,
+    rhythmClock12h: Boolean,
+    onRhythmClockChange: (Boolean) -> Unit,
+    hostingVersion: Int,
+    onHostingChanged: () -> Unit,
+    focusVpn: Boolean,
+    onVpnFocusHandled: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scroll = rememberScrollState()
+    var vpnOffset by remember { mutableIntStateOf(0) }
+    val hostingState = remember(hostingVersion) { Hosting.state(context) }
+    val liveName = liveUpdateName()
+    var liveUpdate by remember { mutableStateOf(repo.liveUpdateEnabled) }
+    var alarmEnabled by remember { mutableStateOf(repo.alarmEnabled) }
+    var minutes by remember { mutableIntStateOf(repo.remindMinutes) }
+    var showWheel by remember { mutableStateOf(false) }
+
+    LaunchedEffect(focusVpn, vpnOffset) {
+        if (focusVpn && vpnOffset > 0) {
+            val margin = with(density) { 24.dp.roundToPx() }
+            scroll.animateScrollTo((vpnOffset - margin).coerceAtLeast(0))
+            onVpnFocusHandled()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .safeDrawingPadding()
+            .verticalScroll(scroll)
+            .padding(horizontal = 24.dp, vertical = 24.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .clickable(onClick = onBack)
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_chevron_right),
+                contentDescription = "返回",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .size(18.dp)
+                    .graphicsLayer { rotationZ = 180f },
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                "返回",
+                fontSize = 15.sp,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "设置",
+            fontSize = 34.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.5).sp,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(Modifier.height(20.dp))
+
+        SectionCard {
+            Text("首页显示", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("今日节奏表盘", fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
+                SlidingToggle(
+                    firstLabel = "12 小时",
+                    secondLabel = "24 小时",
+                    selectedIndex = if (rhythmClock12h) 0 else 1,
+                    onSelect = { index -> onRhythmClockChange(index == 0) },
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        AssistSection(repo = repo, onLogin = onLogin, onHostingChanged = onHostingChanged)
+        Spacer(Modifier.height(14.dp))
+        Box(Modifier.onGloballyPositioned { vpnOffset = it.positionInParent().y.toInt() }) {
+            VpnSection(hosted = hostingState.hosted)
+        }
+        Spacer(Modifier.height(14.dp))
+        WidgetSection()
+        Spacer(Modifier.height(14.dp))
+        ReminderSection(
+            repo = repo,
+            minutes = minutes,
+            alarmEnabled = alarmEnabled,
+            onPickTime = { showWheel = true },
+            onAlarmToggle = { enabled ->
+                Diag.i("alarm enabled=$enabled")
+                alarmEnabled = enabled
+                repo.alarmEnabled = enabled
+                if (enabled && minutes == 0) {
+                    minutes = Repository.DEFAULT_REMIND_MINUTES
+                    repo.remindMinutes = Repository.DEFAULT_REMIND_MINUTES
+                }
+                if (!enabled) LiveUpdates.cancel(context)
+                Reminders.rescheduleAsync(context)
+            },
+            liveUpdate = liveUpdate,
+            onLiveUpdateChange = { checked ->
+                Diag.i("live update enabled=$checked")
+                liveUpdate = checked
+                repo.liveUpdateEnabled = checked
+                if (!checked) LiveUpdates.cancel(context)
+                Reminders.rescheduleAsync(context)
+            },
+        )
+
+        Spacer(Modifier.height(14.dp))
+        val rom = remember { detectRomFamily() }
+        SectionCard {
+            Text("权限", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            PermissionRow(
+                title = "通知",
+                allowed = notificationsOk,
+            ) {
+                openNotificationSettings(context)
+            }
+            // Android 12 以下不需要也没有“闹钟和提醒”授权页，启动该 intent 会抛 ActivityNotFoundException。
+            if (Build.VERSION.SDK_INT >= 31) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+                PermissionRow(
+                    title = "准时提醒",
+                    allowed = exactOk,
+                ) {
+                    openExactAlarmSettings(context)
+                }
+            }
+            if (isLiveUpdateSupported()) {
+                val tier = detectLiveUpdateTier()
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+                PermissionRow(
+                    title = "系统实时提醒（$liveName）",
+                    allowed = promotedOk,
+                    statusOverride = if (tier != LiveUpdateTier.NATIVE_PROMOTED) "已就绪" else null,
+                ) {
+                    openPromotedNotificationSettings(context)
+                }
+            }
+            if (rom.needsAutoStart) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+                PermissionRow(
+                    title = "自启动",
+                    allowed = false,
+                    statusOverride = "请确认",
+                ) {
+                    openAutoStartSettings(context)
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+            PermissionRow(
+                title = "后台运行",
+                allowed = batteryOk,
+            ) {
+                openBatteryOptimizationSettings(context)
+            }
+        }
+
+        Spacer(Modifier.height(36.dp))
+    }
+
+    if (showWheel) {
+        TimeWheelDialog(
+            initial = minutes,
+            onDismiss = { showWheel = false },
+            onConfirm = { selected ->
+                showWheel = false
+                minutes = selected
+                repo.remindMinutes = selected
+                Reminders.rescheduleAsync(context)
+            },
+        )
+    }
+}
+
+@Composable
+private fun PermissionRow(
+    title: String,
+    allowed: Boolean,
+    statusOverride: String? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { launchSafely(title, onClick) }
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Text(
+            statusOverride ?: if (allowed) "已允许" else "未允许",
+            fontSize = 12.sp,
+            color = when {
+                statusOverride != null -> MaterialTheme.colorScheme.onSurfaceVariant
+                allowed -> SuccessGreen
+                else -> WarmOrange
+            },
+        )
+        Spacer(Modifier.width(4.dp))
+        Icon(
+            painter = painterResource(R.drawable.ic_chevron_right),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
