@@ -63,7 +63,12 @@ internal data class ParsedExam(
 )
 
 /** Android 本机学校会话的学习助手客户端。只保留页面需要的字段，不写入本机课表。 */
-class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
+class AcademicClient(
+    jar: SchoolCookieJar,
+    private val userAgent: String,
+    private val baseUrl: HttpUrl = BASE.toHttpUrl(),
+    private val allowed: (String) -> Boolean = SchoolUrls::allowed,
+) {
     private data class Page(val url: HttpUrl, val body: String)
 
     private val client = OkHttpClient.Builder()
@@ -75,7 +80,7 @@ class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
     private var cachedCoursePage: Page? = null
 
     private fun execute(request: Request): Page {
-        if (!SchoolUrls.allowed(request.url.toString())) throw IOException("已阻止非学校地址")
+        if (!allowed(request.url.toString())) throw IOException("已阻止非学校地址")
         client.newCall(request.newBuilder().header("User-Agent", userAgent).build()).execute().use { response ->
             if (response.code in 300..399) throw IOException("需要处理学校跳转")
             if (response.code in 401..403) throw SchoolSessionExpired()
@@ -97,12 +102,16 @@ class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
         }
     }
 
-    /** 保留重定向 Location 的 GET；与 LocalFetch 一样限制在学校域名。 */
-    private fun getFollowing(path: String): Page {
-        var target = if (path.startsWith("https://")) path.toHttpUrl() else "$BASE$path".toHttpUrl()
+    /** 保留重定向 Location 的 GET；JSON 接口使用学校页面实际发出的 AJAX 头。 */
+    private fun getFollowing(path: String, ajax: Boolean = false): Page {
+        var target = if (path.startsWith("https://")) path.toHttpUrl()
+            else baseUrl.resolve(path) ?: throw IOException("无效学校地址")
         repeat(9) {
-            if (!SchoolUrls.allowed(target.toString())) throw IOException("已阻止非学校跳转")
-            client.newCall(Request.Builder().url(target).header("User-Agent", userAgent).build()).execute().use { response ->
+            if (!allowed(target.toString())) throw IOException("已阻止非学校跳转")
+            val request = Request.Builder().url(target).header("User-Agent", userAgent)
+            if (ajax) request.header("Accept", "application/json, text/plain, */*")
+                .header("X-Requested-With", "XMLHttpRequest")
+            client.newCall(request.build()).execute().use { response ->
                 val location = response.header("Location")
                 if (response.code in 300..399 && location != null) {
                     target = target.resolve(location) ?: throw IOException("无效学校跳转")
@@ -131,7 +140,7 @@ class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
     }
 
     private fun json(path: String): String {
-        val page = getFollowing(path)
+        val page = getFollowing(path, ajax = true)
         if (!page.body.trimStart().startsWith("{") && !page.body.trimStart().startsWith("[")) {
             throw SchoolSessionExpired()
         }
@@ -140,7 +149,9 @@ class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
 
     private fun postJson(path: String, payload: JSONObject): String {
         val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-        return execute(Request.Builder().url("$BASE$path").post(body).header("Accept", "application/json").build()).body
+        val url = baseUrl.resolve(path) ?: throw IOException("无效学校地址")
+        return execute(Request.Builder().url(url).post(body).header("Accept", "application/json")
+            .header("X-Requested-With", "XMLHttpRequest").build()).body
     }
 
     private fun coursePage(): Page = cachedCoursePage ?: getFollowing("/student/for-std/course-table")
@@ -284,7 +295,7 @@ class AcademicClient(jar: SchoolCookieJar, private val userAgent: String) {
 
     fun lessons(query: String = ""): AcademicResult {
         val id = identity()
-        val body = JSONObject(json("/student/for-std/lesson-search/semester/${id.semesterId}/search/${id.personId}"))
+        val body = JSONObject(json("/student/for-std/lesson-search/semester/${id.semesterId}/search/${id.personId}?queryPage__=1,100"))
         val rows = body.optJSONArray("data") ?: throw IOException("开课查询格式异常")
         val items = mutableListOf<AcademicEntry>()
         for (i in 0 until rows.length()) {

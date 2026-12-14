@@ -122,6 +122,47 @@ class TimetableParserTest {
         assertEquals("原备注 实验楼302", lesson.was)
     }
 
+    @Test fun historicalNullOnlyDiffsAreRemovedInsteadOfMarkingEveryLesson() {
+        val initialA = activity("概率论", day = 1, room = "Z2-101")
+        val initialB = activity("财政学", day = 2, room = "Z3-209")
+        val currentA = JSONObject(initialA.toString()).put("room", "Z4-101")
+        val currentB = JSONObject(initialB.toString()).put("room", "Z3-114")
+        val at = ms() + 60_000
+        val previous = parse(currentA, currentB, previous = parse(initialA, initialB), now = at)
+
+        // 模拟旧版本已经写入的历史：清洗后 removed/added 完全相同，只有 remark 从 "" 变成 "null"。
+        val event = previous.getJSONArray("changes").getJSONObject(0)
+        val added = event.getJSONArray("added")
+        val removed = JSONArray()
+        for (i in 0 until added.length()) {
+            val item = added.getJSONObject(i)
+            removed.put(JSONObject(item.toString()).put("remark", ""))
+            item.put("remark", "null")
+        }
+        event.put("removed", removed)
+
+        val migrated = parse(currentA, currentB, previous = previous, now = at + 1000)
+        assertEquals(0, migrated.getJSONArray("changes").length())
+        val projected = TimetableParser.payload(migrated, at + 1000)
+        assertNull(projected.changedAt)
+        assertTrue(projected.today!!.lessons.none { it.changed })
+        assertTrue(projected.tomorrow!!.lessons.none { it.changed })
+    }
+
+    @Test fun mixedLegacyRemarkFieldsAreMigratedWithoutFalseDiff() {
+        val first = activity("概率论", day = 1).put("lessonId", 101)
+        val second = activity("财政学", day = 2).put("lessonId", 102).put("remark", "已有备注")
+        val legacy = parse(first, second)
+        legacy.getJSONArray("activities").getJSONObject(0).remove("remark")
+
+        val migrated = parse(first, second, previous = legacy, now = ms() + 60_000,
+            scheduleRemarks = mapOf(101 to "本次补齐的备注"))
+        assertEquals(0, migrated.getJSONArray("changes").length())
+        assertNull(TimetableParser.payload(migrated, ms() + 60_000).changedAt)
+        assertEquals("本次补齐的备注", migrated.getJSONArray("activities").getJSONObject(0).getString("remark"))
+        assertEquals("已有备注", migrated.getJSONArray("activities").getJSONObject(1).getString("remark"))
+    }
+
     @Test fun parsesSyntheticFixtureAndNeverPersistsRawIdentity() {
         val t = TimetableParser.parse(html, fixture("print-data.json"), fixture("detail.json"), nowMs = ms())
         assertEquals(901, TimetableParser.semesterId(html))

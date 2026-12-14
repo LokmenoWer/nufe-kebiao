@@ -118,14 +118,20 @@ object TimetableParser {
         val monday = calendar[name] ?: sourceMonday ?: cachedMonday
             ?: invalid("学期 $name 的校历未知：缺少第 1 周周一，请获取学期详情")
         require(monday.dayOfWeek.value == 1) { "学期校历的第 1 周日期不是周一" }
-        val history = if (sameSemester) recent(previous.optJSONArray("changes"), sid, now).toMutableList()
+        var history = if (sameSemester) recent(previous.optJSONArray("changes"), sid, now).toMutableList()
             else mutableListOf()
         if (sameSemester) {
             val oldMonday = cachedMonday ?: invalid("已有课表缺少有效校历，不能比较调课")
             val oldActivitiesArr = previous.optJSONArray("activities")
                 ?: invalid("已有课表缺少 activities 数组")
             val oldHasRemarkField = oldActivitiesArr.length() == 0 ||
-                (0 until oldActivitiesArr.length()).any { oldActivitiesArr.optJSONObject(it)?.has("remark") == true }
+                (0 until oldActivitiesArr.length()).all { oldActivitiesArr.optJSONObject(it)?.has("remark") == true }
+            if (!oldHasRemarkField) {
+                // 老缓存缺 remark 时，历史上仅补齐备注产生的记录也属于迁移噪声；时间/地点等真实差异继续保留。
+                history = history.mapNotNull {
+                    normalizeChange(it.at, it.removed, it.added, ignoreRemarks = true)
+                }.toMutableList()
+            }
             val oldRaw = occurrences(readActivities(oldActivitiesArr), oldMonday)
             val currentRaw = occurrences(activities, monday)
             val old = if (oldHasRemarkField) oldRaw else oldRaw.map { it.copy(remark = "") }.toSet()
@@ -452,6 +458,20 @@ object TimetableParser {
             .put("removed", JSONArray(removed.map { it.json() })).put("added", JSONArray(added.map { it.json() }))
     }
 
+    /** 清洗旧数据后重新求差；完全相同的历史项不能再把当前课程标成调课。 */
+    private fun normalizeChange(
+        at: Long, removed: List<Occurrence>, added: List<Occurrence>, ignoreRemarks: Boolean = false,
+    ): Change? {
+        val old = if (ignoreRemarks) removed.map { it.copy(remark = "") } else removed
+        val current = if (ignoreRemarks) added.map { it.copy(remark = "") } else added
+        val oldSet = old.toSet()
+        val currentSet = current.toSet()
+        val actualRemoved = old.filterNot { it in currentSet }
+        val actualAdded = current.filterNot { it in oldSet }
+        if (actualRemoved.isEmpty() && actualAdded.isEmpty()) return null
+        return Change(at, actualRemoved, actualAdded)
+    }
+
     private fun recent(array: JSONArray?, sid: Int, now: Long): List<Change> {
         if (array == null) return emptyList()
         return (0 until array.length()).mapNotNull { i ->
@@ -472,7 +492,7 @@ object TimetableParser {
                         cleanRemark(o.opt("remark")))
                 }
             }
-            Change(at, entries("removed"), entries("added"))
+            normalizeChange(at, entries("removed"), entries("added"))
         }.sortedBy { it.at }
     }
 
