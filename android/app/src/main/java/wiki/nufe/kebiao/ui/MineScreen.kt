@@ -193,6 +193,9 @@ internal fun MineScreen(
         }
 
         Spacer(Modifier.height(14.dp))
+        AddWidgetCard()
+
+        Spacer(Modifier.height(14.dp))
         SectionCard {
             Row(
                 modifier = Modifier
