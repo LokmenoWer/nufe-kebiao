@@ -113,6 +113,7 @@ internal enum class RomFamily(
     val autoStartStep: String,
     val batteryStep: String,
     val batteryToast: String,
+    val pinWidgetStep: String,
 ) {
     COLOR_OS(
         displayName = "ColorOS",
@@ -120,6 +121,7 @@ internal enum class RomFamily(
         autoStartStep = "打开系统设置 → 应用 → 自启动，勾选本 app",
         batteryStep = "在耗电管理中设为「完全允许后台行为」",
         batteryToast = "请在「耗电管理」中设为完全允许后台行为，并开启「自启动」",
+        pinWidgetStep = "在应用详情 → 权限中开启「创建桌面快捷方式 / 创建卡片」",
     ),
     HYPER_OS(
         displayName = "HyperOS / MIUI",
@@ -127,6 +129,7 @@ internal enum class RomFamily(
         autoStartStep = "打开应用设置 → 权限管理 → 开启「后台自启动」",
         batteryStep = "在电量消耗 / 省电策略中设为「无限制」",
         batteryToast = "请点击「电量消耗 / 省电策略」设为无限制，并在权限中开启「自启动」",
+        pinWidgetStep = "在应用权限管理 → 其他权限中开启「桌面快捷方式」",
     ),
     ORIGIN_OS(
         displayName = "OriginOS",
@@ -134,6 +137,7 @@ internal enum class RomFamily(
         autoStartStep = "打开应用权限 → 权限 → 开启「自启动 / 关联启动」",
         batteryStep = "在系统耗电管理中开启「允许后台高耗电」",
         batteryToast = "请在权限中开启「自启动」，并在耗电管理中开启「允许后台高耗电」",
+        pinWidgetStep = "在应用权限管理中开启「桌面快捷方式」",
     ),
     MAGIC_OS(
         displayName = "MagicOS",
@@ -141,6 +145,7 @@ internal enum class RomFamily(
         autoStartStep = "打开系统管家 → 应用启动管理 → 改为手动管理并允许自启动",
         batteryStep = "在应用启动管理中开启「允许自启动、关联启动、后台活动」",
         batteryToast = "请在「应用启动管理」中关闭自动管理，开启自启动与后台活动",
+        pinWidgetStep = "在应用权限中开启「创建桌面快捷方式 / 桌面卡片」",
     ),
     HARMONY_OS(
         displayName = "HarmonyOS / EMUI",
@@ -148,6 +153,7 @@ internal enum class RomFamily(
         autoStartStep = "打开系统设置 → 应用和服务 → 应用启动管理 → 手动允许自启动",
         batteryStep = "在应用启动管理中开启「允许自启动、关联启动、后台活动」",
         batteryToast = "请在「应用启动管理」中关闭自动管理，开启自启动与后台活动",
+        pinWidgetStep = "在应用权限中开启「创建桌面快捷方式」",
     ),
     FLYME(
         displayName = "Flyme",
@@ -155,6 +161,7 @@ internal enum class RomFamily(
         autoStartStep = "打开手机管家 → 权限管理 → 后台管理 → 允许后台运行",
         batteryStep = "在后台管理中设为「允许后台运行」",
         batteryToast = "请在权限与后台管理中允许本应用自启动及后台运行",
+        pinWidgetStep = "在权限管理中开启「创建桌面快捷方式」",
     ),
     ZUI(
         displayName = "ZUI",
@@ -162,6 +169,7 @@ internal enum class RomFamily(
         autoStartStep = "打开安全中心 → 自启管理 → 允许本应用自启动",
         batteryStep = "在电池优化与耗电保护中设为「无限制」",
         batteryToast = "请在应用设置中允许自启动并关闭电池优化限制",
+        pinWidgetStep = "在应用权限中开启「创建桌面快捷方式」",
     ),
     ONE_UI(
         displayName = "One UI",
@@ -169,6 +177,7 @@ internal enum class RomFamily(
         autoStartStep = "打开系统设置 → 应用程序 → 选择本应用 → 电池 → 设为「不受限制」",
         batteryStep = "在应用电池设置中设为「不受限制」，避免深度休眠推迟提醒",
         batteryToast = "请在应用电池设置中将本应用设为「不受限制」",
+        pinWidgetStep = "允许从应用内直接添加小组件到桌面",
     ),
     OTHER(
         displayName = "Android",
@@ -176,6 +185,7 @@ internal enum class RomFamily(
         autoStartStep = "打开系统设置 → 应用 → 允许自启动",
         batteryStep = "在耗电管理或后台行为中，设置为完全允许后台行为",
         batteryToast = "请在电池设置中将本应用设为无限制",
+        pinWidgetStep = "在应用权限中允许创建桌面快捷方式 / 小组件卡片",
     ),
 }
 
@@ -463,6 +473,43 @@ internal fun openAppDetailsSettings(context: Context): Boolean {
         Uri.parse("package:${context.packageName}"),
     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     return runCatching { context.startActivity(details) }.isSuccess
+}
+
+/**
+ * 尝试打开系统“创建桌面卡片 / 桌面快捷方式”权限页；
+ * 不同 ROM 路径不一，若直达失败则 Toast 提示路径并跳转至本应用详情页。
+ */
+internal fun openPinWidgetSettings(context: Context) {
+    val pkg = context.packageName
+    val family = detectRomFamily()
+    val candidates = when (family) {
+        RomFamily.HYPER_OS -> listOf(
+            Intent("miui.intent.action.APP_PERM_EDITOR").putExtra("extra_pkgname", pkg),
+            Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity"))
+                .putExtra("extra_pkgname", pkg),
+            Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.permissions.AppPermissionsEditorActivity"))
+                .putExtra("extra_pkgname", pkg),
+        )
+        RomFamily.ORIGIN_OS -> listOf(
+            Intent().setComponent(ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.SoftPermissionDetailActivity"))
+                .putExtra("packagename", pkg),
+            Intent().setComponent(ComponentName("com.iqoo.secure", "com.iqoo.secure.safeguard.SoftPermissionDetailActivity"))
+                .putExtra("packagename", pkg),
+        )
+        RomFamily.FLYME -> listOf(
+            Intent("com.meizu.safe.security.SHOW_APPSEC").putExtra("packageName", pkg),
+        )
+        else -> emptyList()
+    }
+    for (intent in candidates) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(intent) }.isSuccess) return
+    }
+    Toast.makeText(context, family.pinWidgetStep, Toast.LENGTH_LONG).show()
+    if (openAppDetailsSettings(context)) return
+    runCatching {
+        context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
 }
 
 internal fun openNotificationSettings(context: Context) {

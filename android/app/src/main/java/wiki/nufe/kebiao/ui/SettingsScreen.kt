@@ -211,6 +211,14 @@ internal fun SettingsScreen(
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
             PermissionRow(
+                title = "创建卡片",
+                allowed = false,
+                statusOverride = "请确认",
+            ) {
+                openPinWidgetSettings(context)
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+            PermissionRow(
                 title = "后台运行",
                 allowed = batteryOk,
             ) {

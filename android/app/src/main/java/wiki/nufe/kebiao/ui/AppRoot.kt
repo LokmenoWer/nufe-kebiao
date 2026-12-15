@@ -468,6 +468,7 @@ internal fun AppRoot(
             onOpenExactAlarm = { openExactAlarmSettings(context) },
             onOpenPromoted = { openPromotedNotificationSettings(context) },
             onOpenAutoStart = { openAutoStartSettings(context) },
+            onOpenPinWidget = { openPinWidgetSettings(context) },
             onOpenBattery = { openBatteryOptimizationSettings(context) },
             onDismiss = { markPermissionsSeen() },
         )
