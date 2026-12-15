@@ -45,8 +45,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +57,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -86,9 +90,11 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import java.time.DayOfWeek
 import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.CancellationException
@@ -165,6 +171,7 @@ internal fun AcademicScreen(
     var enteredFromOverview by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var date by remember { mutableStateOf(initialRoomPreset.date) }
+    var showRoomDatePicker by remember { mutableStateOf(false) }
     var units by remember { mutableStateOf(initialRoomPreset.units) }
     var campus by remember { mutableIntStateOf(2) }
     var grade by remember { mutableStateOf((LocalDate.now().year - 2).toString()) }
@@ -587,15 +594,54 @@ internal fun AcademicScreen(
                                             }
                                         }
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedTextField(
-                                            value = date,
-                                            onValueChange = { date = it },
-                                            modifier = Modifier.weight(1f),
-                                            label = { Text("日期") },
-                                            singleLine = true,
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Surface(
+                                            onClick = {
+                                                haptic()
+                                                showRoomDatePicker = true
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(top = 8.dp)
+                                                .height(56.dp),
                                             shape = RoundedCornerShape(16.dp),
-                                        )
+                                            color = MaterialTheme.colorScheme.surface,
+                                            contentColor = MaterialTheme.colorScheme.onSurface,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(horizontal = 14.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(
+                                                        "日期",
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                    Text(
+                                                        formatRoomDateLabel(date),
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_chevron_right),
+                                                    contentDescription = "选择日期",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier
+                                                        .size(16.dp)
+                                                        .graphicsLayer { rotationZ = 90f },
+                                                )
+                                            }
+                                        }
                                         OutlinedTextField(
                                             value = units,
                                             onValueChange = { units = it },
@@ -898,6 +944,75 @@ internal fun AcademicScreen(
                 detailGradeAccent = null
             },
         )
+    }
+
+    if (showRoomDatePicker) {
+        RoomDatePickerDialog(
+            initialDate = date,
+            onConfirm = { picked ->
+                haptic()
+                showRoomDatePicker = false
+                if (picked != date) {
+                    date = picked
+                    reload()
+                }
+            },
+            onDismiss = {
+                haptic()
+                showRoomDatePicker = false
+            },
+        )
+    }
+}
+
+internal fun roomDateToUtcMillis(date: String): Long {
+    val parsed = runCatching { LocalDate.parse(date.trim()) }
+        .getOrElse { LocalDate.now(ZoneId.of("Asia/Shanghai")) }
+    return parsed.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+}
+
+internal fun utcMillisToRoomDate(millis: Long): String =
+    Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate().toString()
+
+internal fun formatRoomDateLabel(date: String): String {
+    val parsed = runCatching { LocalDate.parse(date.trim()) }.getOrNull() ?: return date
+    val weekday = when (parsed.dayOfWeek) {
+        DayOfWeek.MONDAY -> "周一"
+        DayOfWeek.TUESDAY -> "周二"
+        DayOfWeek.WEDNESDAY -> "周三"
+        DayOfWeek.THURSDAY -> "周四"
+        DayOfWeek.FRIDAY -> "周五"
+        DayOfWeek.SATURDAY -> "周六"
+        DayOfWeek.SUNDAY -> "周日"
+    }
+    return "${parsed.monthValue}月${parsed.dayOfMonth}日 $weekday"
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RoomDatePickerDialog(
+    initialDate: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val pickerState = rememberDatePickerState(
+        initialSelectedDateMillis = roomDateToUtcMillis(initialDate),
+    )
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val millis = pickerState.selectedDateMillis
+                    if (millis != null) onConfirm(utcMillisToRoomDate(millis)) else onDismiss()
+                },
+            ) { Text("确定") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    ) {
+        DatePicker(state = pickerState)
     }
 }
 

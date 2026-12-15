@@ -16,10 +16,13 @@ import wiki.nufe.kebiao.ui.examDetailCountdown
 import wiki.nufe.kebiao.ui.examStatusBadge
 import wiki.nufe.kebiao.ui.formatExamDate
 import wiki.nufe.kebiao.ui.formatExamTimeRange
+import wiki.nufe.kebiao.ui.formatRoomDateLabel
 import wiki.nufe.kebiao.ui.gradeBarFraction
 import wiki.nufe.kebiao.ui.recentCurrentSemesterGrades
 import wiki.nufe.kebiao.ui.resolveHubCardOrder
 import wiki.nufe.kebiao.ui.resolveRoomPreset
+import wiki.nufe.kebiao.ui.roomDateToUtcMillis
+import wiki.nufe.kebiao.ui.utcMillisToRoomDate
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZonedDateTime
@@ -349,6 +352,14 @@ class AcademicClientTest {
         assertTrue(AcademicClient.isCacheFresh("rooms:2:2026-12-15:1,2", TTL_ROOMS_MS, nowMs = 10_000L + 60_000L))
         assertFalse(AcademicClient.isCacheFresh("rooms:2:2026-12-15:1,2", TTL_ROOMS_MS, nowMs = 10_000L + TTL_ROOMS_MS))
         AcademicClient.clearCache()
+    }
+
+    @Test
+    fun roomDatePickerRoundTripsUtcMillisWithoutTimezoneShift() {
+        val millis = roomDateToUtcMillis("2026-12-15")
+        assertEquals("2026-12-15", utcMillisToRoomDate(millis))
+        assertEquals("12月15日 周二", formatRoomDateLabel("2026-12-15"))
+        assertEquals("1月1日 周五", formatRoomDateLabel("2027-01-01"))
     }
 
     @Test
