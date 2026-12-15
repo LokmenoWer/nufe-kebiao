@@ -124,7 +124,8 @@ internal fun UniversityPassCard(
     }
 
     val ticketShape = remember { TicketShape() }
-    val headerBg = if (dark) Color(0xFF1B2541) else Color(0xFF1E293B)
+    val headerBg = if (dark) Color(0xFF1D2436) else Color(0xFFF3EFE7)
+    val headerInk = if (dark) Color(0xFFCBD5E1) else Color(0xFF475569)
     val ticketBg = if (dark) Color(0xFF141926) else Color(0xFFFFFCF7)
     val stubBg = if (dark) Color(0xFF101522) else Color(0xFFF8F4EC)
     val ticketBorder = if (dark) Color(0xFF28324A) else Color(0xFFE4DDD1)
@@ -149,7 +150,7 @@ internal fun UniversityPassCard(
         border = BorderStroke(1.dp, ticketBorder),
     ) {
         Column(Modifier.fillMaxWidth()) {
-            // 1. 票头深色色带
+            // 1. 票头浅色柔光色带（不与上方课表争抢视觉重心）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -162,12 +163,12 @@ internal fun UniversityPassCard(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 1.sp,
-                    color = Color(0xFFE2E8F0),
+                    color = headerInk,
                     modifier = Modifier.weight(1f),
                 )
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = badgeColor.copy(alpha = 0.2f),
+                    color = badgeColor.copy(alpha = 0.14f),
                     contentColor = badgeColor,
                 ) {
                     Text(
@@ -178,6 +179,7 @@ internal fun UniversityPassCard(
                     )
                 }
             }
+            HorizontalDivider(color = ticketBorder.copy(alpha = 0.7f))
 
             // 2. 上半票面：起止站点 + 百分比 + 航线进度轨
             Column(
