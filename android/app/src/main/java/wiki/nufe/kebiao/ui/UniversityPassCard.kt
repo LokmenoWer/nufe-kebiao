@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -106,6 +107,7 @@ internal fun UniversityPassCard(
     onUpdateConfig: (enrollYearOverride: Int?, durationYears: Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val dark = isSystemInDarkTheme()
     val view = LocalView.current
     fun haptic() {
         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -128,7 +130,8 @@ internal fun UniversityPassCard(
     val ticketBorder = MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)
     val inkPrimary = MaterialTheme.colorScheme.onSurface
     val inkMuted = MaterialTheme.colorScheme.onSurfaceVariant
-    val accentColor = if (progress.isGraduated) SuccessGreen else MaterialTheme.colorScheme.primary
+    val routeBlue = if (dark) Color(0xFF6C8CFF) else Color(0xFF4B63E0)
+    val accentColor = if (progress.isGraduated) SuccessGreen else routeBlue
     val dashColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)
 
     Surface(
@@ -197,9 +200,8 @@ internal fun UniversityPassCard(
                     )
                     Text(
                         text = "${"%.1f".format(progress.percent)}%",
-                        fontSize = 34.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.5).sp,
+                        fontSize = 25.sp,
+                        fontWeight = FontWeight.ExtraBold,
                         color = accentColor,
                     )
                     Text(
