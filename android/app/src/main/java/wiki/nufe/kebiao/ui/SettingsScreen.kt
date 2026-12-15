@@ -17,12 +17,10 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -89,6 +87,7 @@ internal fun SettingsScreen(
     var alarmEnabled by remember { mutableStateOf(repo.alarmEnabled) }
     var minutes by remember { mutableIntStateOf(repo.remindMinutes) }
     var showWheel by remember { mutableStateOf(false) }
+    var showExamWheel by remember { mutableStateOf(false) }
 
     LaunchedEffect(focusVpn, vpnOffset) {
         if (focusVpn && vpnOffset > 0) {
@@ -234,34 +233,30 @@ internal fun SettingsScreen(
             )
             if (examReminderEnabled) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("考前提前量", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(30, 60, 90, 120).forEach { mins ->
-                            val active = examLeadMinutes == mins
-                            Surface(
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                                    examLeadMinutes = mins
-                                    repo.examRemindLeadMinutes = mins
-                                    ExamReminders.rescheduleAsync(context)
-                                },
-                                shape = RoundedCornerShape(50),
-                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            ) {
-                                Text(
-                                    "${mins}分",
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    fontSize = 12.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                )
-                            }
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            showExamWheel = true
                         }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("考前提前时间", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "提前 $examLeadMinutes 分钟",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_chevron_right),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
                 AcademicAlertSwitchRow(
                     title = "前晚 20:00 考试汇总预告",
@@ -375,6 +370,22 @@ internal fun SettingsScreen(
                 minutes = selected
                 repo.remindMinutes = selected
                 Reminders.rescheduleAsync(context)
+            },
+        )
+    }
+
+    if (showExamWheel) {
+        TimeWheelDialog(
+            initial = examLeadMinutes,
+            title = "考前提前时间",
+            subtitle = "开考前多久提醒你",
+            maxMinutes = 120,
+            onDismiss = { showExamWheel = false },
+            onConfirm = { selected ->
+                showExamWheel = false
+                examLeadMinutes = selected
+                repo.examRemindLeadMinutes = selected
+                ExamReminders.rescheduleAsync(context)
             },
         )
     }

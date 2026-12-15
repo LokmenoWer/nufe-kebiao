@@ -15,7 +15,6 @@ import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.sync.AcademicAlerts
 import wiki.nufe.kebiao.sync.ChangeAlert
 import wiki.nufe.kebiao.sync.LoginAlert
-import wiki.nufe.kebiao.ui.isColorOsLike
 
 /** 灵动显示（流体云 / 超级岛 / 原子岛 / 实况通知等）自动收起时机。 */
 enum class LiveDismissMode(val code: String, val label: String, val desc: String) {
@@ -60,24 +59,16 @@ class Repository(context: Context) {
         set(value) = prefs.edit().putBoolean("alarm_enabled", value).apply()
 
     var liveUpdateEnabled: Boolean
-        get() = prefs.getBoolean("live_update_enabled", false)
+        get() = prefs.getBoolean("live_update_enabled", true)
         set(value) = prefs.edit().putBoolean("live_update_enabled", value).apply()
 
     var liveDismissMode: LiveDismissMode
         get() = LiveDismissMode.fromCode(prefs.getString("live_dismiss_mode", null))
         set(value) = prefs.edit().putString("live_dismiss_mode", value.code).apply()
 
-    /**
-     * 是否在灵动卡片/岛展开态展示进度条：ColorOS 16 流体云无进度条时三行文字排版更干净（默认关），
-     * 其他系统（原生 Android 16、One UI、HyperOS、OriginOS 等）默认开；用户可手动切换。
-     */
+    /** 是否在灵动卡片/岛展开态展示进度条（默认开启；用户可手动切换）。 */
     var liveProgressEnabled: Boolean
-        get() {
-            if (prefs.contains("live_progress_enabled")) {
-                return prefs.getBoolean("live_progress_enabled", false)
-            }
-            return !isColorOsLike()
-        }
+        get() = prefs.getBoolean("live_progress_enabled", true)
         set(value) = prefs.edit().putBoolean("live_progress_enabled", value).apply()
 
     /** 是否启用系统 Chronometer 秒级跳动倒计时（默认关闭，按分钟刷新）。 */
@@ -120,10 +111,10 @@ class Repository(context: Context) {
         get() = prefs.getBoolean("exam_reminder_enabled", true)
         set(value) = prefs.edit().putBoolean("exam_reminder_enabled", value).apply()
 
-    /** 考前临场提醒提前量（分钟，默认 60 分钟，支持 30/60/90/120）。 */
+    /** 考前临场提醒提前量（分钟，默认 45 分钟，支持 1–120 分钟滚轮选择）。 */
     var examRemindLeadMinutes: Int
-        get() = prefs.getInt("exam_remind_lead_minutes", 60).coerceIn(15, 180)
-        set(value) = prefs.edit().putInt("exam_remind_lead_minutes", value.coerceIn(15, 180)).apply()
+        get() = prefs.getInt("exam_remind_lead_minutes", DEFAULT_EXAM_REMIND_MINUTES).coerceIn(1, 120)
+        set(value) = prefs.edit().putInt("exam_remind_lead_minutes", value.coerceIn(1, 120)).apply()
 
     /** 考前一天 20:00 晚间汇总预告开关（默认开）。 */
     var examEveReminderEnabled: Boolean
@@ -440,5 +431,6 @@ class Repository(context: Context) {
         private var cachedPayloadStatus: String = ""
         private var cachedPayloadNowMs: Long = 0L
         const val DEFAULT_REMIND_MINUTES = 20
+        const val DEFAULT_EXAM_REMIND_MINUTES = 45
     }
 }
