@@ -315,6 +315,41 @@ object AcademicAlerts {
         }
     }
 
+    internal fun postTestGradeAlert(context: Context, hideScore: Boolean) {
+        val sample = listOf(
+            AcademicEntry(
+                title = "概率论与数理统计",
+                badge = "93",
+                grade = wiki.nufe.kebiao.data.GradeMeta(
+                    courseCode = "MA201", lessonCode = "01", credits = 3.0,
+                    grade = "93", gradePoint = 4.3, passed = true, published = true,
+                ),
+            ),
+        )
+        val (title, text) = formatGradeNotification(sample, hideScore)
+        post(context, CHANNEL_GRADES, "成绩出分提醒", NotificationManager.IMPORTANCE_HIGH, ID_GRADES, title, text, MainActivity.VIEW_ACADEMIC_GRADES)
+    }
+
+    internal fun postTestExamUpdateAlert(context: Context) {
+        val sample = ExamDiff(
+            added = listOf(
+                AcademicEntry(
+                    title = "宏观经济学",
+                    subtitle = "12月22日 14:00~16:00",
+                    detail = "仙林校区 · 德经楼 · 101",
+                ),
+            ),
+        )
+        val (title, text) = formatExamNotification(sample)
+        post(context, CHANNEL_EXAMS, "考试安排更新", NotificationManager.IMPORTANCE_HIGH, ID_EXAMS, title, text, MainActivity.VIEW_ACADEMIC_EXAMS)
+    }
+
+    internal fun postTestNoticeAlert(context: Context) {
+        val sample = listOf(AcademicEntry("关于 2026-2027-1 学期期末考试安排的通知", "2026-12-15"))
+        val (title, text) = formatNoticeNotification(sample)
+        post(context, CHANNEL_NOTICES, "教务公告提醒", NotificationManager.IMPORTANCE_DEFAULT, ID_NOTICES, title, text, MainActivity.VIEW_ACADEMIC_NOTICES)
+    }
+
     fun clear(context: Context) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
         NotificationManagerCompat.from(context).apply {
