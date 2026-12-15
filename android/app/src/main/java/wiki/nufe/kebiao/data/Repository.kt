@@ -114,6 +114,21 @@ class Repository(context: Context) {
         get() = prefs.getBoolean("academic_notice_alert", false)
         set(value) = prefs.edit().putBoolean("academic_notice_alert", value).apply()
 
+    /** 考前提醒总开关（独立于上课提醒，期末停课周仍生效）。 */
+    var examReminderEnabled: Boolean
+        get() = prefs.getBoolean("exam_reminder_enabled", true)
+        set(value) = prefs.edit().putBoolean("exam_reminder_enabled", value).apply()
+
+    /** 考前临场提醒提前量（分钟，默认 60 分钟，支持 30/60/90/120）。 */
+    var examRemindLeadMinutes: Int
+        get() = prefs.getInt("exam_remind_lead_minutes", 60).coerceIn(15, 180)
+        set(value) = prefs.edit().putInt("exam_remind_lead_minutes", value.coerceIn(15, 180)).apply()
+
+    /** 考前一天 20:00 晚间汇总预告开关（默认开）。 */
+    var examEveReminderEnabled: Boolean
+        get() = prefs.getBoolean("exam_eve_reminder_enabled", true)
+        set(value) = prefs.edit().putBoolean("exam_eve_reminder_enabled", value).apply()
+
     /**
      * 小组件上下课重画用闹钟时钟：部分 ROM 上更准时，但状态栏可能显示闹钟图标。
      * 第一次读取时按当时的上课通知定初值并存下来：开着通知的本来就有闹钟图标，自动打开；

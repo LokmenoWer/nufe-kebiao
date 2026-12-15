@@ -90,7 +90,7 @@ object Reminders {
         return out.sortedBy { it.date }
     }
 
-    fun plan(payload: Payload, now: Now, lead: Int): List<Item> {
+    fun plan(payload: Payload, now: Now, lead: Int, includeNextExam: Boolean = true): List<Item> {
         if (lead <= 0) return emptyList()
         val out = mutableListOf<Item>()
         for (day in lessonDays(payload, now)) {
@@ -114,15 +114,17 @@ object Reminders {
                 )
             }
         }
-        payload.nextExam?.let { exam ->
-            val startAt = runCatching { OffsetDateTime.parse(exam.startAt).toInstant().toEpochMilli() }.getOrNull()
-            val at = startAt?.minus(lead * 60_000L)
-            if (at != null && at > now.ms) {
-                val leadText = if (lead % 60 == 0) "${lead / 60} 小时" else "$lead 分钟"
-                out += Item(atMs = at, title = "${leadText}后考试：${exam.course}",
-                    text = "${exam.time} · ${exam.campus} ${exam.room}", date = exam.startAt.take(10),
-                    start = exam.startAt.drop(11).take(5), end = exam.endAt.drop(11).take(5),
-                    name = exam.course, room = exam.room)
+        if (includeNextExam) {
+            payload.nextExam?.let { exam ->
+                val startAt = runCatching { OffsetDateTime.parse(exam.startAt).toInstant().toEpochMilli() }.getOrNull()
+                val at = startAt?.minus(lead * 60_000L)
+                if (at != null && at > now.ms) {
+                    val leadText = if (lead % 60 == 0) "${lead / 60} 小时" else "$lead 分钟"
+                    out += Item(atMs = at, title = "${leadText}后考试：${exam.course}",
+                        text = "${exam.time} · ${exam.campus} ${exam.room}", date = exam.startAt.take(10),
+                        start = exam.startAt.drop(11).take(5), end = exam.endAt.drop(11).take(5),
+                        name = exam.course, room = exam.room)
+                }
             }
         }
         return out.sortedBy { it.atMs }.take(MAX)
@@ -150,7 +152,7 @@ object Reminders {
         val repo = Repository(context)
         val snapshot = repo.cached()
         val items = if (snapshot == null || !repo.hasTimetable || !repo.alarmEnabled) emptyList()
-        else plan(snapshot.payload, Now.current(), repo.remindMinutes)
+        else plan(snapshot.payload, Now.current(), repo.remindMinutes, includeNextExam = !repo.examReminderEnabled)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val useClock = needsAlarmClock()
         val signature = buildString {
