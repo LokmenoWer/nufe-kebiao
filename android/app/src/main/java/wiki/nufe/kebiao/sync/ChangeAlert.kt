@@ -45,8 +45,7 @@ object ChangeAlert {
         runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL) }
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "调课通知", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                enableVibration(true)
-                vibrationPattern = Reminders.VIBRATION_PATTERN
+                Reminders.configureAlertChannel(this)
             },
         )
         val target = Intent(context, MainActivity::class.java)

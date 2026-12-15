@@ -91,5 +91,18 @@ class ExamRemindersTest {
         assertEquals(1, items.size)
         assertEquals(ExamReminders.Kind.BEFORE, items[0].kind)
         assertEquals("30 分钟后考试：线性代数", items[0].title)
+
+        assertEquals(
+            "15分钟后开考",
+            OemIslandExtras.formatCountdownStatus(isBeforeClass = true, remainMs = 15 * 60_000L, isExam = true),
+        )
+        assertEquals(
+            "15分钟后上课",
+            OemIslandExtras.formatCountdownStatus(isBeforeClass = true, remainMs = 15 * 60_000L, isExam = false),
+        )
+        assertEquals(
+            "正在考试",
+            OemIslandExtras.formatCapsuleShortText(isBeforeClass = false, remainMinutes = 10L, isExam = true),
+        )
     }
 }

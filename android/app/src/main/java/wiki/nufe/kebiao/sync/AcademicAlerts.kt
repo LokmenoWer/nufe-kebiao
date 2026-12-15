@@ -288,9 +288,7 @@ object AcademicAlerts {
             if (manager.getNotificationChannel(channelId) == null) {
                 manager.createNotificationChannel(
                     NotificationChannel(channelId, channelName, importance).apply {
-                        enableVibration(true)
-                        vibrationPattern = Reminders.VIBRATION_PATTERN
-                        lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                        Reminders.configureAlertChannel(this)
                     },
                 )
             }

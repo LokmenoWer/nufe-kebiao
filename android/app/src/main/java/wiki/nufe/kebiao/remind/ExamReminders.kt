@@ -213,9 +213,7 @@ object ExamReminders {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "考前提醒", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "考试前晚预告与考前临场提醒，开考时自动收起"
-                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
-                enableVibration(true)
-                vibrationPattern = Reminders.VIBRATION_PATTERN
+                Reminders.configureAlertChannel(this)
             },
         )
     }

@@ -307,15 +307,18 @@ object LiveUpdates {
         val targetMs = if (phase == Phase.BEFORE) startMs else endMs
         val remainMs = (targetMs - now).coerceAtLeast(1L)
         val remain = ((remainMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+        val isExam = item.name.startsWith("考试：")
         val status = OemIslandExtras.formatCountdownStatus(
             isBeforeClass = phase == Phase.BEFORE,
             remainMs = remainMs,
             chronometer = config.chronometer,
+            isExam = isExam,
         )
         val short = OemIslandExtras.formatCapsuleShortText(
             isBeforeClass = phase == Phase.BEFORE,
             remainMinutes = remain,
             dismissMode = config.dismissMode,
+            isExam = isExam,
         )
         val progress = OemIslandExtras.computeProgressPercent(
             remindAtMs = item.atMs,

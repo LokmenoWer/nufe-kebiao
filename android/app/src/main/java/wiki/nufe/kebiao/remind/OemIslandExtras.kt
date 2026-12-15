@@ -76,8 +76,14 @@ internal object OemIslandExtras {
         isBeforeClass: Boolean,
         remainMs: Long,
         chronometer: Boolean = false,
+        isExam: Boolean = false,
     ): String {
-        val suffix = if (isBeforeClass) "后上课" else "后下课"
+        val suffix = when {
+            isExam && isBeforeClass -> "后开考"
+            isExam -> "后结束"
+            isBeforeClass -> "后上课"
+            else -> "后下课"
+        }
         return if (chronometer) {
             val totalSeconds = ((remainMs + 950L) / 1_000L).coerceAtLeast(1L)
             val mins = totalSeconds / 60L
@@ -117,6 +123,7 @@ internal object OemIslandExtras {
         isBeforeClass: Boolean,
         remainMinutes: Long,
         dismissMode: LiveDismissMode = LiveDismissMode.FIVE_MIN_AFTER_START,
+        isExam: Boolean = false,
     ): String {
         val remain = remainMinutes.coerceAtLeast(1L)
         return if (isBeforeClass) {
@@ -124,6 +131,8 @@ internal object OemIslandExtras {
         } else {
             if (dismissMode == LiveDismissMode.UNTIL_CLASS_END) {
                 "剩 ${remain}分"
+            } else if (isExam) {
+                "正在考试"
             } else {
                 "正在上课"
             }

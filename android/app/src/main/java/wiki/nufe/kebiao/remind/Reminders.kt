@@ -130,6 +130,19 @@ object Reminders {
         return out.sortedBy { it.atMs }.take(MAX)
     }
 
+    fun configureAlertChannel(channel: NotificationChannel) {
+        if (Build.VERSION.SDK_INT < 26) return
+        channel.lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+        channel.enableVibration(true)
+        channel.vibrationPattern = VIBRATION_PATTERN
+        val soundUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+        val attrs = android.media.AudioAttributes.Builder()
+            .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        channel.setSound(soundUri, attrs)
+    }
+
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < 26) return
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -139,9 +152,7 @@ object Reminders {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "上课提醒", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "课前按设定的分钟数提醒课程、时间和教室"
-                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
-                enableVibration(true)
-                vibrationPattern = VIBRATION_PATTERN
+                configureAlertChannel(this)
             },
         )
     }

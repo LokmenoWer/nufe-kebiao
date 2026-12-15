@@ -49,8 +49,7 @@ object LoginAlert {
             manager.createNotificationChannel(
                 NotificationChannel(CHANNEL, "账号提醒", NotificationManager.IMPORTANCE_DEFAULT).apply {
                     description = "登录失效、课表停止更新时提醒"
-                    enableVibration(true)
-                    vibrationPattern = Reminders.VIBRATION_PATTERN
+                    Reminders.configureAlertChannel(this)
                 },
             )
         }
