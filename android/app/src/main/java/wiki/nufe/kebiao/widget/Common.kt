@@ -134,6 +134,12 @@ private fun widgetColor(day: Long, night: Long) =
 private val DAY_BG = Color(0xFFF6F5F2)   // 不是纯白，避免桌面太刺眼
 private val NIGHT_BG = Color(0xFF1C1C1E) // 浅黑，不跟随壁纸偏蓝
 
+/** 小组件柔和着色底色：深浅色分别与卡片底色混色，避免半透明叠加在部分桌面启动器上发灰。 */
+internal fun widgetTintBg(accent: Color): ColorProvider = ColorProvider(
+    day = mix(accent, DAY_BG, 0.88f),
+    night = mix(accent, NIGHT_BG, 0.80f),
+)
+
 /** 小组件固定配色：不跟随系统动态取色，避免 HyperOS / MIUI 用壁纸颜色把卡片染绿。 */
 internal val WidgetColors = colorProviders(
     primary = widgetColor(0xFF111111, 0xFFF5F5F7),

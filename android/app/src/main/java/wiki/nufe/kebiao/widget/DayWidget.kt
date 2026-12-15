@@ -15,8 +15,11 @@ import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
+import androidx.glance.background
 import androidx.glance.layout.Alignment
+import androidx.glance.layout.Box
 import androidx.glance.layout.Column
 import androidx.glance.layout.ColumnScope
 import androidx.glance.layout.Row
@@ -24,9 +27,11 @@ import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
+import androidx.glance.layout.padding
 import androidx.glance.layout.width
 import wiki.nufe.kebiao.data.Cancelled
 import wiki.nufe.kebiao.data.DayPlan
+import wiki.nufe.kebiao.data.EmptyKind
 import wiki.nufe.kebiao.data.Exam
 import wiki.nufe.kebiao.data.Now
 import wiki.nufe.kebiao.data.Note
@@ -126,10 +131,11 @@ private fun DayContent(context: Context, data: WidgetData) {
     val count = tomorrowList?.slots?.size ?: plan.slots.size
     val subtitle = when {
         small && count > 0 -> "还有 $count 门"
-        small -> ""
+        small -> plan.statusSummary
         count > 0 && dateText.isNotEmpty() -> "$dateText · 还有 $count 门"
         count > 0 -> "还有 $count 门"
-        else -> dateText
+        dateText.isNotEmpty() -> "$dateText · ${plan.statusSummary}"
+        else -> plan.statusSummary
     }
     WidgetRoot(onClick = openApp(context, "day")) {
         Column(modifier = GlanceModifier.fillMaxSize()) {
@@ -290,25 +296,66 @@ private fun LessonRow(context: Context, slot: Slot, date: String?, showTeacher: 
 }
 
 /**
- * 今天没有待上的课：先说清"上完了 / 本来没课 / 假期"，再给一行明天说明，
- * 最后用分隔线隔开——明天有课就直接列明天课表，没课就重点显示"下次上课"。
+ * 今天没有待上的课：先以柔和着色状态块说清场景（已下课 / 空堂 / 周末 / 停课 / 结课 / 假期），
+ * 再用分隔线自然衔接下次上课预告（统一展示日期、门数与首节开课时间）。
  */
 @Composable
 private fun ColumnScope.EmptyState(context: Context, plan: DayPlan, small: Boolean, exam: Exam?) {
-    val headlineRest = isRestMessage(plan.empty)
-    Label("⭐️ ${plan.empty}", size = if (small) 13.sp else 14.sp, bold = true, lines = 2,
-        color = if (headlineRest) solid(REST) else GlanceTheme.colors.onSurface)
-    plan.tomorrowHint?.let { hint ->
-        Spacer(GlanceModifier.height(2.dp))
-        Label(hint, size = 12.sp, lines = 1,
-            color = if (isRestMessage(hint)) solid(REST) else GlanceTheme.colors.onSurfaceVariant)
+    val accent = when (plan.emptyKind) {
+        EmptyKind.REST_WEEKDAY, EmptyKind.REST_WEEKEND, EmptyKind.HOLIDAY -> REST
+        EmptyKind.ALL_CANCELLED, EmptyKind.STALE -> WARN
+        else -> ACCENT
     }
-    if (plan.cancelled.isNotEmpty()) Label(cancelledText(plan.cancelled), size = 10.sp, color = solid(WARN), lines = 2)
+    val headlineRest = isRestMessage(plan.empty)
+    Row(
+        modifier = GlanceModifier
+            .fillMaxWidth()
+            .cornerRadius(10.dp)
+            .background(widgetTintBg(accent))
+            .padding(horizontal = 10.dp, vertical = if (small) 6.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = GlanceModifier
+                .width(3.dp)
+                .height(if (small || plan.emptySubtitle.isNullOrBlank()) 18.dp else 30.dp)
+                .cornerRadius(2.dp)
+                .background(solid(accent)),
+        ) {}
+        Spacer(GlanceModifier.width(8.dp))
+        Column(modifier = GlanceModifier.defaultWeight()) {
+            Label(
+                plan.empty,
+                size = if (small) 12.sp else 13.sp,
+                bold = true,
+                lines = if (small) 2 else 1,
+                color = if (headlineRest) solid(REST) else GlanceTheme.colors.onSurface,
+            )
+            if (!small) {
+                plan.emptySubtitle?.takeIf { it.isNotBlank() }?.let { sub ->
+                    Spacer(GlanceModifier.height(1.dp))
+                    Label(sub, size = 10.sp, lines = 1, color = GlanceTheme.colors.onSurfaceVariant)
+                }
+            }
+        }
+    }
+    val shownCancelled = if (plan.emptyKind == EmptyKind.ALL_CANCELLED) {
+        plan.day?.cancelled.orEmpty()
+    } else {
+        plan.cancelled
+    }
+    if (shownCancelled.isNotEmpty()) {
+        Spacer(GlanceModifier.height(4.dp))
+        Label(cancelledText(shownCancelled), size = 10.sp, color = solid(WARN), lines = 2)
+    }
     if (exam != null) {
         Spacer(GlanceModifier.height(6.dp))
         WidgetDivider()
-        Label("${exam.type} · ${exam.course}", size = 12.sp, bold = true, color = solid(WARN), lines = 2)
-        Label("${exam.time} · ${exam.campus} ${exam.room}", size = 10.sp, color = GlanceTheme.colors.onSurfaceVariant, lines = 2)
+        Spacer(GlanceModifier.height(4.dp))
+        Column(modifier = GlanceModifier.fillMaxWidth()) {
+            Label("${exam.type} · ${exam.course}", size = 12.sp, bold = true, color = solid(WARN), lines = 1)
+            Label("${exam.time} · ${exam.campus} ${exam.room}", size = 10.sp, color = GlanceTheme.colors.onSurfaceVariant, lines = 1)
+        }
     }
     val preview = plan.preview ?: return
     val first = preview.slots.firstOrNull()?.lesson ?: return
@@ -316,28 +363,32 @@ private fun ColumnScope.EmptyState(context: Context, plan: DayPlan, small: Boole
     WidgetDivider()
     Spacer(GlanceModifier.height(6.dp))
     if (small) {
-        if (plan.showPreviewTitle) {
-            // 把第一节时间并进“下次上课”这行，允许换行，避免 2×2 下被截断。
-            Label("${preview.title} ${first.start}", size = 11.sp, bold = true, color = GlanceTheme.colors.primary, lines = 2)
+        Column(modifier = GlanceModifier.fillMaxWidth()) {
+            Label("${preview.title} · ${first.start}", size = 10.sp, bold = true, color = solid(ACCENT), lines = 1)
             Spacer(GlanceModifier.height(2.dp))
             Label(first.name, size = 13.sp, bold = true, lines = 2, color = chipText(first.color))
-        } else {
-            Label("${first.start} · ${first.name}", size = 13.sp, bold = true, lines = 2, color = chipText(first.color))
+            if (preview.slots.size > 1) {
+                Label("共 ${preview.slots.size} 门课", size = 10.sp, color = GlanceTheme.colors.onSurfaceVariant)
+            }
         }
-        if (preview.slots.size > 1) Label("共 ${preview.slots.size} 节", size = 10.sp, color = GlanceTheme.colors.onSurfaceVariant)
         return
     }
-    // showPreviewTitle：这是"下次上课"（以后某天），标题 + 第一节时间放大、用主色，明确不是明天。
-    if (plan.showPreviewTitle) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Label(preview.title, size = 12.sp, bold = true, color = GlanceTheme.colors.primary)
-            Spacer(GlanceModifier.width(8.dp))
-            Label(first.start, size = 18.sp, bold = true, color = GlanceTheme.colors.primary)
-        }
-        Spacer(GlanceModifier.height(4.dp))
+    Row(
+        modifier = GlanceModifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Label(
+            "${preview.title} · ${preview.slots.size} 门",
+            size = 11.sp,
+            bold = true,
+            color = GlanceTheme.colors.onSurfaceVariant,
+            modifier = GlanceModifier.defaultWeight(),
+        )
+        Label("首节 ${first.start}", size = 11.sp, bold = true, color = solid(ACCENT))
     }
+    Spacer(GlanceModifier.height(4.dp))
     val size = LocalSize.current
-    val room = ((size.height.value - PADDING.value * 2 - HEADER_H - 50) / ROW_H).toInt()
+    val room = ((size.height.value - PADDING.value * 2 - HEADER_H - 76) / ROW_H).toInt()
     val count = maxOf(1, room)
     Column(modifier = GlanceModifier.fillMaxWidth().clickable(openApp(context, "day"))) {
         for (slot in preview.slots.take(count)) {
