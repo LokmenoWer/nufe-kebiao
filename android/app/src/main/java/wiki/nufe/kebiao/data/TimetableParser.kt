@@ -10,7 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
-internal data class SemesterOption(val id: Int, val name: String)
+data class SemesterOption(val id: Int, val name: String)
 
 /** Local, deterministic equivalent of jwxt.normalize / widget.build. No I/O or Android APIs.
  *
@@ -178,7 +178,7 @@ object TimetableParser {
         val today = now.toLocalDate()
         val all = occurrences(activities, monday)
         val byDate = all.groupBy { it.date }
-        val colors = colors(activities.map { it.name })
+        val colors = courseColors(activities.map { it.name })
         val changes = recent(timetable.optJSONArray("changes"), sid, Math.floorDiv(nowMs, 1000))
         val days = mutableMapOf<LocalDate, JSONObject>()
         fun day(target: LocalDate): JSONObject = days.getOrPut(target) {
@@ -547,7 +547,7 @@ object TimetableParser {
         return "$old → $new"
     }
 
-    private fun colors(names: List<String>): Map<String, String> {
+    internal fun courseColors(names: List<String>): Map<String, String> {
         val used = mutableSetOf<Int>()
         return names.distinct().sorted().associateWith { name ->
             var h = 2166136261L

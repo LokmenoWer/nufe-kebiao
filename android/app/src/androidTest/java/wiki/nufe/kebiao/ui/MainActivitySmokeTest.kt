@@ -59,7 +59,7 @@ class MainActivitySmokeTest {
 
     @Test
     fun mainTabsSettingsBackAboutPrivacyAndFeedback() {
-        compose.onNodeWithText("学习").assertIsDisplayed().performClick()
+        compose.onNodeWithText("学业").assertIsDisplayed().performClick()
         compose.onNodeWithText("登录学校账号后可读取考试、成绩和更多教务数据。").assertIsDisplayed()
 
         compose.onNodeWithText("抢课").performClick()
