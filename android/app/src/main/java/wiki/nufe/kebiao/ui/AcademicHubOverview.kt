@@ -134,7 +134,7 @@ internal data class BuildingRoomCount(val building: String, val count: Int)
 internal fun aggregateRoomsByBuilding(items: List<AcademicEntry>): List<BuildingRoomCount> {
     val counts = linkedMapOf<String, Int>()
     items.forEach { entry ->
-        val parts = entry.subtitle.split('·').map { it.trim() }.filter { it.isNotEmpty() }
+        val parts = entry.subtitle.split('·').map { it.trim() }.filter { it.isNotEmpty() && !it.endsWith("层") }
         val building = when {
             parts.size >= 2 -> parts[1]
             parts.size == 1 -> parts[0]

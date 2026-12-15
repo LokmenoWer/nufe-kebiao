@@ -223,4 +223,33 @@ class AcademicClientHttpTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun freeRoomsOmitsJsonNullFieldsInsteadOfRenderingNullLiterals() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setBody("""
+                {"roomList":[
+                  {"nameZh":"德经楼204","floor":2,"seatsForLesson":120,"remark":null,
+                   "building":{"nameZh":"德经楼","campus":{"nameZh":"仙林校区"}}},
+                  {"nameZh":"德业楼101","floor":null,"seatsForLesson":0,"remark":"null",
+                   "building":{"nameZh":"德业楼","campus":null}}
+                ]}
+            """.trimIndent()))
+            val client = AcademicClient(SchoolCookieJar(), "emulator-test", server.url("/"), allowed = { true })
+
+            val result = client.freeRooms("2026-12-15", listOf(5, 6), 2)
+            assertEquals(2, result.items.size)
+            assertEquals("仙林校区 · 德经楼 · 2 层", result.items[0].subtitle)
+            assertEquals("", result.items[0].detail)
+            assertEquals("120 座", result.items[0].badge)
+
+            assertEquals("德业楼", result.items[1].subtitle)
+            assertEquals("", result.items[1].detail)
+            assertEquals("", result.items[1].badge)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

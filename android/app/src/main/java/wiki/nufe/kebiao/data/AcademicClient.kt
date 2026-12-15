@@ -368,12 +368,26 @@ class AcademicClient(
         val body = JSONObject(postJson("/student/ws/room-borrow/free-list", payload))
         val rooms = body.optJSONArray("roomList") ?: throw IOException("空闲教室格式异常")
         val items = mutableListOf<AcademicEntry>()
+        fun JSONObject.cleanOpt(key: String): String =
+            if (isNull(key)) "" else optString(key).trim().let { if (it.equals("null", ignoreCase = true)) "" else it }
         for (i in 0 until rooms.length()) {
             val room = rooms.optJSONObject(i) ?: continue
             val building = room.optJSONObject("building") ?: JSONObject()
-            items += AcademicEntry(room.optString("nameZh"),
-                "${building.optJSONObject("campus")?.optString("nameZh")} · ${building.optString("nameZh")} · ${room.optInt("floor")} 层",
-                room.optString("remark"), "${room.optInt("seatsForLesson")} 座")
+            val campusName = building.optJSONObject("campus")?.cleanOpt("nameZh").orEmpty()
+            val buildingName = building.cleanOpt("nameZh")
+            val floor = if (room.isNull("floor")) 0 else room.optInt("floor", 0)
+            val floorText = if (floor > 0) "$floor 层" else ""
+            val subtitle = listOf(campusName, buildingName, floorText)
+                .filter(String::isNotBlank)
+                .joinToString(" · ")
+            val seats = if (room.isNull("seatsForLesson")) 0 else room.optInt("seatsForLesson", 0)
+            val badge = if (seats > 0) "$seats 座" else ""
+            items += AcademicEntry(
+                title = room.cleanOpt("nameZh").ifBlank { room.cleanOpt("code") },
+                subtitle = subtitle,
+                detail = room.cleanOpt("remark"),
+                badge = badge,
+            )
         }
         return AcademicResult(items, "$date · 第 ${units.joinToString("、")} 节 · ${items.size} 间")
     }
