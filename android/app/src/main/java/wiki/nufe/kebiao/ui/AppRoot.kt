@@ -100,6 +100,7 @@ internal fun AppRoot(
     var hostingVersion by remember { mutableIntStateOf(0) }
     var minePage by remember { mutableStateOf(MinePage.Main) }
     var selectionCreating by remember { mutableStateOf(false) }
+    var academicInSubpage by remember { mutableStateOf(false) }
     var notificationsOk by remember { mutableStateOf(Reminders.canNotify(context)) }
     var exactOk by remember {
         mutableStateOf(Build.VERSION.SDK_INT < 31 || exactAlarms?.canScheduleExactAlarms() == true)
@@ -374,7 +375,12 @@ internal fun AppRoot(
                             rhythmClock12h = rhythmClock12h,
                         )
                         Tab.Academic -> EnterUp {
-                            AcademicScreen(repo = repo, needsLogin = needsLogin, onLogin = ::openSchoolLogin)
+                            AcademicScreen(
+                                repo = repo,
+                                needsLogin = needsLogin,
+                                onLogin = ::openSchoolLogin,
+                                onSubpageChange = { academicInSubpage = it },
+                            )
                         }
                         Tab.CourseSelection -> EnterUp {
                             CourseSelectionScreen(
@@ -438,7 +444,10 @@ internal fun AppRoot(
                         }
                     }
                 }
-                if (!(tab == Tab.Mine && minePage != MinePage.Main) && !(tab == Tab.CourseSelection && selectionCreating)) {
+                if (!(tab == Tab.Mine && minePage != MinePage.Main) &&
+                    !(tab == Tab.CourseSelection && selectionCreating) &&
+                    !(tab == Tab.Academic && academicInSubpage)
+                ) {
                     GlassNav(
                         tab,
                         { next ->

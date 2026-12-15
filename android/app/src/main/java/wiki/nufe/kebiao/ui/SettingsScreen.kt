@@ -1,7 +1,9 @@
 package wiki.nufe.kebiao.ui
 
 import android.os.Build
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -19,6 +22,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,6 +37,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -61,11 +66,14 @@ internal fun SettingsScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val density = LocalDensity.current
     val scroll = rememberScrollState()
     var vpnOffset by remember { mutableIntStateOf(0) }
     val hostingState = remember(hostingVersion) { Hosting.state(context) }
     val liveName = liveUpdateName()
+    var defaultAcademicKey by remember { mutableStateOf(repo.defaultAcademicModule) }
+    var showDefaultModulePicker by remember { mutableStateOf(false) }
     var liveUpdate by remember { mutableStateOf(repo.liveUpdateEnabled) }
     var alarmEnabled by remember { mutableStateOf(repo.alarmEnabled) }
     var minutes by remember { mutableIntStateOf(repo.remindMinutes) }
@@ -129,6 +137,35 @@ internal fun SettingsScreen(
                     secondLabel = "24 小时",
                     selectedIndex = if (rhythmClock12h) 0 else 1,
                     onSelect = { index -> onRhythmClockChange(index == 0) },
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        SectionCard {
+            Text("学业Hub", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        showDefaultModulePicker = true
+                    }
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("默认进入功能", fontSize = 14.sp, modifier = Modifier.weight(1f))
+                Text(
+                    if (defaultAcademicKey == "Overview") "总览" else AcademicModule.fromName(defaultAcademicKey).label,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }
@@ -232,6 +269,59 @@ internal fun SettingsScreen(
                 Reminders.rescheduleAsync(context)
             },
         )
+    }
+
+    if (showDefaultModulePicker) {
+        PopupCard(onDismissRequest = { showDefaultModulePicker = false }) {
+            Text(
+                "学业Hub 默认功能",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                val pickerOptions = listOf("Overview" to "总览（默认）") + AcademicModule.entries.map { it.name to it.label }
+                pickerOptions.forEachIndexed { idx, (key, label) ->
+                    if (idx > 0) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    }
+                    val selected = key == defaultAcademicKey
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                defaultAcademicKey = key
+                                repo.defaultAcademicModule = key
+                                showDefaultModulePicker = false
+                            }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            label,
+                            modifier = Modifier.weight(1f),
+                            fontSize = 15.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (selected) {
+                            Text("✓", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { showDefaultModulePicker = false }) { Text("关闭") }
+            }
+        }
     }
 }
 

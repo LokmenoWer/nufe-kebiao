@@ -88,6 +88,11 @@ class Repository(context: Context) {
         get() = prefs.getBoolean(KEY_RHYTHM_12H, true)
         set(value) = prefs.edit().putBoolean(KEY_RHYTHM_12H, value).apply()
 
+    /** “学业Hub”默认进入页（"Overview" 为总览页，或对应 AcademicModule.name）。 */
+    var defaultAcademicModule: String
+        get() = prefs.getString("default_academic_module", "Overview") ?: "Overview"
+        set(value) = prefs.edit().putString("default_academic_module", value).apply()
+
     /**
      * 小组件上下课重画用闹钟时钟：部分 ROM 上更准时，但状态栏可能显示闹钟图标。
      * 第一次读取时按当时的上课通知定初值并存下来：开着通知的本来就有闹钟图标，自动打开；
@@ -315,6 +320,8 @@ class Repository(context: Context) {
         // 与 fetch 同理：解析/导入期间被清除就不写回，避免复活旧数据与登录态。
         if (!saveTimetable(timetable, epoch)) throw SchoolPageException("本机数据已清除，请重新登录后再导入")
         session.save(jar.serialize())
+        AcademicClient.clearCache()
+        AcademicHubCache.clear(app)
         // 只有真取到学校凭据才算登录成功；抓到空 jar 时保持需登录，别让 App 以为已连上。
         prefs.edit().putString("school_user_agent", agent).putBoolean("needs_login", !jar.hasSession)
             .putBoolean("local_offline", false).remove("local_error").remove("change_alert_at").remove(ChangeAlert.PREF_SIGNATURE).apply()
@@ -375,6 +382,8 @@ class Repository(context: Context) {
         }
         LoginAlert.clear(app)
         ChangeAlert.clear(app)
+        AcademicClient.clearCache()
+        AcademicHubCache.clear(app)
     }
 
     companion object {

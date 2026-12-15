@@ -15,6 +15,32 @@ import java.time.OffsetDateTime
 import java.util.concurrent.TimeUnit
 import wiki.nufe.kebiao.diag.Diag
 
+data class ExamMeta(
+    val time: String,
+    val campus: String,
+    val building: String,
+    val room: String,
+    val type: String,
+    val status: String,
+    val startAt: String?,
+    val endAt: String?,
+    val semester: String = "",
+)
+
+data class GradeMeta(
+    val courseCode: String,
+    val lessonCode: String,
+    val credits: Double,
+    val grade: String,
+    val gradePoint: Double?,
+    val passed: Boolean,
+    val published: Boolean,
+    val courseType: String = "",
+    val courseProperty: String = "",
+    val compulsory: Boolean? = null,
+    val semester: String = "",
+)
+
 data class AcademicEntry(
     val title: String,
     val subtitle: String = "",
@@ -22,18 +48,37 @@ data class AcademicEntry(
     val badge: String = "",
     val id: Int? = null,
     val finished: Boolean = false,
+    val exam: ExamMeta? = null,
+    val grade: GradeMeta? = null,
 )
 
 data class AcademicGroup(
     val title: String,
     val subtitle: String,
     val items: List<AcademicEntry>,
+    val isCurrent: Boolean = false,
+)
+
+data class ProgramSummary(
+    val passedCredits: Double,
+    val inProgressCredits: Double,
+    val requiredCredits: Double,
+    val passedCount: Int,
+    val takingCount: Int,
+    val failedCount: Int,
+    val unrepairedCount: Int,
 )
 
 data class AcademicResult(
     val items: List<AcademicEntry>,
     val summary: String = "",
     val groups: List<AcademicGroup> = emptyList(),
+    val semesters: List<SemesterOption> = emptyList(),
+    val selectedSemesterId: Int? = null,
+    val currentSemesterId: Int? = null,
+    val programSummary: ProgramSummary? = null,
+    val weightedGpa: Double? = null,
+    val unreadNotices: Int = 0,
 )
 
 internal data class SemesterRange(
@@ -208,8 +253,11 @@ class AcademicClient(
         val ranges = runCatching { semesterRanges() }
             .onFailure { Diag.w("semester catalog failed: ${it.javaClass.simpleName}") }
             .getOrDefault(emptyList())
+        val today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"))
+        val currentSemesterId = runCatching { TimetableParser.semesterId(coursePage().body) }.getOrNull()
+            ?: ranges.firstOrNull { !today.isBefore(it.startDate) && !today.isAfter(it.endDate) }?.semesterId
         val upcoming = exams.count { !it.finished }
-        return AcademicResult(items, "共 ${items.size} 场考试 · 未结束 $upcoming 场", groupExams(exams, ranges))
+        return AcademicResult(items, "本学期待考 $upcoming 场", groupExams(exams, ranges, currentSemesterId))
     }
 
     /** 供本机小组件使用的最小考试事件；不含学生或座位图数据。 */
@@ -218,9 +266,10 @@ class AcademicClient(
         return selectNextExam(parseExams(html), OffsetDateTime.now())
     }
 
-    fun grades(): AcademicResult {
+    fun grades(semesterId: Int? = null): AcademicResult {
         val id = featureIdentity("/student/for-std/grade/sheet")
-        val body = JSONObject(json("/student/for-std/grade/sheet/info/${id.personId}?semester=${id.semesterId}"))
+        val targetSemester = semesterId ?: id.semesterId
+        val body = JSONObject(json("/student/for-std/grade/sheet/info/${id.personId}?semester=$targetSemester"))
         val groups = body.optJSONObject("semesterId2studentGrades") ?: throw IOException("成绩格式异常")
         val items = mutableListOf<AcademicEntry>()
         var creditSum = 0.0
@@ -231,20 +280,64 @@ class AcademicClient(
                 val row = rows.optJSONObject(i) ?: continue
                 val credits = row.optDouble("credits", 0.0)
                 val gp = row.optDouble("gp", Double.NaN)
-                if (row.optBoolean("published") && !gp.isNaN() && credits > 0) {
+                val published = row.optBoolean("published")
+                val passed = row.optBoolean("passed")
+                if (published && !gp.isNaN() && credits > 0) {
                     creditSum += credits
                     gpSum += credits * gp
                 }
+                fun optClean(k: String) = if (row.isNull(k)) "" else row.optString(k).trim().let { if (it == "null") "" else it }
+                val courseCode = optClean("courseCode")
+                val lessonCode = optClean("lessonCode")
+                val gaGrade = optClean("gaGrade")
+                val badge = if (published) gaGrade.ifEmpty { "已发布" } else "未发布"
                 items += AcademicEntry(
-                    row.optString("courseName"),
-                    "${row.optString("courseCode")} · ${row.optString("lessonCode")}",
-                    "$credits 学分 · ${if (row.optBoolean("passed")) "通过" else "未通过"}",
-                    if (row.optBoolean("published")) row.optString("gaGrade") else "未发布",
+                    title = optClean("courseName").ifEmpty { row.optString("courseName") },
+                    subtitle = listOf(courseCode, lessonCode).filter(String::isNotEmpty).joinToString(" · "),
+                    detail = "$credits 学分 · ${if (!published) "成绩未发布" else if (passed) "通过" else "未通过"}",
+                    badge = badge,
+                    grade = GradeMeta(
+                        courseCode = courseCode,
+                        lessonCode = lessonCode,
+                        credits = credits,
+                        grade = gaGrade,
+                        gradePoint = gp.takeUnless { it.isNaN() },
+                        passed = passed,
+                        published = published,
+                        courseType = optClean("courseType"),
+                        courseProperty = optClean("courseProperty"),
+                        compulsory = if (row.has("compulsory") && !row.isNull("compulsory")) row.optBoolean("compulsory") else null,
+                        semester = optClean("semesterName"),
+                    ),
                 )
             }
         }
-        val gpText = if (creditSum > 0) " · 加权绩点 ${"%.2f".format(gpSum / creditSum)}" else ""
-        return AcademicResult(items, "${items.size} 门$gpText")
+        val semesterOptions = id.semesters
+            .filter { it.id in 1..id.semesterId }
+            .sortedByDescending { it.id }
+            .ifEmpty { listOf(SemesterOption(id.semesterId, id.semesterId.toString())) }
+        val weightedGpa = if (creditSum > 0) gpSum / creditSum else null
+        val gpText = if (weightedGpa != null) " · 加权绩点 ${"%.2f".format(weightedGpa)}" else ""
+        return AcademicResult(
+            items = items,
+            summary = "${items.size} 门$gpText",
+            semesters = semesterOptions,
+            selectedSemesterId = targetSemester,
+            currentSemesterId = id.semesterId,
+            weightedGpa = weightedGpa,
+        )
+    }
+
+    /** 优先当前学期成绩；若当前学期尚无已发布成绩，自动回退到最近一个有已发布成绩的学期（最多回看 3 个学期）。 */
+    fun latestGrades(): AcademicResult {
+        val current = grades(null)
+        if (current.items.any { it.grade?.published == true }) return current
+        val earlier = current.semesters.filter { it.id != current.selectedSemesterId }.take(3)
+        for (option in earlier) {
+            val candidate = runCatching { grades(option.id) }.getOrNull() ?: continue
+            if (candidate.items.any { it.grade?.published == true }) return candidate
+        }
+        return current
     }
 
     fun notices(): AcademicResult {
@@ -262,7 +355,8 @@ class AcademicClient(
             val row = alertRows.optJSONObject(i) ?: continue
             items += AcademicEntry(row.optString("item", "消息提醒"), row.optString("createDateTime"), row.optString("content"), "消息")
         }
-        return AcademicResult(items, "${items.count { it.badge == "未读" }} 条未读")
+        val unread = items.count { it.badge == "未读" }
+        return AcademicResult(items, "$unread 条未读", unreadNotices = unread)
     }
 
     fun freeRooms(date: String, units: List<Int>, campus: Int): AcademicResult {
@@ -304,8 +398,31 @@ class AcademicClient(
             }
         }
         val summary = model.optJSONObject("completionSummary") ?: JSONObject()
-        val text = "已完成 ${counts["PASSED"]} 门 · 未通过 ${counts["FAILED"]} 门\n在修 ${counts["TAKING"]} 门 · 未修 ${counts["UNREPAIRED"]} 门\n已完成学分 ${summary.optDouble("passedCredits")} · 在修学分 ${inProgressCredits(model)}"
-        return AcademicResult(items, text)
+        val passedCredits = summary.optDouble("passedCredits", 0.0).takeUnless { it.isNaN() } ?: 0.0
+        val recognizedCredits = summary.optDouble("recognizedCredits", 0.0).takeUnless { it.isNaN() } ?: 0.0
+        val skipCredits = summary.optDouble("skipCredits", 0.0).takeUnless { it.isNaN() } ?: 0.0
+        val failedCredits = summary.optDouble("failedCredits", 0.0).takeUnless { it.isNaN() } ?: 0.0
+        val earnedCredits = passedCredits + recognizedCredits + skipCredits
+        val inProg = inProgressCredits(model)
+        val explicitRequired = listOf("requireCredits", "requiredCredits", "planCredits", "totalCredits")
+            .map { summary.optDouble(it, Double.NaN) }
+            .firstOrNull { !it.isNaN() && it > 0.0 }
+        val derivedRequired = when {
+            explicitRequired != null -> explicitRequired
+            failedCredits > 0.0 -> earnedCredits + failedCredits
+            else -> maxOf(earnedCredits + inProg, 0.0)
+        }
+        val progSummary = ProgramSummary(
+            passedCredits = earnedCredits,
+            inProgressCredits = inProg,
+            requiredCredits = derivedRequired,
+            passedCount = counts["PASSED"] ?: 0,
+            takingCount = counts["TAKING"] ?: 0,
+            failedCount = counts["FAILED"] ?: 0,
+            unrepairedCount = counts["UNREPAIRED"] ?: 0,
+        )
+        val text = "已完成 ${progSummary.passedCount} 门 · 未通过 ${progSummary.failedCount} 门\n在修 ${progSummary.takingCount} 门 · 未修 ${progSummary.unrepairedCount} 门\n已完成学分 ${"%.1f".format(earnedCredits)} · 在修学分 ${"%.1f".format(inProg)}"
+        return AcademicResult(items, text, programSummary = progSummary)
     }
 
     fun lessons(query: String = ""): AcademicResult {
@@ -415,6 +532,18 @@ class AcademicClient(
         private val EXAM_TIME_PARTS = Regex("(\\d{4}-\\d{2}-\\d{2}) (\\d{2}:\\d{2})~(\\d{2}:\\d{2})")
         private val EXAM_FINISHED = Regex("data-finished\\s*=\\s*[\"']true[\"']")
         private val semesterRangeCache = java.util.concurrent.ConcurrentHashMap<Int, SemesterRange>()
+        private val resultCache = java.util.concurrent.ConcurrentHashMap<String, AcademicResult>()
+
+        internal fun cachedResult(key: String): AcademicResult? = resultCache[key]
+
+        internal fun putCachedResult(key: String, value: AcademicResult) {
+            resultCache[key] = value
+        }
+
+        fun clearCache() {
+            resultCache.clear()
+            semesterRangeCache.clear()
+        }
         private val profileAllowed = setOf("姓名", "学号", "年级", "学历层次", "学生类别", "专业院系", "专业", "专业方向", "行政班")
 
         internal fun profileFields(html: String): List<AcademicEntry> {
@@ -482,16 +611,31 @@ class AcademicClient(
             return SemesterRange(option.id, option.name.ifBlank { option.id.toString() }, start, end)
         }
 
-        internal fun examEntry(exam: ParsedExam) = AcademicEntry(
+        internal fun examEntry(exam: ParsedExam, semester: String = "") = AcademicEntry(
             title = exam.course,
             subtitle = exam.time,
             detail = listOf(exam.campus, exam.building, exam.room).filter(String::isNotBlank).joinToString(" · "),
             badge = exam.type.ifBlank { exam.status },
             finished = exam.finished,
+            exam = ExamMeta(
+                time = exam.time,
+                campus = exam.campus,
+                building = exam.building,
+                room = exam.room,
+                type = exam.type,
+                status = exam.status,
+                startAt = exam.startAt,
+                endAt = exam.endAt,
+                semester = semester,
+            ),
         )
 
-        /** 与网页一致：学期按开始日期倒序，边界日期计入学期，范围外记录单独保留。 */
-        internal fun groupExams(exams: List<ParsedExam>, ranges: List<SemesterRange>): List<AcademicGroup> {
+        /** 与网页一致：学期按开始日期倒序，边界日期计入学期，当前学期即使暂无考试也保留，范围外记录单独保留。 */
+        internal fun groupExams(
+            exams: List<ParsedExam>,
+            ranges: List<SemesterRange>,
+            currentSemesterId: Int? = null,
+        ): List<AcademicGroup> {
             val ordered = ranges.sortedWith(compareBy<SemesterRange>({ it.startDate }, { it.semesterId }).reversed())
             val grouped = ordered.map { it to mutableListOf<ParsedExam>() }
             val ungrouped = mutableListOf<ParsedExam>()
@@ -504,8 +648,11 @@ class AcademicClient(
             }
             val result = mutableListOf<AcademicGroup>()
             grouped.forEach { (range, rows) ->
-                if (rows.isNotEmpty()) result += AcademicGroup(
-                    range.semesterName, "${range.startDate} 至 ${range.endDate}", rows.map { examEntry(it) },
+                val isCurrent = currentSemesterId != null && range.semesterId == currentSemesterId
+                if (rows.isNotEmpty() || isCurrent) result += AcademicGroup(
+                    range.semesterName, "${range.startDate} 至 ${range.endDate}",
+                    rows.map { examEntry(it, range.semesterName) },
+                    isCurrent = isCurrent,
                 )
             }
             if (ungrouped.isNotEmpty()) result += AcademicGroup(
