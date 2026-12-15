@@ -95,6 +95,7 @@ import wiki.nufe.kebiao.data.Lesson
 import wiki.nufe.kebiao.data.Note
 import wiki.nufe.kebiao.data.Now
 import wiki.nufe.kebiao.data.AppUpdate
+import wiki.nufe.kebiao.data.Profile
 import wiki.nufe.kebiao.data.Slot
 import wiki.nufe.kebiao.data.Snapshot
 import wiki.nufe.kebiao.data.TimetableChange
@@ -103,6 +104,8 @@ import wiki.nufe.kebiao.data.Tone
 import wiki.nufe.kebiao.data.WEEKDAY
 import wiki.nufe.kebiao.data.annotate
 import wiki.nufe.kebiao.data.buildTodayPlan
+import wiki.nufe.kebiao.data.computeUniversityProgress
+import wiki.nufe.kebiao.data.inferEnrollYear
 import wiki.nufe.kebiao.data.isRestMessage
 import wiki.nufe.kebiao.data.headerNote
 import wiki.nufe.kebiao.data.lessonMs
@@ -257,6 +260,10 @@ internal fun HomeScreen(
     viewPulse: Int = 0,
     onViewConsumed: () -> Unit = {},
     rhythmClock12h: Boolean = true,
+    profile: Profile? = null,
+    universityEnrollYear: Int? = null,
+    universityDurationYears: Int = 4,
+    onUpdateUniversityConfig: (enrollYearOverride: Int?, durationYears: Int) -> Unit = { _, _ -> },
 ) {
     var now by remember { mutableStateOf(Now.current()) }
     var jumpWeek by remember { mutableStateOf<Int?>(null) }
@@ -335,6 +342,27 @@ internal fun HomeScreen(
                     modifier = Modifier.width(72.dp).fillMaxHeight(),
                 )
             }
+        }
+        Spacer(Modifier.height(14.dp))
+        val semesterName = snapshot?.payload?.semester
+        val inferredEnrollYear = remember(profile?.student?.code, semesterName, now.date) {
+            inferEnrollYear(profile?.student?.code, semesterName)
+        }
+        val activeEnrollYear = universityEnrollYear ?: inferredEnrollYear
+        val universityProgress = remember(activeEnrollYear, universityDurationYears, semesterName, now.date) {
+            computeUniversityProgress(
+                enrollYear = activeEnrollYear,
+                durationYears = universityDurationYears,
+                semester = semesterName,
+            )
+        }
+        EnterUp(delayMillis = 120) {
+            UniversityPassCard(
+                progress = universityProgress,
+                isManualEnrollYear = universityEnrollYear != null,
+                inferredEnrollYear = inferredEnrollYear,
+                onUpdateConfig = onUpdateUniversityConfig,
+            )
         }
         Spacer(Modifier.height(110.dp))
     }
