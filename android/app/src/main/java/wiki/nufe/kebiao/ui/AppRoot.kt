@@ -102,6 +102,8 @@ internal fun AppRoot(
     var minePage by remember { mutableStateOf(MinePage.Main) }
     var selectionCreating by remember { mutableStateOf(false) }
     var academicInSubpage by remember { mutableStateOf(false) }
+    var academicDeepLink by remember { mutableStateOf<AcademicModule?>(null) }
+    var academicDeepLinkPulse by remember { mutableIntStateOf(0) }
     var notificationsOk by remember { mutableStateOf(Reminders.canNotify(context)) }
     var exactOk by remember {
         mutableStateOf(Build.VERSION.SDK_INT < 31 || exactAlarms?.canScheduleExactAlarms() == true)
@@ -323,6 +325,19 @@ internal fun AppRoot(
         val view = widgetView ?: return@LaunchedEffect
         consumeWidgetView()
         minePage = MinePage.Main
+        val academicTarget = when (view) {
+            MainActivity.VIEW_ACADEMIC_GRADES -> AcademicModule.Grades
+            MainActivity.VIEW_ACADEMIC_EXAMS -> AcademicModule.Exams
+            MainActivity.VIEW_ACADEMIC_NOTICES -> AcademicModule.Notices
+            else -> null
+        }
+        if (academicTarget != null) {
+            tab = Tab.Academic
+            academicDeepLink = academicTarget
+            academicDeepLinkPulse++
+            pagePulse++
+            return@LaunchedEffect
+        }
         tab = Tab.Timetable
         if (view == MainActivity.VIEW_CHANGES) {
             // 通知是用户显式要求查看详情；即使此前关过卡片，这次也必须重新展示当前明细。
@@ -385,6 +400,8 @@ internal fun AppRoot(
                                 repo = repo,
                                 needsLogin = needsLogin,
                                 onLogin = ::openSchoolLogin,
+                                deepLinkModule = academicDeepLink,
+                                deepLinkPulse = academicDeepLinkPulse,
                                 onSubpageChange = { academicInSubpage = it },
                             )
                         }

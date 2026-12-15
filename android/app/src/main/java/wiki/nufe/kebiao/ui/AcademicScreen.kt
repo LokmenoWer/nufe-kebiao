@@ -155,6 +155,8 @@ internal fun AcademicScreen(
     repo: Repository,
     needsLogin: Boolean,
     onLogin: () -> Unit,
+    deepLinkModule: AcademicModule? = null,
+    deepLinkPulse: Int = 0,
     onSubpageChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -167,10 +169,18 @@ internal fun AcademicScreen(
     val initialRoomPreset = remember { resolveRoomPreset(RoomQuickPreset.Now) }
     var activeModule by remember {
         mutableStateOf<AcademicModule?>(
-            if (defaultKey == "Overview") null else AcademicModule.fromName(defaultKey),
+            if (deepLinkPulse > 0 && deepLinkModule != null) deepLinkModule
+            else if (defaultKey == "Overview") null
+            else AcademicModule.fromName(defaultKey),
         )
     }
-    var enteredFromOverview by remember { mutableStateOf(false) }
+    var enteredFromOverview by remember { mutableStateOf(deepLinkPulse > 0 && deepLinkModule != null) }
+    LaunchedEffect(deepLinkPulse) {
+        if (deepLinkPulse > 0 && deepLinkModule != null) {
+            enteredFromOverview = true
+            activeModule = deepLinkModule
+        }
+    }
     var query by remember { mutableStateOf("") }
     var date by remember { mutableStateOf(initialRoomPreset.date) }
     var showRoomDatePicker by remember { mutableStateOf(false) }

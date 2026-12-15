@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -74,6 +75,10 @@ internal fun SettingsScreen(
     val liveName = liveUpdateName()
     var defaultAcademicKey by remember { mutableStateOf(repo.defaultAcademicModule) }
     var showDefaultModulePicker by remember { mutableStateOf(false) }
+    var gradeAlertEnabled by remember { mutableStateOf(repo.academicGradeAlertEnabled) }
+    var gradeAlertHideScore by remember { mutableStateOf(repo.academicGradeAlertHideScore) }
+    var examAlertEnabled by remember { mutableStateOf(repo.academicExamAlertEnabled) }
+    var noticeAlertEnabled by remember { mutableStateOf(repo.academicNoticeAlertEnabled) }
     var liveUpdate by remember { mutableStateOf(repo.liveUpdateEnabled) }
     var alarmEnabled by remember { mutableStateOf(repo.alarmEnabled) }
     var minutes by remember { mutableIntStateOf(repo.remindMinutes) }
@@ -168,6 +173,49 @@ internal fun SettingsScreen(
                     modifier = Modifier.size(16.dp),
                 )
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+            AcademicAlertSwitchRow(
+                title = "成绩出分提醒",
+                checked = gradeAlertEnabled,
+                onCheckedChange = { checked ->
+                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    gradeAlertEnabled = checked
+                    repo.academicGradeAlertEnabled = checked
+                },
+            )
+            if (gradeAlertEnabled) {
+                AcademicAlertSwitchRow(
+                    title = "出分通知隐藏具体分数",
+                    checked = gradeAlertHideScore,
+                    onCheckedChange = { checked ->
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        gradeAlertHideScore = checked
+                        repo.academicGradeAlertHideScore = checked
+                    },
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+            AcademicAlertSwitchRow(
+                title = "排考更新提醒",
+                checked = examAlertEnabled,
+                onCheckedChange = { checked ->
+                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    examAlertEnabled = checked
+                    repo.academicExamAlertEnabled = checked
+                },
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+            AcademicAlertSwitchRow(
+                title = "教务公告提醒",
+                checked = noticeAlertEnabled,
+                onCheckedChange = { checked ->
+                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    noticeAlertEnabled = checked
+                    repo.academicNoticeAlertEnabled = checked
+                },
+            )
+            Spacer(Modifier.height(4.dp))
+            Hint("后台随课表同步分频检查更新，夜间 23:00–07:00 静默免打扰。")
         }
         Spacer(Modifier.height(14.dp))
         AssistSection(repo = repo, onLogin = onLogin, onHostingChanged = onHostingChanged)
@@ -356,5 +404,23 @@ private fun PermissionRow(
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(16.dp),
         )
+    }
+}
+
+@Composable
+private fun AcademicAlertSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
