@@ -568,33 +568,6 @@ internal fun AcademicScreen(
                             when (targetModule) {
                                 AcademicModule.Rooms -> {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        RoomQuickPreset.entries.forEach { preset ->
-                                            val resolved = remember(preset) { resolveRoomPreset(preset) }
-                                            val active = date == resolved.date && units == resolved.units
-                                            Surface(
-                                                onClick = {
-                                                    haptic()
-                                                    date = resolved.date
-                                                    units = resolved.units
-                                                    reload()
-                                                },
-                                                shape = RoundedCornerShape(50),
-                                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                                contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            ) {
-                                                Text(
-                                                    "${preset.label} · ${resolved.label}",
-                                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Row(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
@@ -605,7 +578,6 @@ internal fun AcademicScreen(
                                             },
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .padding(top = 8.dp)
                                                 .height(56.dp),
                                             shape = RoundedCornerShape(16.dp),
                                             color = MaterialTheme.colorScheme.surface,
@@ -642,13 +614,17 @@ internal fun AcademicScreen(
                                                 )
                                             }
                                         }
-                                        OutlinedTextField(
-                                            value = units,
-                                            onValueChange = { units = it },
+                                        RoomUnitsDropdownButton(
+                                            date = date,
+                                            units = units,
                                             modifier = Modifier.weight(1f),
-                                            label = { Text("节次，如1,2") },
-                                            singleLine = true,
-                                            shape = RoundedCornerShape(16.dp),
+                                            onHaptic = ::haptic,
+                                            onSelect = { nextDate, nextUnits ->
+                                                val changed = nextDate != date || nextUnits != units
+                                                date = nextDate
+                                                units = nextUnits
+                                                if (changed) reload()
+                                            },
                                         )
                                     }
                                     Row(
@@ -986,6 +962,150 @@ internal fun formatRoomDateLabel(date: String): String {
         DayOfWeek.SUNDAY -> "周日"
     }
     return "${parsed.monthValue}月${parsed.dayOfMonth}日 $weekday"
+}
+
+internal fun formatRoomUnitsLabel(units: String): String {
+    val nums = units.split(',', '，').mapNotNull { it.trim().toIntOrNull() }.distinct().sorted()
+    if (nums.isEmpty()) return "选择节次"
+    if (nums.size == 1) return "第 ${nums.first()} 节"
+    val contiguous = nums.zipWithNext().all { (a, b) -> b == a + 1 }
+    return if (contiguous) "第 ${nums.first()}–${nums.last()} 节" else "第 ${nums.joinToString(",")} 节"
+}
+
+private data class RoomUnitSlotOption(val units: String, val label: String, val period: String)
+
+private val ROOM_UNIT_SLOTS = listOf(
+    RoomUnitSlotOption("1,2", "第 1–2 节", "上午"),
+    RoomUnitSlotOption("3,4", "第 3–4 节", "上午"),
+    RoomUnitSlotOption("5,6", "第 5–6 节", "下午"),
+    RoomUnitSlotOption("7,8", "第 7–8 节", "下午"),
+    RoomUnitSlotOption("10,11", "第 10–11 节", "晚间"),
+    RoomUnitSlotOption("1,2,3,4", "第 1–4 节", "整个上午"),
+    RoomUnitSlotOption("5,6,7,8", "第 5–8 节", "整个下午"),
+)
+
+@Composable
+private fun RoomUnitsDropdownButton(
+    date: String,
+    units: String,
+    modifier: Modifier = Modifier,
+    onHaptic: () -> Unit,
+    onSelect: (nextDate: String, nextUnits: String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val normalizedUnits = remember(units) {
+        units.split(',', '，').mapNotNull { it.trim().toIntOrNull() }.distinct().sorted().joinToString(",")
+    }
+    Box(modifier = modifier) {
+        Surface(
+            onClick = {
+                onHaptic()
+                expanded = true
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "节次",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        formatRoomUnitsLabel(units),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                    )
+                }
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = "选择节次",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer { rotationZ = 90f },
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            shape = RoundedCornerShape(18.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            RoomQuickPreset.entries.forEach { preset ->
+                val resolved = remember(preset) { resolveRoomPreset(preset) }
+                val active = date == resolved.date && normalizedUnits == resolved.units
+                DropdownMenuItem(
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "${preset.label} · ${resolved.label}",
+                                fontSize = 14.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    },
+                    onClick = {
+                        onHaptic()
+                        expanded = false
+                        onSelect(resolved.date, resolved.units)
+                    },
+                )
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 4.dp),
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+            )
+            ROOM_UNIT_SLOTS.forEach { slot ->
+                val active = normalizedUnits == slot.units
+                DropdownMenuItem(
+                    text = {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                slot.label,
+                                fontSize = 14.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                slot.period,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    onClick = {
+                        onHaptic()
+                        expanded = false
+                        onSelect(date, slot.units)
+                    },
+                )
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

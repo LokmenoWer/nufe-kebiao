@@ -17,6 +17,7 @@ import wiki.nufe.kebiao.ui.examStatusBadge
 import wiki.nufe.kebiao.ui.formatExamDate
 import wiki.nufe.kebiao.ui.formatExamTimeRange
 import wiki.nufe.kebiao.ui.formatRoomDateLabel
+import wiki.nufe.kebiao.ui.formatRoomUnitsLabel
 import wiki.nufe.kebiao.ui.gradeBarFraction
 import wiki.nufe.kebiao.ui.recentCurrentSemesterGrades
 import wiki.nufe.kebiao.ui.resolveHubCardOrder
@@ -360,6 +361,10 @@ class AcademicClientTest {
         assertEquals("2026-12-15", utcMillisToRoomDate(millis))
         assertEquals("12月15日 周二", formatRoomDateLabel("2026-12-15"))
         assertEquals("1月1日 周五", formatRoomDateLabel("2027-01-01"))
+        assertEquals("第 1–2 节", formatRoomUnitsLabel("1,2"))
+        assertEquals("第 1–4 节", formatRoomUnitsLabel("1, 2, 3, 4"))
+        assertEquals("第 1,3,5 节", formatRoomUnitsLabel("1,3,5"))
+        assertEquals("选择节次", formatRoomUnitsLabel(""))
     }
 
     @Test
