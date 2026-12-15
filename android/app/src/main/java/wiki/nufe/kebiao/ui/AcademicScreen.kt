@@ -92,9 +92,11 @@ import java.time.DayOfWeek
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.CancellationException
@@ -972,17 +974,37 @@ internal fun formatRoomUnitsLabel(units: String): String {
     return if (contiguous) "第 ${nums.first()}–${nums.last()} 节" else "第 ${nums.joinToString(",")} 节"
 }
 
-private data class RoomUnitSlotOption(val units: String, val label: String, val period: String)
-
-private val ROOM_UNIT_SLOTS = listOf(
-    RoomUnitSlotOption("1,2", "第 1–2 节", "上午"),
-    RoomUnitSlotOption("3,4", "第 3–4 节", "上午"),
-    RoomUnitSlotOption("5,6", "第 5–6 节", "下午"),
-    RoomUnitSlotOption("7,8", "第 7–8 节", "下午"),
-    RoomUnitSlotOption("10,11", "第 10–11 节", "晚间"),
-    RoomUnitSlotOption("1,2,3,4", "第 1–4 节", "整个上午"),
-    RoomUnitSlotOption("5,6,7,8", "第 5–8 节", "整个下午"),
+internal data class RoomUnitSlotOption(
+    val units: String,
+    val label: String,
+    val period: String,
+    val endTime: LocalTime? = null,
 )
+
+private val ROOM_DAILY_SLOTS = listOf(
+    RoomUnitSlotOption("1,2", "第 1–2 节", "上午", LocalTime.of(10, 0)),
+    RoomUnitSlotOption("3,4", "第 3–4 节", "上午", LocalTime.of(11, 55)),
+    RoomUnitSlotOption("5,6", "第 5–6 节", "下午", LocalTime.of(14, 40)),
+    RoomUnitSlotOption("7,8", "第 7–8 节", "下午", LocalTime.of(16, 35)),
+    RoomUnitSlotOption("10,11", "第 10–11 节", "晚间", LocalTime.of(21, 5)),
+)
+
+private val ROOM_ALL_DAY_SLOTS = ROOM_DAILY_SLOTS + listOf(
+    RoomUnitSlotOption("1,2,3,4", "第 1–4 节", "上午"),
+    RoomUnitSlotOption("5,6,7,8", "第 5–8 节", "下午"),
+)
+
+internal fun remainingRoomSlots(
+    selectedDate: String,
+    now: ZonedDateTime = ZonedDateTime.now(SHANGHAI_ZONE),
+): List<RoomUnitSlotOption> {
+    val shanghai = now.withZoneSameInstant(SHANGHAI_ZONE)
+    val today = shanghai.toLocalDate()
+    val parsed = runCatching { LocalDate.parse(selectedDate.trim()) }.getOrNull()
+    if (parsed == null || parsed != today) return ROOM_DAILY_SLOTS
+    val time = shanghai.toLocalTime()
+    return ROOM_DAILY_SLOTS.filter { slot -> slot.endTime == null || time.isBefore(slot.endTime) }
+}
 
 @Composable
 private fun RoomUnitsDropdownButton(
@@ -993,13 +1015,35 @@ private fun RoomUnitsDropdownButton(
     onSelect: (nextDate: String, nextUnits: String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var showAllDay by remember { mutableStateOf(false) }
     val normalizedUnits = remember(units) {
         units.split(',', '，').mapNotNull { it.trim().toIntOrNull() }.distinct().sorted().joinToString(",")
     }
+    val density = LocalDensity.current
+    val gapPx = with(density) { 6.dp.roundToPx() }
+    val marginPx = with(density) { 12.dp.roundToPx() }
+    val positionProvider = remember(gapPx, marginPx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val x = (anchorBounds.right - popupContentSize.width)
+                    .coerceIn(marginPx, (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx))
+                val y = (anchorBounds.bottom + gapPx)
+                    .coerceAtMost((windowSize.height - popupContentSize.height - marginPx).coerceAtLeast(marginPx))
+                return IntOffset(x, y)
+            }
+        }
+    }
+
     Box(modifier = modifier) {
         Surface(
             onClick = {
                 onHaptic()
+                showAllDay = false
                 expanded = true
             },
             modifier = Modifier
@@ -1040,71 +1084,184 @@ private fun RoomUnitsDropdownButton(
                 )
             }
         }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            shape = RoundedCornerShape(18.dp),
-            containerColor = MaterialTheme.colorScheme.surface,
-        ) {
-            RoomQuickPreset.entries.forEach { preset ->
-                val resolved = remember(preset) { resolveRoomPreset(preset) }
-                val active = date == resolved.date && normalizedUnits == resolved.units
-                DropdownMenuItem(
-                    text = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                "${preset.label} · ${resolved.label}",
-                                fontSize = 14.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            )
+        if (expanded) {
+            val remaining = remember(date, expanded) { remainingRoomSlots(date) }
+            val tomorrowDate = remember(expanded) { LocalDate.now(SHANGHAI_ZONE).plusDays(1).toString() }
+            Popup(
+                popupPositionProvider = positionProvider,
+                onDismissRequest = {
+                    expanded = false
+                    showAllDay = false
+                },
+                properties = PopupProperties(focusable = true),
+            ) {
+                Surface(
+                    modifier = Modifier.width(196.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    shadowElevation = 8.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                ) {
+                    AnimatedContent(
+                        targetState = showAllDay,
+                        transitionSpec = {
+                            (slideInHorizontally(tween(180)) { if (targetState) it / 3 else -it / 3 } +
+                                fadeIn(tween(140))) togetherWith
+                                (slideOutHorizontally(tween(150)) { if (targetState) -it / 3 else it / 3 } +
+                                    fadeOut(tween(120)))
+                        },
+                        label = "room-units-submenu",
+                    ) { inAllDay ->
+                        Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                            if (!inAllDay) {
+                                if (remaining.isEmpty()) {
+                                    Text(
+                                        "今日剩余节次已结束",
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    RoomUnitPopupRow(
+                                        label = "明日 第 1–2 节",
+                                        trailing = "上午",
+                                        active = date == tomorrowDate && normalizedUnits == "1,2",
+                                        onClick = {
+                                            onHaptic()
+                                            expanded = false
+                                            onSelect(tomorrowDate, "1,2")
+                                        },
+                                    )
+                                } else {
+                                    remaining.forEachIndexed { idx, slot ->
+                                        val active = normalizedUnits == slot.units
+                                        val tag = when (idx) {
+                                            0 -> "当前"
+                                            1 -> "下节"
+                                            else -> slot.period
+                                        }
+                                        RoomUnitPopupRow(
+                                            label = slot.label,
+                                            trailing = tag,
+                                            active = active,
+                                            onClick = {
+                                                onHaptic()
+                                                expanded = false
+                                                onSelect(date, slot.units)
+                                            },
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            onHaptic()
+                                            showAllDay = true
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        "全天",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_chevron_right),
+                                        contentDescription = "展开全天节次",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            onHaptic()
+                                            showAllDay = false
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_chevron_right),
+                                        contentDescription = "返回",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .graphicsLayer { rotationZ = 180f },
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        "全天节次",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                )
+                                ROOM_ALL_DAY_SLOTS.forEach { slot ->
+                                    RoomUnitPopupRow(
+                                        label = slot.label,
+                                        trailing = slot.period,
+                                        active = normalizedUnits == slot.units,
+                                        onClick = {
+                                            onHaptic()
+                                            expanded = false
+                                            showAllDay = false
+                                            onSelect(date, slot.units)
+                                        },
+                                    )
+                                }
+                            }
                         }
-                    },
-                    onClick = {
-                        onHaptic()
-                        expanded = false
-                        onSelect(resolved.date, resolved.units)
-                    },
-                )
-            }
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = 4.dp),
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-            )
-            ROOM_UNIT_SLOTS.forEach { slot ->
-                val active = normalizedUnits == slot.units
-                DropdownMenuItem(
-                    text = {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                slot.label,
-                                fontSize = 14.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                slot.period,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    },
-                    onClick = {
-                        onHaptic()
-                        expanded = false
-                        onSelect(date, slot.units)
-                    },
-                )
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun RoomUnitPopupRow(
+    label: String,
+    trailing: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .background(
+                if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f) else Color.Transparent,
+            )
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            label,
+            fontSize = 13.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            trailing,
+            fontSize = 11.sp,
+            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

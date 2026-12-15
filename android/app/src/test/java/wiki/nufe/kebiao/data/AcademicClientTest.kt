@@ -20,6 +20,7 @@ import wiki.nufe.kebiao.ui.formatRoomDateLabel
 import wiki.nufe.kebiao.ui.formatRoomUnitsLabel
 import wiki.nufe.kebiao.ui.gradeBarFraction
 import wiki.nufe.kebiao.ui.recentCurrentSemesterGrades
+import wiki.nufe.kebiao.ui.remainingRoomSlots
 import wiki.nufe.kebiao.ui.resolveHubCardOrder
 import wiki.nufe.kebiao.ui.resolveRoomPreset
 import wiki.nufe.kebiao.ui.roomDateToUtcMillis
@@ -365,6 +366,18 @@ class AcademicClientTest {
         assertEquals("第 1–4 节", formatRoomUnitsLabel("1, 2, 3, 4"))
         assertEquals("第 1,3,5 节", formatRoomUnitsLabel("1,3,5"))
         assertEquals("选择节次", formatRoomUnitsLabel(""))
+
+        val afternoon = ZonedDateTime.parse("2026-12-15T13:45:00+08:00")
+        assertEquals(
+            listOf("5,6", "7,8", "10,11"),
+            remainingRoomSlots("2026-12-15", afternoon).map { it.units },
+        )
+        val lateNight = ZonedDateTime.parse("2026-12-15T21:30:00+08:00")
+        assertTrue(remainingRoomSlots("2026-12-15", lateNight).isEmpty())
+        assertEquals(
+            listOf("1,2", "3,4", "5,6", "7,8", "10,11"),
+            remainingRoomSlots("2026-12-16", afternoon).map { it.units },
+        )
     }
 
     @Test
