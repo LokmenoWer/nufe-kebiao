@@ -81,6 +81,7 @@ import wiki.nufe.kebiao.data.AcademicResult
 import wiki.nufe.kebiao.data.ProgramSummary
 import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.data.TimetableParser
+import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.widget.parseColor
 
 internal enum class RoomQuickPreset(val label: String) {
@@ -253,6 +254,7 @@ internal fun AcademicHubOverview(
                             )
                         }
                         withContext(Dispatchers.Main) { hub = updated }
+                        if (newExams != null) ExamReminders.reschedule(context)
                     }
                 }
             }

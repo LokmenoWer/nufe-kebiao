@@ -16,6 +16,7 @@ import wiki.nufe.kebiao.data.AcademicHubCache
 import wiki.nufe.kebiao.data.AcademicResult
 import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.diag.Diag
+import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.remind.Reminders
 import wiki.nufe.kebiao.ui.MainActivity
 
@@ -268,6 +269,7 @@ object AcademicAlerts {
                     notices = newNoticesRes?.let { AcademicHubCache.Section(it, ts) } ?: cur.notices,
                 )
             }
+            if (newExamsRes != null) ExamReminders.reschedule(app)
         }
     }
 

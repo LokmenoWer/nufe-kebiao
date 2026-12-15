@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,6 +49,7 @@ import wiki.nufe.kebiao.R
 import wiki.nufe.kebiao.data.Hosting
 import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.diag.Diag
+import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.remind.LiveUpdates
 import wiki.nufe.kebiao.remind.Reminders
 
@@ -79,6 +82,9 @@ internal fun SettingsScreen(
     var gradeAlertHideScore by remember { mutableStateOf(repo.academicGradeAlertHideScore) }
     var examAlertEnabled by remember { mutableStateOf(repo.academicExamAlertEnabled) }
     var noticeAlertEnabled by remember { mutableStateOf(repo.academicNoticeAlertEnabled) }
+    var examReminderEnabled by remember { mutableStateOf(repo.examReminderEnabled) }
+    var examLeadMinutes by remember { mutableIntStateOf(repo.examRemindLeadMinutes) }
+    var examEveEnabled by remember { mutableStateOf(repo.examEveReminderEnabled) }
     var liveUpdate by remember { mutableStateOf(repo.liveUpdateEnabled) }
     var alarmEnabled by remember { mutableStateOf(repo.alarmEnabled) }
     var minutes by remember { mutableIntStateOf(repo.remindMinutes) }
@@ -214,8 +220,62 @@ internal fun SettingsScreen(
                     repo.academicNoticeAlertEnabled = checked
                 },
             )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+            AcademicAlertSwitchRow(
+                title = "考前精准提醒",
+                checked = examReminderEnabled,
+                onCheckedChange = { checked ->
+                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    examReminderEnabled = checked
+                    repo.examReminderEnabled = checked
+                    ExamReminders.rescheduleAsync(context)
+                    Reminders.rescheduleAsync(context)
+                },
+            )
+            if (examReminderEnabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("考前提前量", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(30, 60, 90, 120).forEach { mins ->
+                            val active = examLeadMinutes == mins
+                            Surface(
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                    examLeadMinutes = mins
+                                    repo.examRemindLeadMinutes = mins
+                                    ExamReminders.rescheduleAsync(context)
+                                },
+                                shape = RoundedCornerShape(50),
+                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            ) {
+                                Text(
+                                    "${mins}分",
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            }
+                        }
+                    }
+                }
+                AcademicAlertSwitchRow(
+                    title = "前晚 20:00 考试汇总预告",
+                    checked = examEveEnabled,
+                    onCheckedChange = { checked ->
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        examEveEnabled = checked
+                        repo.examEveReminderEnabled = checked
+                        ExamReminders.rescheduleAsync(context)
+                    },
+                )
+            }
             Spacer(Modifier.height(4.dp))
-            Hint("后台随课表同步分频检查更新，夜间 23:00–07:00 静默免打扰。")
+            Hint("后台随课表同步分频检查更新（夜间 23:00–07:00 免打扰）；考前提醒在开考瞬间自动收起，已开灵动显示时将同步展示倒计时胶囊。")
         }
         Spacer(Modifier.height(14.dp))
         AssistSection(repo = repo, onLogin = onLogin, onHostingChanged = onHostingChanged)

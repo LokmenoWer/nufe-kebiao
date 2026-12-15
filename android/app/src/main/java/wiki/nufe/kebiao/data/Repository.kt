@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import wiki.nufe.kebiao.diag.Diag
+import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.sync.AcademicAlerts
 import wiki.nufe.kebiao.sync.ChangeAlert
 import wiki.nufe.kebiao.sync.LoginAlert
@@ -419,6 +420,7 @@ class Repository(context: Context) {
         LoginAlert.clear(app)
         ChangeAlert.clear(app)
         AcademicAlerts.clear(app)
+        ExamReminders.clear(app)
         AcademicClient.clearCache()
         AcademicHubCache.clear(app)
     }

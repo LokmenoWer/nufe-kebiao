@@ -381,6 +381,7 @@ class BootReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 Reminders.reschedule(app, force = true)
+                ExamReminders.reschedule(app, force = true)
                 Sync.redraw(app)
                 Sync.schedule(app)
                 if (intent.action in setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED) &&

@@ -113,6 +113,7 @@ import wiki.nufe.kebiao.data.AcademicResult
 import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.data.SemesterOption
 import wiki.nufe.kebiao.data.TimetableParser
+import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.widget.parseColor
 
 internal enum class AcademicModule(val label: String) {
@@ -290,7 +291,10 @@ internal fun AcademicScreen(
                 val ts = System.currentTimeMillis()
                 withContext(Dispatchers.IO) {
                     when (requestedModule) {
-                        AcademicModule.Exams -> AcademicHubCache.update(context) { it.copy(exams = AcademicHubCache.Section(loaded, ts)) }
+                        AcademicModule.Exams -> {
+                            AcademicHubCache.update(context) { it.copy(exams = AcademicHubCache.Section(loaded, ts)) }
+                            ExamReminders.reschedule(context)
+                        }
                         AcademicModule.Program -> AcademicHubCache.update(context) { it.copy(program = AcademicHubCache.Section(loaded, ts)) }
                         AcademicModule.Notices -> AcademicHubCache.update(context) { it.copy(notices = AcademicHubCache.Section(loaded, ts)) }
                         AcademicModule.Grades -> if (loaded.items.any { it.grade?.published == true }) {

@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import wiki.nufe.kebiao.data.LocalVpnManager
 import wiki.nufe.kebiao.diag.Diag
+import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.remind.LiveUpdates
 import wiki.nufe.kebiao.remind.Reminders
 import wiki.nufe.kebiao.sync.Sync
@@ -51,6 +52,7 @@ class MainActivity : ComponentActivity() {
         // 强制停止、覆盖安装都会清掉 AlarmManager 队列；每次打开都按缓存补回来。
         lifecycleScope.launch(Dispatchers.IO) {
             Reminders.reschedule(this@MainActivity)
+            ExamReminders.reschedule(this@MainActivity)
             Sync.armBoundary(this@MainActivity)
             Sync.schedule(this@MainActivity)
             scheduleCommunity(this@MainActivity)
