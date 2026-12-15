@@ -1,6 +1,7 @@
 package wiki.nufe.kebiao.ui
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -8,6 +9,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -156,12 +161,34 @@ internal fun gradeBarFraction(entry: AcademicEntry): Float {
     }
 }
 
+internal enum class HubPriorityCard { Exams, RecentGrades, FreeRooms }
+
+internal const val TTL_ROOMS_MS = 5 * 60_000L
+
+internal fun recentCurrentSemesterGrades(gradesResult: AcademicResult?): List<AcademicEntry> {
+    val res = gradesResult ?: return emptyList()
+    if (res.currentSemesterId != null && res.selectedSemesterId != res.currentSemesterId) {
+        return emptyList()
+    }
+    return res.items.filter { it.grade?.published != false && it.badge != "未发布" }
+}
+
+internal fun resolveHubCardOrder(
+    upcomingExams: List<AcademicEntry>,
+    recentGrades: List<AcademicEntry>,
+): List<HubPriorityCard> = buildList {
+    if (upcomingExams.isNotEmpty()) add(HubPriorityCard.Exams)
+    if (recentGrades.isNotEmpty()) add(HubPriorityCard.RecentGrades)
+    add(HubPriorityCard.FreeRooms)
+}
+
 @Composable
 internal fun AcademicHubOverview(
     repo: Repository,
     onOpenModule: (AcademicModule) -> Unit,
     onOpenRoomsWithPreset: (campus: Int, date: String, units: String) -> Unit,
     onClickExam: (AcademicEntry, Color) -> Unit,
+    onClickGrade: (AcademicEntry, Color) -> Unit,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -170,8 +197,11 @@ internal fun AcademicHubOverview(
         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
     }
 
-    var hub by remember { mutableStateOf(AcademicHubCache.peek() ?: AcademicHubCache.Snapshot()) }
+    val initialSnap = remember { AcademicHubCache.peek() }
+    var hub by remember { mutableStateOf(initialSnap ?: AcademicHubCache.Snapshot()) }
     var refreshing by remember { mutableStateOf(false) }
+    var roomsRefreshNonce by remember { mutableIntStateOf(0) }
+    var lastRoomsRefreshNonce by remember { mutableIntStateOf(0) }
     var roomCampus by remember { mutableIntStateOf(2) }
     var roomPreset by remember { mutableStateOf(RoomQuickPreset.Now) }
     val resolvedPreset = remember(roomPreset) { resolveRoomPreset(roomPreset) }
@@ -180,9 +210,10 @@ internal fun AcademicHubOverview(
     var roomsLoading by remember { mutableStateOf(false) }
 
     suspend fun refreshHub(force: Boolean) {
-        refreshing = true
+        if (force) roomsRefreshNonce++
         try {
-            val loadedDisk = withContext(Dispatchers.IO) { AcademicHubCache.load(context) }
+            val loadedDisk = AcademicHubCache.peek()
+                ?: withContext(Dispatchers.IO) { AcademicHubCache.load(context) }
             hub = loadedDisk
             val nowMs = System.currentTimeMillis()
             val needProgram = force || loadedDisk.program?.isFresh(AcademicHubCache.TTL_PROGRAM_MS, nowMs) != true
@@ -191,6 +222,7 @@ internal fun AcademicHubOverview(
             val needNotices = force || loadedDisk.notices?.isFresh(AcademicHubCache.TTL_NOTICES_MS, nowMs) != true
             if (!needProgram && !needExams && !needGrades && !needNotices) return
 
+            refreshing = true
             withContext(Dispatchers.IO) {
                 coroutineScope {
                     val examsJob = if (needExams) async {
@@ -240,13 +272,23 @@ internal fun AcademicHubOverview(
             .filterNot { it.finished }
             .sortedBy { it.exam?.startAt ?: it.subtitle }
     }
-    val showExamTimeline = upcomingExams.isNotEmpty()
+    val recentGrades = remember(hub.grades) {
+        recentCurrentSemesterGrades(hub.grades?.result)
+    }
+    val priorityCards = remember(upcomingExams, recentGrades) {
+        resolveHubCardOrder(upcomingExams, recentGrades)
+    }
 
-    LaunchedEffect(showExamTimeline, roomCampus, roomPreset) {
-        if (showExamTimeline) return@LaunchedEffect
+    LaunchedEffect(roomCampus, roomPreset, roomsRefreshNonce) {
         val key = "rooms:$roomCampus:${resolvedPreset.date}:${resolvedPreset.units}"
         val cached = AcademicClient.cachedResult(key)
         roomsResult = cached
+        val forced = roomsRefreshNonce != lastRoomsRefreshNonce
+        if (!forced && cached != null && AcademicClient.isCacheFresh(key, TTL_ROOMS_MS)) {
+            roomsLoading = false
+            return@LaunchedEffect
+        }
+        lastRoomsRefreshNonce = roomsRefreshNonce
         roomsLoading = cached == null
         try {
             val loaded = withContext(Dispatchers.IO) {
@@ -271,6 +313,9 @@ internal fun AcademicHubOverview(
     }
     val examColors = remember(upcomingExams) {
         TimetableParser.courseColors(upcomingExams.map { it.title })
+    }
+    val recentGradeColors = remember(recentGrades) {
+        TimetableParser.courseColors(recentGrades.map { it.title })
     }
 
     Column(
@@ -318,41 +363,71 @@ internal fun AcademicHubOverview(
         )
         Spacer(Modifier.height(14.dp))
 
-        // 2. 动态主场景卡：期末周展示考试时间轴，平时展示教学楼空教室分布横条图
-        if (showExamTimeline) {
-            ExamTimelineCard(
-                exams = upcomingExams,
-                colorFor = { name -> parseColor(examColors[name] ?: "#4b63e0") },
-                onClickAll = {
-                    haptic()
-                    onOpenModule(AcademicModule.Exams)
-                },
-                onClickExam = { exam ->
-                    haptic()
-                    onClickExam(exam, parseColor(examColors[exam.title] ?: "#4b63e0"))
-                },
-            )
-        } else {
-            FreeRoomsBarCard(
-                campus = roomCampus,
-                preset = roomPreset,
-                resolvedPreset = resolvedPreset,
-                result = roomsResult,
-                loading = roomsLoading,
-                onCampusChange = { next ->
-                    haptic()
-                    roomCampus = next
-                },
-                onPresetChange = { next ->
-                    haptic()
-                    roomPreset = next
-                },
-                onOpenRooms = {
-                    haptic()
-                    onOpenRoomsWithPreset(roomCampus, resolvedPreset.date, resolvedPreset.units)
-                },
-            )
+        // 2. 并列优先级卡片区（优先级：考试 > 近期成绩 > 空教室；空教室始终保留，不再被同位置取代）
+        AnimatedVisibility(
+            visible = HubPriorityCard.Exams in priorityCards,
+            enter = fadeIn(tween(200)) + expandVertically(tween(240)),
+            exit = fadeOut(tween(150)) + shrinkVertically(tween(200)),
+        ) {
+            Column {
+                ExamTimelineCard(
+                    exams = upcomingExams,
+                    colorFor = { name -> parseColor(examColors[name] ?: "#4b63e0") },
+                    onClickAll = {
+                        haptic()
+                        onOpenModule(AcademicModule.Exams)
+                    },
+                    onClickExam = { exam ->
+                        haptic()
+                        onClickExam(exam, parseColor(examColors[exam.title] ?: "#4b63e0"))
+                    },
+                )
+                Spacer(Modifier.height(14.dp))
+            }
         }
+
+        AnimatedVisibility(
+            visible = HubPriorityCard.RecentGrades in priorityCards,
+            enter = fadeIn(tween(200)) + expandVertically(tween(240)),
+            exit = fadeOut(tween(150)) + shrinkVertically(tween(200)),
+        ) {
+            Column {
+                RecentGradesCard(
+                    grades = recentGrades,
+                    weightedGpa = hub.grades?.result?.weightedGpa,
+                    colorFor = { name -> parseColor(recentGradeColors[name] ?: "#4b63e0") },
+                    onClickAll = {
+                        haptic()
+                        onOpenModule(AcademicModule.Grades)
+                    },
+                    onClickGrade = { grade ->
+                        haptic()
+                        onClickGrade(grade, parseColor(recentGradeColors[grade.title] ?: "#4b63e0"))
+                    },
+                )
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+
+        FreeRoomsBarCard(
+            campus = roomCampus,
+            preset = roomPreset,
+            resolvedPreset = resolvedPreset,
+            result = roomsResult,
+            loading = roomsLoading,
+            onCampusChange = { next ->
+                haptic()
+                roomCampus = next
+            },
+            onPresetChange = { next ->
+                haptic()
+                roomPreset = next
+            },
+            onOpenRooms = {
+                haptic()
+                onOpenRoomsWithPreset(roomCampus, resolvedPreset.date, resolvedPreset.units)
+            },
+        )
         Spacer(Modifier.height(14.dp))
 
         // 3. Bento 双列数据可视化卡：成绩绩点柱状图 + 教务通知
@@ -381,16 +456,16 @@ internal fun AcademicHubOverview(
         }
         Spacer(Modifier.height(14.dp))
 
-        // 4. 其余学业工具（2 列紧凑宫格）
-        val secondaryModules = remember(showExamTimeline) {
-            buildList {
-                add(if (showExamTimeline) AcademicModule.Rooms else AcademicModule.Exams)
-                add(AcademicModule.Lessons)
-                add(AcademicModule.Classes)
-                add(AcademicModule.OtherExams)
-                add(AcademicModule.Textbooks)
-                add(AcademicModule.Profile)
-            }
+        // 4. 其余学业工具（2 列紧凑宫格，顺序固定不跳动）
+        val secondaryModules = remember {
+            listOf(
+                AcademicModule.Exams,
+                AcademicModule.Lessons,
+                AcademicModule.Classes,
+                AcademicModule.OtherExams,
+                AcademicModule.Textbooks,
+                AcademicModule.Profile,
+            )
         }
         val toolColors = remember(secondaryModules) {
             TimetableParser.courseColors(secondaryModules.map { it.label })
@@ -1031,6 +1106,121 @@ private fun HubToolTile(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RecentGradesCard(
+    grades: List<AcademicEntry>,
+    weightedGpa: Double?,
+    colorFor: (String) -> Color,
+    onClickAll: () -> Unit,
+    onClickGrade: (AcademicEntry) -> Unit,
+) {
+    val shown = grades.take(4)
+    SectionCard {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "近期成绩",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.width(8.dp))
+            Tag("已出 ${grades.size} 门", SuccessGreen)
+            if (weightedGpa != null) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "GPA %.2f".format(weightedGpa),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onClickAll)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("全部", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            shown.forEach { entry ->
+                val accent = colorFor(entry.title)
+                val meta = entry.grade
+                val score = meta?.grade?.ifBlank { null } ?: entry.badge.ifBlank { "已发布" }
+                val passed = meta?.passed != false
+                val scoreColor = if (passed) SuccessGreen else MaterialTheme.colorScheme.error
+                val sub = buildList {
+                    meta?.credits?.takeIf { it > 0.0 }?.let { add("${formatCredit(it)} 学分") }
+                    meta?.gradePoint?.let { add("绩点 %.2f".format(it)) }
+                    meta?.courseProperty?.takeIf { it.isNotBlank() }?.let { add(it) }
+                }.joinToString(" · ").ifBlank { entry.detail }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                        .clickable { onClickGrade(entry) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(accent),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            entry.title,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (sub.isNotBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                sub,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Tag(score, scoreColor)
+                }
+            }
+        }
+        if (grades.size > shown.size) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "还有 ${grades.size - shown.size} 门已出分，点此查看全部 →",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onClickAll)
+                    .padding(vertical = 2.dp),
+            )
         }
     }
 }

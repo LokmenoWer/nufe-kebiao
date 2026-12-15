@@ -531,13 +531,28 @@ class AcademicClient(
         private val EXAM_TYPE = Regex("tag-span[^>]*>(.*?)</span>", RegexOption.DOT_MATCHES_ALL)
         private val EXAM_TIME_PARTS = Regex("(\\d{4}-\\d{2}-\\d{2}) (\\d{2}:\\d{2})~(\\d{2}:\\d{2})")
         private val EXAM_FINISHED = Regex("data-finished\\s*=\\s*[\"']true[\"']")
+        private data class CachedResult(val value: AcademicResult, val cachedAtMs: Long)
+
         private val semesterRangeCache = java.util.concurrent.ConcurrentHashMap<Int, SemesterRange>()
-        private val resultCache = java.util.concurrent.ConcurrentHashMap<String, AcademicResult>()
+        private val resultCache = java.util.concurrent.ConcurrentHashMap<String, CachedResult>()
 
-        internal fun cachedResult(key: String): AcademicResult? = resultCache[key]
+        internal fun cachedResult(key: String): AcademicResult? = resultCache[key]?.value
 
-        internal fun putCachedResult(key: String, value: AcademicResult) {
-            resultCache[key] = value
+        internal fun isCacheFresh(
+            key: String,
+            ttlMs: Long,
+            nowMs: Long = System.currentTimeMillis(),
+        ): Boolean {
+            val entry = resultCache[key] ?: return false
+            return nowMs - entry.cachedAtMs in 0 until ttlMs
+        }
+
+        internal fun putCachedResult(
+            key: String,
+            value: AcademicResult,
+            nowMs: Long = System.currentTimeMillis(),
+        ) {
+            resultCache[key] = CachedResult(value, nowMs)
         }
 
         fun clearCache() {

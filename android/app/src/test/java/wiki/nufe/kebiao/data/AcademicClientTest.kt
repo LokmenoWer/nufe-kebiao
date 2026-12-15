@@ -2,18 +2,23 @@ package wiki.nufe.kebiao.data
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import wiki.nufe.kebiao.remind.Reminders
 import wiki.nufe.kebiao.ui.ExamBadgeTone
+import wiki.nufe.kebiao.ui.HubPriorityCard
 import wiki.nufe.kebiao.ui.RoomQuickPreset
+import wiki.nufe.kebiao.ui.TTL_ROOMS_MS
 import wiki.nufe.kebiao.ui.aggregateRoomsByBuilding
 import wiki.nufe.kebiao.ui.examDetailCountdown
 import wiki.nufe.kebiao.ui.examStatusBadge
 import wiki.nufe.kebiao.ui.formatExamDate
 import wiki.nufe.kebiao.ui.formatExamTimeRange
 import wiki.nufe.kebiao.ui.gradeBarFraction
+import wiki.nufe.kebiao.ui.recentCurrentSemesterGrades
+import wiki.nufe.kebiao.ui.resolveHubCardOrder
 import wiki.nufe.kebiao.ui.resolveRoomPreset
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -294,6 +299,56 @@ class AcademicClientTest {
         val high = AcademicEntry("高数", badge = "95", grade = GradeMeta("M1", "01", 4.0, "95", 4.5, true, true))
         val low = AcademicEntry("线代", badge = "65", grade = GradeMeta("M2", "01", 3.0, "65", 1.5, true, true))
         assertTrue(gradeBarFraction(high) > gradeBarFraction(low))
+    }
+
+    @Test
+    fun hubPriorityOrderStacksExamsGradesThenFreeRoomsAndFiltersCurrentSemesterGrades() {
+        val exam = AcademicEntry("概率论", finished = false)
+        val publishedGrade = AcademicEntry(
+            "高等数学",
+            badge = "92",
+            grade = GradeMeta("M1", "01", 4.0, "92", 4.2, passed = true, published = true),
+        )
+        val unpublishedGrade = AcademicEntry(
+            "线性代数",
+            badge = "未发布",
+            grade = GradeMeta("M2", "01", 3.0, "", null, passed = false, published = false),
+        )
+        val currentGrades = AcademicResult(
+            items = listOf(publishedGrade, unpublishedGrade),
+            selectedSemesterId = 161,
+            currentSemesterId = 161,
+        )
+        val fallbackPrevGrades = AcademicResult(
+            items = listOf(publishedGrade),
+            selectedSemesterId = 141,
+            currentSemesterId = 161,
+        )
+        assertEquals(listOf(publishedGrade), recentCurrentSemesterGrades(currentGrades))
+        assertTrue(recentCurrentSemesterGrades(fallbackPrevGrades).isEmpty())
+
+        assertEquals(
+            listOf(HubPriorityCard.Exams, HubPriorityCard.RecentGrades, HubPriorityCard.FreeRooms),
+            resolveHubCardOrder(listOf(exam), listOf(publishedGrade)),
+        )
+        assertEquals(
+            listOf(HubPriorityCard.Exams, HubPriorityCard.FreeRooms),
+            resolveHubCardOrder(listOf(exam), emptyList()),
+        )
+        assertEquals(
+            listOf(HubPriorityCard.RecentGrades, HubPriorityCard.FreeRooms),
+            resolveHubCardOrder(emptyList(), listOf(publishedGrade)),
+        )
+        assertEquals(
+            listOf(HubPriorityCard.FreeRooms),
+            resolveHubCardOrder(emptyList(), emptyList()),
+        )
+
+        AcademicClient.clearCache()
+        AcademicClient.putCachedResult("rooms:2:2026-12-15:1,2", AcademicResult(emptyList()), nowMs = 10_000L)
+        assertTrue(AcademicClient.isCacheFresh("rooms:2:2026-12-15:1,2", TTL_ROOMS_MS, nowMs = 10_000L + 60_000L))
+        assertFalse(AcademicClient.isCacheFresh("rooms:2:2026-12-15:1,2", TTL_ROOMS_MS, nowMs = 10_000L + TTL_ROOMS_MS))
+        AcademicClient.clearCache()
     }
 
     @Test

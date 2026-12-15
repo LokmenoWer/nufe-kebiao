@@ -47,6 +47,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import wiki.nufe.kebiao.data.AcademicHubCache
 import wiki.nufe.kebiao.data.Profile
 import wiki.nufe.kebiao.data.AppUpdater
 import wiki.nufe.kebiao.data.Repository
@@ -170,6 +171,11 @@ internal fun AppRoot(
     LaunchedEffect(widgetVersion) {
         reloadLocalNow()
         profile = repo.cachedProfile()
+    }
+    LaunchedEffect(needsLogin) {
+        if (!needsLogin) {
+            withContext(Dispatchers.IO) { AcademicHubCache.load(context) }
+        }
     }
 
     // 整学期缓存按当前日生成视图，跨零点也不需要网络才能切换。

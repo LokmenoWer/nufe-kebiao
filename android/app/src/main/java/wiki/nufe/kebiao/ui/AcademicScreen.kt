@@ -188,6 +188,7 @@ internal fun AcademicScreen(
     var detailExam by remember { mutableStateOf<AcademicEntry?>(null) }
     var detailExamAccent by remember { mutableStateOf<Color?>(null) }
     var detailGrade by remember { mutableStateOf<AcademicEntry?>(null) }
+    var detailGradeAccent by remember { mutableStateOf<Color?>(null) }
     var result by remember { mutableStateOf(initialCached) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -428,6 +429,10 @@ internal fun AcademicScreen(
                 onClickExam = { exam, accent ->
                     detailExam = exam
                     detailExamAccent = accent
+                },
+                onClickGrade = { gradeEntry, accent ->
+                    detailGrade = gradeEntry
+                    detailGradeAccent = accent
                 },
             )
         } else {
@@ -886,10 +891,11 @@ internal fun AcademicScreen(
     detailGrade?.let { item ->
         GradeDetailDialog(
             entry = item,
-            accentColor = colorForCourse(item.title),
+            accentColor = detailGradeAccent ?: colorForCourse(item.title),
             onDismiss = {
                 haptic()
                 detailGrade = null
+                detailGradeAccent = null
             },
         )
     }
