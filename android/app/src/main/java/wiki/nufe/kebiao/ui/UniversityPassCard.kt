@@ -8,7 +8,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,8 +55,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import wiki.nufe.kebiao.data.UniversityProgress
 
-private val TICKET_STUB_HEIGHT = 72.dp
-private val TICKET_CORNER_RADIUS = 22.dp
+private val TICKET_STUB_HEIGHT = 62.dp
+private val TICKET_CORNER_RADIUS = 24.dp
 private val TICKET_NOTCH_RADIUS = 9.dp
 
 /** 带左右半圆缺口的实体车票 / 登机牌轮廓，缺口精确对齐下方票根高度。 */
@@ -107,7 +106,6 @@ internal fun UniversityPassCard(
     onUpdateConfig: (enrollYearOverride: Int?, durationYears: Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val dark = isSystemInDarkTheme()
     val view = LocalView.current
     fun haptic() {
         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -124,17 +122,14 @@ internal fun UniversityPassCard(
     }
 
     val ticketShape = remember { TicketShape() }
-    val headerBg = if (dark) Color(0xFF1D2436) else Color(0xFFF3EFE7)
-    val headerInk = if (dark) Color(0xFFCBD5E1) else Color(0xFF475569)
-    val ticketBg = if (dark) Color(0xFF141926) else Color(0xFFFFFCF7)
-    val stubBg = if (dark) Color(0xFF101522) else Color(0xFFF8F4EC)
-    val ticketBorder = if (dark) Color(0xFF28324A) else Color(0xFFE4DDD1)
-    val inkPrimary = if (dark) Color(0xFFF1F5F9) else Color(0xFF181C24)
-    val inkMuted = if (dark) Color(0xFF94A3B8) else Color(0xFF64748B)
-    val routeStartColor = if (dark) Color(0xFF6C8CFF) else Color(0xFF4B63E0)
-    val routeEndColor = if (dark) Color(0xFFFBBF24) else Color(0xFFD97706)
-    val dashColor = if (dark) Color(0xFF334155) else Color(0xFFD6CEC2)
-    val badgeColor = if (progress.isGraduated) SuccessGreen else routeEndColor
+    val ticketBg = MaterialTheme.colorScheme.surface
+    val headerBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    val stubBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+    val ticketBorder = MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)
+    val inkPrimary = MaterialTheme.colorScheme.onSurface
+    val inkMuted = MaterialTheme.colorScheme.onSurfaceVariant
+    val accentColor = if (progress.isGraduated) SuccessGreen else MaterialTheme.colorScheme.primary
+    val dashColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)
 
     Surface(
         modifier = modifier
@@ -150,7 +145,7 @@ internal fun UniversityPassCard(
         border = BorderStroke(1.dp, ticketBorder),
     ) {
         Column(Modifier.fillMaxWidth()) {
-            // 1. 票头浅色柔光色带（不与上方课表争抢视觉重心）
+            // 1. 票头色带（与 App 主题统一）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -162,14 +157,14 @@ internal fun UniversityPassCard(
                     text = "NUFE · 大学旅途",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 1.sp,
-                    color = headerInk,
+                    letterSpacing = 0.8.sp,
+                    color = inkMuted,
                     modifier = Modifier.weight(1f),
                 )
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = badgeColor.copy(alpha = 0.14f),
-                    contentColor = badgeColor,
+                    color = accentColor.copy(alpha = 0.14f),
+                    contentColor = accentColor,
                 ) {
                     Text(
                         text = "${progress.gradeLabel} · ${progress.statusLabel}",
@@ -179,9 +174,9 @@ internal fun UniversityPassCard(
                     )
                 }
             }
-            HorizontalDivider(color = ticketBorder.copy(alpha = 0.7f))
+            HorizontalDivider(color = ticketBorder.copy(alpha = 0.65f))
 
-            // 2. 上半票面：起止站点 + 百分比 + 航线进度轨
+            // 2. 上半票面：放大主百分比 + 轻量起止年份 + 航线进度轨
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -189,55 +184,37 @@ internal fun UniversityPassCard(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Bottom,
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "${progress.enrollYear}.09",
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = inkPrimary,
-                        )
-                        Text(
-                            text = "入学 · 启程",
-                            fontSize = 11.sp,
-                            color = inkMuted,
-                        )
-                    }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "${"%.1f".format(progress.percent)}%",
-                            fontSize = 25.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = if (progress.isGraduated) SuccessGreen else routeStartColor,
-                        )
-                        Text(
-                            text = "大学进度",
-                            fontSize = 10.sp,
-                            color = inkMuted,
-                        )
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.End,
-                    ) {
-                        Text(
-                            text = "${progress.graduationYear}.06",
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = inkPrimary,
-                            textAlign = TextAlign.End,
-                        )
-                        Text(
-                            text = "毕业 · 盛夏",
-                            fontSize = 11.sp,
-                            color = inkMuted,
-                            textAlign = TextAlign.End,
-                        )
-                    }
+                    Text(
+                        text = "${progress.enrollYear}.09",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = inkMuted,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(bottom = 4.dp),
+                    )
+                    Text(
+                        text = "${"%.1f".format(progress.percent)}%",
+                        fontSize = 34.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.5).sp,
+                        color = accentColor,
+                    )
+                    Text(
+                        text = "${progress.graduationYear}.06",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = inkMuted,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(bottom = 4.dp),
+                    )
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
 
                 // 航线进度轨
                 Canvas(
@@ -266,19 +243,19 @@ internal fun UniversityPassCard(
                     for (yr in 1 until progress.durationYears) {
                         val tx = trackStart + span * (yr.toFloat() / progress.durationYears.toFloat())
                         drawCircle(
-                            color = if (tx <= curX) routeStartColor.copy(alpha = 0.5f) else dashColor,
+                            color = if (tx <= curX) accentColor.copy(alpha = 0.5f) else dashColor,
                             radius = 2.dp.toPx(),
                             center = Offset(tx, cy),
                         )
                     }
 
-                    // 已飞行渐变航线
+                    // 已飞行主色航线
                     if (curX > trackStart + 1f) {
                         drawLine(
                             brush = Brush.horizontalGradient(
-                                colors = listOf(routeStartColor, routeEndColor),
+                                colors = listOf(accentColor.copy(alpha = 0.65f), accentColor),
                                 startX = trackStart,
-                                endX = trackEnd,
+                                endX = curX,
                             ),
                             start = Offset(trackStart, cy),
                             end = Offset(curX, cy),
@@ -288,7 +265,7 @@ internal fun UniversityPassCard(
                     }
 
                     // 起点实心点 & 终点空心环
-                    drawCircle(color = routeStartColor, radius = 4.dp.toPx(), center = Offset(trackStart, cy))
+                    drawCircle(color = accentColor, radius = 4.dp.toPx(), center = Offset(trackStart, cy))
                     drawCircle(color = ticketBg, radius = 4.5.dp.toPx(), center = Offset(trackEnd, cy))
                     drawCircle(
                         color = if (progress.isGraduated) SuccessGreen else dashColor,
@@ -297,11 +274,10 @@ internal fun UniversityPassCard(
                         style = Stroke(width = 2.dp.toPx()),
                     )
 
-                    // 当前航标小纸飞机 / 箭头
+                    // 当前航标小纸飞机
                     val markerSize = 6.dp.toPx()
-                    val markerColor = if (progress.isGraduated) SuccessGreen else routeEndColor
                     drawCircle(
-                        color = markerColor.copy(alpha = 0.22f),
+                        color = accentColor.copy(alpha = 0.2f),
                         radius = markerSize * 1.55f,
                         center = Offset(curX, cy),
                     )
@@ -312,7 +288,7 @@ internal fun UniversityPassCard(
                         lineTo(curX - markerSize * 0.75f, cy + markerSize * 0.72f)
                         close()
                     }
-                    drawPath(plane, color = markerColor)
+                    drawPath(plane, color = accentColor)
                 }
 
                 Row(
@@ -327,7 +303,7 @@ internal fun UniversityPassCard(
                             text = label,
                             fontSize = 10.sp,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (active) routeStartColor else inkMuted.copy(alpha = 0.75f),
+                            color = if (active) accentColor else inkMuted.copy(alpha = 0.75f),
                         )
                     }
                 }
@@ -350,30 +326,16 @@ internal fun UniversityPassCard(
                 )
             }
 
-            // 4. 票根 4 列元数据（固定 72dp 高度，与 TicketShape 缺口精确齐平）
+            // 4. 票根 2 列天数信息（与 TicketShape 缺口精确齐平）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(TICKET_STUB_HEIGHT)
                     .background(stubBg)
-                    .padding(horizontal = 18.dp),
+                    .padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                TicketStubMetric(
-                    label = "年级",
-                    value = progress.gradeLabel,
-                    inkPrimary = inkPrimary,
-                    inkMuted = inkMuted,
-                    modifier = Modifier.weight(1f),
-                )
-                TicketStubMetric(
-                    label = "学期",
-                    value = "${progress.currentSemesterIndex}/${progress.totalSemesters}",
-                    inkPrimary = inkPrimary,
-                    inkMuted = inkMuted,
-                    modifier = Modifier.weight(1f),
-                )
                 TicketStubMetric(
                     label = "已历",
                     value = "${progress.passedDays} 天",
