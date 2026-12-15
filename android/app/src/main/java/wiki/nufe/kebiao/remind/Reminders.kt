@@ -39,7 +39,9 @@ import wiki.nufe.kebiao.ui.MainActivity
  * 调课后旧时间的提醒自然被替换掉。
  */
 object Reminders {
-    const val CHANNEL = "class_reminder"
+    const val CHANNEL = "class_reminder_v2"
+    private const val LEGACY_CHANNEL = "class_reminder"
+    val VIBRATION_PATTERN = longArrayOf(0L, 220L, 120L, 220L)
     const val IN_CLASS_VISIBLE_MS = 5 * 60_000L  // 开课后保留 5 分钟，然后静默撤销
     private const val HORIZON_DAYS = 7     // 只排未来这么多天的；更远的等下次同步
     private const val MAX = 40             // 闹钟太多会被部分 ROM 限制
@@ -129,11 +131,15 @@ object Reminders {
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < 26) return
         val manager = context.getSystemService(NotificationManager::class.java)
+        // 清理未开启震动的旧通道，确保已装机用户立刻迁移到带震动的新通道。
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL) }
         if (manager.getNotificationChannel(CHANNEL) != null) return
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "上课提醒", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "课前按设定的分钟数提醒课程、时间和教室"
                 lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+                enableVibration(true)
+                vibrationPattern = VIBRATION_PATTERN
             },
         )
     }
@@ -347,7 +353,13 @@ class ReminderReceiver : BroadcastReceiver() {
             .setContentIntent(open)
             .setAutoCancel(true)
             .setTimeoutAfter(timeout)
-            .setSilent(silenceAlert)
+            .apply {
+                if (silenceAlert) {
+                    setSilent(true)
+                } else {
+                    setVibrate(Reminders.VIBRATION_PATTERN)
+                }
+            }
             .build()
         try {
             NotificationManagerCompat.from(context).notify((at / 60_000L).toInt(), notification)
