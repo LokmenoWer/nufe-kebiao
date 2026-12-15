@@ -630,14 +630,13 @@ internal fun CourseSelectionScreen(
             enter = fadeIn(tween(260)) + scaleIn(tween(320, easing = QuadraticEaseInOut), initialScale = 0.92f),
             exit = fadeOut(tween(180)) + scaleOut(tween(220, easing = QuadraticEaseInOut), targetScale = 0.92f),
         ) {
-            Button(
+            BouncyActionButton(
+                text = "+ 新建计划",
                 onClick = {
                     creating = true
                     if (!loading) refreshPulse++
                 },
-                modifier = Modifier.height(48.dp),
-                shape = RoundedCornerShape(16.dp),
-            ) { Text("+ 新建计划", fontSize = 14.sp, fontWeight = FontWeight.Medium) }
+            )
         }
     }
 

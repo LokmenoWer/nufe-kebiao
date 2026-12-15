@@ -47,6 +47,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import wiki.nufe.kebiao.data.AcademicHubCache
 import wiki.nufe.kebiao.data.Profile
 import wiki.nufe.kebiao.data.AppUpdater
 import wiki.nufe.kebiao.data.Repository
@@ -100,6 +101,7 @@ internal fun AppRoot(
     var hostingVersion by remember { mutableIntStateOf(0) }
     var minePage by remember { mutableStateOf(MinePage.Main) }
     var selectionCreating by remember { mutableStateOf(false) }
+    var academicInSubpage by remember { mutableStateOf(false) }
     var notificationsOk by remember { mutableStateOf(Reminders.canNotify(context)) }
     var exactOk by remember {
         mutableStateOf(Build.VERSION.SDK_INT < 31 || exactAlarms?.canScheduleExactAlarms() == true)
@@ -169,6 +171,11 @@ internal fun AppRoot(
     LaunchedEffect(widgetVersion) {
         reloadLocalNow()
         profile = repo.cachedProfile()
+    }
+    LaunchedEffect(needsLogin) {
+        if (!needsLogin) {
+            withContext(Dispatchers.IO) { AcademicHubCache.load(context) }
+        }
     }
 
     // 整学期缓存按当前日生成视图，跨零点也不需要网络才能切换。
@@ -374,7 +381,12 @@ internal fun AppRoot(
                             rhythmClock12h = rhythmClock12h,
                         )
                         Tab.Academic -> EnterUp {
-                            AcademicScreen(repo = repo, needsLogin = needsLogin, onLogin = ::openSchoolLogin)
+                            AcademicScreen(
+                                repo = repo,
+                                needsLogin = needsLogin,
+                                onLogin = ::openSchoolLogin,
+                                onSubpageChange = { academicInSubpage = it },
+                            )
                         }
                         Tab.CourseSelection -> EnterUp {
                             CourseSelectionScreen(
@@ -438,7 +450,10 @@ internal fun AppRoot(
                         }
                     }
                 }
-                if (!(tab == Tab.Mine && minePage != MinePage.Main) && !(tab == Tab.CourseSelection && selectionCreating)) {
+                if (!(tab == Tab.Mine && minePage != MinePage.Main) &&
+                    !(tab == Tab.CourseSelection && selectionCreating) &&
+                    !(tab == Tab.Academic && academicInSubpage)
+                ) {
                     GlassNav(
                         tab,
                         { next ->
