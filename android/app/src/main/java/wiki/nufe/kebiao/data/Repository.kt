@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import wiki.nufe.kebiao.diag.Diag
+import wiki.nufe.kebiao.sync.AcademicAlerts
 import wiki.nufe.kebiao.sync.ChangeAlert
 import wiki.nufe.kebiao.sync.LoginAlert
 import wiki.nufe.kebiao.ui.isColorOsLike
@@ -92,6 +93,26 @@ class Repository(context: Context) {
     var defaultAcademicModule: String
         get() = prefs.getString("default_academic_module", "Overview") ?: "Overview"
         set(value) = prefs.edit().putString("default_academic_module", value).apply()
+
+    /** 学业更新通知开关：本学期出分提醒（默认开）。 */
+    var academicGradeAlertEnabled: Boolean
+        get() = prefs.getBoolean("academic_grade_alert", true)
+        set(value) = prefs.edit().putBoolean("academic_grade_alert", value).apply()
+
+    /** 出分通知隐藏具体分数以保护锁屏隐私（默认开）。 */
+    var academicGradeAlertHideScore: Boolean
+        get() = prefs.getBoolean("academic_grade_alert_hide_score", true)
+        set(value) = prefs.edit().putBoolean("academic_grade_alert_hide_score", value).apply()
+
+    /** 学业更新通知开关：排考新增/考场变更提醒（默认开）。 */
+    var academicExamAlertEnabled: Boolean
+        get() = prefs.getBoolean("academic_exam_alert", true)
+        set(value) = prefs.edit().putBoolean("academic_exam_alert", value).apply()
+
+    /** 学业更新通知开关：教务新公告提醒（默认关，低打扰）。 */
+    var academicNoticeAlertEnabled: Boolean
+        get() = prefs.getBoolean("academic_notice_alert", false)
+        set(value) = prefs.edit().putBoolean("academic_notice_alert", value).apply()
 
     /**
      * 小组件上下课重画用闹钟时钟：部分 ROM 上更准时，但状态栏可能显示闹钟图标。
@@ -382,6 +403,7 @@ class Repository(context: Context) {
         }
         LoginAlert.clear(app)
         ChangeAlert.clear(app)
+        AcademicAlerts.clear(app)
         AcademicClient.clearCache()
         AcademicHubCache.clear(app)
     }
