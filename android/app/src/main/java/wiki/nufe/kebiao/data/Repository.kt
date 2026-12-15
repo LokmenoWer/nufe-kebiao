@@ -88,6 +88,20 @@ class Repository(context: Context) {
         get() = prefs.getBoolean(KEY_RHYTHM_12H, true)
         set(value) = prefs.edit().putBoolean(KEY_RHYTHM_12H, value).apply()
 
+    /** 首页“大学进度”手动校准的入学年份；null 表示按学号/学期自动推断。 */
+    var universityEnrollYear: Int?
+        get() = if (prefs.contains("university_enroll_year")) prefs.getInt("university_enroll_year", 0).takeIf { it in 2015..2040 } else null
+        set(value) {
+            val ed = prefs.edit()
+            if (value == null) ed.remove("university_enroll_year") else ed.putInt("university_enroll_year", value)
+            ed.apply()
+        }
+
+    /** 首页“大学进度”学制年数（默认 4 年，支持 3/4/5 年）。 */
+    var universityDurationYears: Int
+        get() = prefs.getInt("university_duration_years", 4).coerceIn(3, 5)
+        set(value) = prefs.edit().putInt("university_duration_years", value.coerceIn(3, 5)).apply()
+
     /**
      * 小组件上下课重画用闹钟时钟：部分 ROM 上更准时，但状态栏可能显示闹钟图标。
      * 第一次读取时按当时的上课通知定初值并存下来：开着通知的本来就有闹钟图标，自动打开；
