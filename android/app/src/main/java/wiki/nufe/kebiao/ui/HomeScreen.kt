@@ -79,6 +79,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -608,13 +609,26 @@ private fun TodayCardView(
         val syncText = snapshot?.let(::homeSyncText)
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (mode == CardMode.DAY && plan != null && plan.slots.isNotEmpty()) {
-                Text(
-                    "还有 ${plan.slots.size} 门课",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+            if (mode == CardMode.DAY && plan != null) {
+                val (daySummary, daySummaryColor) = when {
+                    plan.slots.isNotEmpty() -> "还有 ${plan.slots.size} 门课" to MaterialTheme.colorScheme.primary
+                    plan.emptyKind == EmptyKind.FINISHED -> "已完成 ${plan.total} 门课" to MaterialTheme.colorScheme.onSurfaceVariant
+                    plan.emptyKind == EmptyKind.ALL_CANCELLED -> "停课 ${plan.day?.cancelled?.size ?: 0} 门" to WarmOrange
+                    plan.emptyKind == EmptyKind.REST_WEEKDAY || plan.emptyKind == EmptyKind.REST_WEEKEND -> "今日无课" to SuccessGreen
+                    plan.emptyKind == EmptyKind.HOLIDAY -> "假期中" to SuccessGreen
+                    plan.emptyKind == EmptyKind.AFTER_TERM -> "本学期已结课" to MaterialTheme.colorScheme.onSurfaceVariant
+                    plan.emptyKind == EmptyKind.BEFORE_TERM -> plan.statusSummary to MaterialTheme.colorScheme.primary
+                    plan.emptyKind == EmptyKind.STALE -> "缓存已过期" to WarmOrange
+                    else -> "" to MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                if (daySummary.isNotEmpty()) {
+                    Text(
+                        daySummary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = daySummaryColor,
+                    )
+                }
             } else if (mode == CardMode.WEEK) {
                 val weekLessonCount = weekCols.sumOf { it.slots.size }
                 val weekHoliday = weekBlock?.week == null
@@ -745,91 +759,103 @@ private fun TodayCardView(
                     )
                 }
             } else {
-                AnimatedContent(
-                    targetState = showAll,
-                    transitionSpec = {
-                        val collapsing = !targetState
-                        (slideInVertically(
-                            animationSpec = tween(320, easing = QuadraticEaseInOut),
-                            initialOffsetY = { if (collapsing) it / 3 else -it / 3 },
-                        ) + fadeIn(tween(180))) togetherWith
-                            (slideOutVertically(
-                                animationSpec = tween(240, easing = QuadraticEaseInOut),
-                                targetOffsetY = { if (collapsing) -it / 3 else it / 3 },
-                            ) + fadeOut(tween(120)))
-                    },
-                    label = "today-expand",
-                ) { expanded ->
-                    val shown = if (expanded && fullSlots.isNotEmpty()) fullSlots else plan.slots
-                    if (shown.isEmpty()) {
-                        Column {
-                            EmptyDayBanner(plan = plan)
-                            val preview = plan.preview
-                            if (preview != null) {
-                                Spacer(Modifier.height(14.dp))
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
-                                Spacer(Modifier.height(12.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        "${preview.title} · ${preview.slots.size} 门",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    preview.slots.firstOrNull()?.lesson?.let { first ->
-                                        Surface(
-                                            shape = RoundedCornerShape(50),
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                            contentColor = MaterialTheme.colorScheme.primary,
-                                        ) {
-                                            Text(
-                                                "首节 ${first.start}",
-                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    AnimatedContent(
+                        targetState = showAll,
+                        transitionSpec = {
+                            val collapsing = !targetState
+                            (slideInVertically(
+                                animationSpec = tween(320, easing = QuadraticEaseInOut),
+                                initialOffsetY = { if (collapsing) it / 3 else -it / 3 },
+                            ) + fadeIn(tween(180))) togetherWith
+                                (slideOutVertically(
+                                    animationSpec = tween(240, easing = QuadraticEaseInOut),
+                                    targetOffsetY = { if (collapsing) -it / 3 else it / 3 },
+                                ) + fadeOut(tween(120)))
+                        },
+                        label = "today-expand",
+                    ) { expanded ->
+                        val shown = if (expanded && fullSlots.isNotEmpty()) fullSlots else plan.slots
+                        if (shown.isEmpty()) {
+                            Column {
+                                EmptyDayBanner(plan = plan)
+                                val cancelledToday = if (plan.emptyKind == EmptyKind.ALL_CANCELLED) {
+                                    plan.day?.cancelled.orEmpty()
+                                } else emptyList()
+                                if (cancelledToday.isNotEmpty()) {
+                                    Spacer(Modifier.height(10.dp))
+                                    cancelledToday.forEachIndexed { idx, item ->
+                                        CancelledLessonRow(item)
+                                        if (idx != cancelledToday.lastIndex) Spacer(Modifier.height(8.dp))
+                                    }
+                                }
+                                val preview = plan.preview
+                                if (preview != null) {
+                                    Spacer(Modifier.height(14.dp))
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
+                                    Spacer(Modifier.height(12.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            "${preview.title} · ${preview.slots.size} 门",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        preview.slots.firstOrNull()?.lesson?.let { first ->
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                                contentColor = MaterialTheme.colorScheme.primary,
+                                            ) {
+                                                Text(
+                                                    "首节 ${first.start}",
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
                                         }
                                     }
-                                }
-                                Spacer(Modifier.height(10.dp))
-                                preview.slots.forEachIndexed { index, slot ->
-                                    LessonRow(slot) {
-                                        selectedCourse = SelectedCourse(preview.day, listOf(slot))
+                                    Spacer(Modifier.height(10.dp))
+                                    preview.slots.forEachIndexed { index, slot ->
+                                        LessonRow(slot) {
+                                            selectedCourse = SelectedCourse(preview.day, listOf(slot))
+                                        }
+                                        if (index != preview.slots.lastIndex) Spacer(Modifier.height(12.dp))
                                     }
-                                    if (index != preview.slots.lastIndex) Spacer(Modifier.height(12.dp))
-                                }
-                                if (preview.cancelled.isNotEmpty()) {
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(
-                                        "停课：" + preview.cancelled.joinToString("、") { "${it.name} ${it.start}" },
-                                        fontSize = 11.sp,
-                                        color = WarmOrange,
-                                    )
+                                    if (preview.cancelled.isNotEmpty()) {
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            "停课：" + preview.cancelled.joinToString("、") { "${it.name} ${it.start}" },
+                                            fontSize = 11.sp,
+                                            color = WarmOrange,
+                                        )
+                                    }
                                 }
                             }
-                        }
-                    } else {
-                        Column {
-                            shown.forEachIndexed { index, slot ->
-                                LessonRow(slot) {
-                                    plan.day?.let { d -> selectedCourse = SelectedCourse(d, listOf(slot)) }
+                        } else {
+                            Column {
+                                shown.forEachIndexed { index, slot ->
+                                    LessonRow(slot) {
+                                        plan.day?.let { d -> selectedCourse = SelectedCourse(d, listOf(slot)) }
+                                    }
+                                    if (index != shown.lastIndex) Spacer(Modifier.height(12.dp))
                                 }
-                                if (index != shown.lastIndex) Spacer(Modifier.height(12.dp))
                             }
                         }
                     }
-                }
-                if (plan.cancelled.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        "停课：" + plan.cancelled.joinToString("、") { "${it.name} ${it.start}" },
-                        fontSize = 11.sp,
-                        color = WarmOrange,
-                    )
+                    if (plan.emptyKind != EmptyKind.ALL_CANCELLED && plan.cancelled.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "停课：" + plan.cancelled.joinToString("、") { "${it.name} ${it.start}" },
+                            fontSize = 11.sp,
+                            color = WarmOrange,
+                        )
+                    }
                 }
             }
         }
@@ -1038,6 +1064,59 @@ internal fun ModePill(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 color = content,
             )
+        }
+    }
+}
+
+@Composable
+private fun CancelledLessonRow(item: Cancelled) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(WarmOrange.copy(alpha = 0.75f)),
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    item.name,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    textDecoration = TextDecoration.LineThrough,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val detail = listOf("${item.start}–${item.end}", item.room)
+                    .filter(String::isNotBlank)
+                    .joinToString(" · ")
+                if (detail.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "原 $detail",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Tag("停课", WarmOrange)
         }
     }
 }
