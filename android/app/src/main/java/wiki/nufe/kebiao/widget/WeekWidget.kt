@@ -16,6 +16,7 @@ import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.layout.Alignment
@@ -38,6 +39,7 @@ import wiki.nufe.kebiao.data.Tone
 import wiki.nufe.kebiao.data.State
 import wiki.nufe.kebiao.data.WEEKDAY
 import wiki.nufe.kebiao.data.headerNote
+import wiki.nufe.kebiao.data.nearestClassWeek
 import wiki.nufe.kebiao.data.shortDate
 import wiki.nufe.kebiao.data.weekColumns
 import wiki.nufe.kebiao.data.weekToShow
@@ -196,7 +198,44 @@ private fun WeekContent(context: Context, data: WidgetData) {
             val colW = if (columns.isEmpty()) 0f else usableW / columns.size - COL_GAP
             val layout = if (gridH > 0) layoutGrid(cells, gridH, colW - CHIP_PAD_H, m, labelH, endH) else null
             if (layout == null) {
-                Label(if (block?.week == null) "假期中" else "这周没有课", size = 14.sp, bold = true)
+                val isHoliday = block?.week == null
+                val accent = if (isHoliday) REST else ACCENT
+                val nextWeekTarget = block?.week?.let { nearestClassWeek(snapshot.payload.weeks, it) }
+                Box(
+                    modifier = GlanceModifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = GlanceModifier
+                                .cornerRadius(12.dp)
+                                .background(widgetTintBg(accent))
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Label(
+                                if (isHoliday) "假期中" else "本周无排课",
+                                size = 12.sp,
+                                bold = true,
+                                color = solid(accent),
+                            )
+                        }
+                        Spacer(GlanceModifier.height(6.dp))
+                        Label(
+                            if (isHoliday) "假期期间没有课程安排" else "这周没有课，点按查看完整课表",
+                            size = 11.sp,
+                            color = GlanceTheme.colors.onSurfaceVariant,
+                        )
+                        if (!isHoliday && nextWeekTarget != null) {
+                            Spacer(GlanceModifier.height(4.dp))
+                            Label(
+                                "最近有课：第 $nextWeekTarget 周",
+                                size = 10.sp,
+                                bold = true,
+                                color = solid(ACCENT),
+                            )
+                        }
+                    }
+                }
                 return@Column
             }
             Row(modifier = GlanceModifier.fillMaxWidth().height(DAY_ROW_H.dp)) {

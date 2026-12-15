@@ -40,6 +40,7 @@ internal fun PermissionSetupDialog(
     onOpenExactAlarm: () -> Unit,
     onOpenPromoted: () -> Unit,
     onOpenAutoStart: () -> Unit,
+    onOpenPinWidget: () -> Unit,
     onOpenBattery: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -91,6 +92,13 @@ internal fun PermissionSetupDialog(
                         onClick = onOpenAutoStart,
                     )
                 }
+                PermissionDialogRow(
+                    title = "创建卡片",
+                    detail = rom.pinWidgetStep,
+                    allowed = false,
+                    action = "去设置",
+                    onClick = onOpenPinWidget,
+                )
                 PermissionDialogRow(
                     title = "后台运行",
                     detail = rom.batteryStep,
