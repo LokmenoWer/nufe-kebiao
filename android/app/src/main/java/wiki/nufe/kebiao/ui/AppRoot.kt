@@ -97,6 +97,8 @@ internal fun AppRoot(
     var widgetWeek by remember { mutableStateOf(false) }
     var widgetPulse by remember { mutableIntStateOf(0) }
     var rhythmClock12h by remember { mutableStateOf(repo.rhythmClock12h) }
+    var universityEnrollYear by remember { mutableStateOf(repo.universityEnrollYear) }
+    var universityDurationYears by remember { mutableIntStateOf(repo.universityDurationYears) }
     var focusVpn by remember { mutableStateOf(false) }
     var hostingVersion by remember { mutableIntStateOf(0) }
     var minePage by remember { mutableStateOf(MinePage.Main) }
@@ -394,6 +396,15 @@ internal fun AppRoot(
                             viewPulse = widgetPulse,
                             onViewConsumed = { widgetPulse = 0 },
                             rhythmClock12h = rhythmClock12h,
+                            profile = profile,
+                            universityEnrollYear = universityEnrollYear,
+                            universityDurationYears = universityDurationYears,
+                            onUpdateUniversityConfig = { yearOverride, duration ->
+                                universityEnrollYear = yearOverride
+                                universityDurationYears = duration
+                                repo.universityEnrollYear = yearOverride
+                                repo.universityDurationYears = duration
+                            },
                         )
                         Tab.Academic -> EnterUp {
                             AcademicScreen(
