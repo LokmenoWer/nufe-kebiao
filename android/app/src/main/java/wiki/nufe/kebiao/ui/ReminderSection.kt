@@ -430,20 +430,23 @@ internal fun TimeWheelDialog(
     initial: Int,
     onDismiss: () -> Unit,
     onConfirm: (Int) -> Unit,
+    title: String = "上课前提示时间",
+    subtitle: String = "提前多久提醒你",
+    maxMinutes: Int = 60,
 ) {
-    val start = initial.coerceIn(1, 60)
+    val start = initial.coerceIn(1, maxMinutes)
     var selected by remember { mutableIntStateOf(start) }
 
     PopupCard(onDismissRequest = onDismiss) {
-        Text("上课前提示时间", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(2.dp))
         Text(
-            "提前多久提醒你",
+            subtitle,
             fontSize = 12.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(8.dp))
-        MinuteWheel(initial = start, onSelected = { selected = it })
+        MinuteWheel(initial = start, maxMinutes = maxMinutes, onSelected = { selected = it })
         Spacer(Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -469,8 +472,8 @@ internal fun TimeWheelDialog(
 
 /** 数字单独滚动，“提前 / 分钟”固定；上下相邻数字按距离缩小、变淡并透视。 */
 @Composable
-private fun MinuteWheel(initial: Int, onSelected: (Int) -> Unit) {
-    val pager = rememberPagerState(initialPage = initial.coerceIn(1, 60) - 1, pageCount = { 60 })
+private fun MinuteWheel(initial: Int, maxMinutes: Int = 60, onSelected: (Int) -> Unit) {
+    val pager = rememberPagerState(initialPage = initial.coerceIn(1, maxMinutes) - 1, pageCount = { maxMinutes })
     val view = LocalView.current
     var lastPage by remember { mutableIntStateOf(pager.currentPage) }
     LaunchedEffect(pager) {

@@ -15,7 +15,8 @@ import wiki.nufe.kebiao.ui.MainActivity
 
 object ChangeAlert {
     private const val ID = 41_002
-    private const val CHANNEL = "timetable_changes"
+    private const val CHANNEL = "timetable_changes_v2"
+    private const val LEGACY_CHANNEL = "timetable_changes"
     internal const val PREF_SIGNATURE = "change_alert_signature"
 
     internal fun signature(changes: List<TimetableChange>): String = changes.map { change ->
@@ -40,8 +41,12 @@ object ChangeAlert {
             ) || !Reminders.canNotify(context)
         ) return
         val changed = requireNotNull(payload.changedAt)
-        context.getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, "调课通知", NotificationManager.IMPORTANCE_DEFAULT),
+        val manager = context.getSystemService(NotificationManager::class.java)
+        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL) }
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL, "调课通知", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                Reminders.configureAlertChannel(this)
+            },
         )
         val target = Intent(context, MainActivity::class.java)
             .putExtra(MainActivity.EXTRA_VIEW, MainActivity.VIEW_CHANGES)
@@ -55,6 +60,7 @@ object ChangeAlert {
             .setSmallIcon(R.drawable.ic_notify_calendar)
             .setContentTitle("课表有变化")
             .setContentText(text)
+            .setVibrate(Reminders.VIBRATION_PATTERN)
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()

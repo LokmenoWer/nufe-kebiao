@@ -139,6 +139,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         snapshot?.let { LoginAlert.update(applicationContext, it.payload) }
         Reminders.reschedule(applicationContext)
         Sync.redraw(applicationContext)
+        runCatching { AcademicAlerts.checkInBackground(applicationContext) }
         val payload = snapshot?.payload
         val next = if (payload != null) Sync.nextRedrawMs(payload, Now.current())
         else System.currentTimeMillis() + 30 * 60_000L
