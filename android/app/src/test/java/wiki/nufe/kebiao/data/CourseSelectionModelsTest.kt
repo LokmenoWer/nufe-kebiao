@@ -212,4 +212,44 @@ class CourseSelectionModelsTest {
         assertTrue(formatCompactTurnTime(now - 3600, now + 86400, "running", now).endsWith("截止"))
         assertTrue(formatCompactTurnTime(now + 3600, now + 86400, "upcoming", now).endsWith("开抢"))
     }
+
+    @Test fun localClientParsesTurnAndPrefersCourseName() {
+        val rawTurn = JSONObject("""
+            {
+              "id": 3001,
+              "name": "2026-2027-2 四史课选课",
+              "selectDateTimeRange": {
+                "startDateTime": "2026-12-21 12:30:00",
+                "endDateTime": "2026-12-22 12:30:00"
+              },
+              "selectDateTimeText": "2026-12-21 12:30~2026-12-22 12:30",
+              "limitCount": 1,
+              "addRulesText": ["不允许时间冲突"]
+            }
+        """.trimIndent())
+        val turn = LocalCourseSelectionClient.parseLocalTurn(rawTurn, 122385)!!
+        assertEquals(3001, turn.id)
+        assertEquals(122385, turn.studentId)
+        assertTrue(turn.startAt > 0.0)
+        assertEquals(listOf("不允许时间冲突"), turn.rules)
+
+        val rawLesson = JSONObject("""
+            {
+              "id": 9001,
+              "code": "SS01.01",
+              "nameZh": "全校",
+              "course": {"nameZh": "改革开放史"},
+              "campus": {"nameZh": "仙林校区"},
+              "teachers": [{"nameZh": "张老师"}],
+              "dateTimePlace": {"textZh": "线上"},
+              "limitCount": 1125,
+              "selectedCount": 1007
+            }
+        """.trimIndent())
+        val lesson = LocalCourseSelectionClient.parseLocalLesson(rawLesson, setOf(9001))!!
+        assertEquals("改革开放史", lesson.name)
+        assertEquals("改革开放史", lesson.displayTitle)
+        assertTrue(lesson.selected)
+        assertEquals(1007, lesson.selectedCount)
+    }
 }
