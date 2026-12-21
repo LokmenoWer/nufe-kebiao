@@ -895,8 +895,8 @@ def save_plan(uid: int, student_id: int, turn_id: int, lesson_ids: list[int],
                "monitor_first": bool(monitor_first), "auto_drop": bool(auto_drop)}
     existing = db.connect().execute("SELECT status,pending_request_id FROM selection_plans WHERE user_id=? AND turn_id=?",
                                     (uid, turn_id)).fetchone()
-    if existing and existing["status"] in ("running", "monitoring", "success"):
-        raise SelectionError("计划正在执行或已经成功，不能修改", 409)
+    if existing and existing["status"] in ("running", "monitoring"):
+        raise SelectionError("计划正在执行或监控中，不能修改", 409)
     if existing and existing["pending_request_id"]:
         raise SelectionError("上一选课请求仍待学校确认，暂时不能修改志愿", 409)
     with db.tx() as c:
@@ -925,7 +925,7 @@ def save_plan(uid: int, student_id: int, turn_id: int, lesson_ids: list[int],
 def cancel_plan(uid: int, plan_id: int) -> None:
     with db.tx() as c:
         changed = c.execute("""UPDATE selection_plans SET status='cancelled',updated_at=?,finished_at=?
-                             WHERE id=? AND user_id=? AND status IN ('scheduled','failed','cancelled','monitoring')
+                             WHERE id=? AND user_id=? AND status IN ('scheduled','failed','cancelled','monitoring','success')
                              AND pending_request_id IS NULL""",
                             (db.now(), db.now(), plan_id, uid)).rowcount
     if not changed:
@@ -1234,7 +1234,16 @@ def _record_drop(row, lesson: dict, request_id=None, *, track_recovery: bool = T
     is_new = lesson["id"] in selected
     selected.discard(lesson["id"])
     payload = _payload(row)
-    message = f"已退掉 {lesson['name']}，正在抢第一志愿"
+    is_monitoring = _monitoring(fresh, payload) if fresh else False
+    if track_recovery:
+        message = f"已退掉 {lesson['name']}，正在抢第一志愿"
+        event_stage, event_outcome, event_message = "drop", "success", "备选课程已退选"
+    elif is_monitoring:
+        message = f"{lesson['name']} 已在教务系统中退选，继续抢第一志愿"
+        event_stage, event_outcome, event_message = "drop", "success", "备选课程已在教务系统中退选"
+    else:
+        message = _result_text(payload, selected) if selected else None
+        event_stage, event_outcome, event_message = "reconcile", "retry", "教务系统已退选，重新纳入抢课"
     now = db.now()
     with db.tx() as c:
         c.execute("""UPDATE selection_plans SET selected_lesson_ids=?,
@@ -1248,9 +1257,10 @@ def _record_drop(row, lesson: dict, request_id=None, *, track_recovery: bool = T
                   (json.dumps(sorted(selected)), lesson["id"], track_recovery, lesson["id"], message, now,
                    lesson["id"], lesson["id"], lesson["id"], plan_id))
     if is_new:
-        _record_event(plan_id, "drop", "success", lesson_id=lesson["id"], message="备选课程已退选",
+        _record_event(plan_id, event_stage, event_outcome, lesson_id=lesson["id"], message=event_message,
                       request_id=request_id)
-    log.info("selection plan=%s user=%s dropped fallback lesson=%s", plan_id, row["user_id"], lesson["id"])
+    log.info("selection plan=%s user=%s dropped lesson=%s track_recovery=%s",
+             plan_id, row["user_id"], lesson["id"], track_recovery)
 
 
 def _succeed(row, session: PoliteSession, lesson: dict, request_id=None) -> str:
@@ -1264,7 +1274,7 @@ def _succeed(row, session: PoliteSession, lesson: dict, request_id=None) -> str:
         if vpn.vpn_session(session):
             _save_session(uid, session)
     except Exception as error:
-        log.info("selection plan=%s timetable refresh deferred: %s", plan_id, type(error).__name__)
+        log.info("selection plan=%s timetable refresh deferred: %s", row["id"], type(error).__name__)
         service.request_refresh(uid, "抢课成功")
     return status
 
@@ -1299,15 +1309,23 @@ def _execute(row) -> None:
 
 def _reconcile(row, session: PoliteSession, token: str, lessons: list[dict], request_id=None) -> tuple[bool, set[int], set[int]]:
     school_selected = _school_selected_ids(session, token, row["student_assoc"], row["turn_id"])
-    selected = set(school_selected)
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
     known = _selected_ids(fresh) if fresh else _selected_ids(row)
-    selected |= known
+    for lesson in lessons:
+        if lesson["id"] not in known or lesson["id"] in school_selected:
+            continue
+        if (fresh and fresh["pending_lesson_id"] == lesson["id"]
+                and fresh["pending_operation"] in ("drop_predicate", "drop")):
+            continue
+        _record_drop(row, lesson, track_recovery=False)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    known = _selected_ids(fresh) if fresh else set()
+    selected = set(school_selected)
     reconcile_lessons = lessons[:1] if fresh and _monitoring(fresh) else lessons
     for lesson in reconcile_lessons:
         if lesson["id"] not in selected:
             continue
-        if lesson["id"] in school_selected and lesson["id"] not in known:
+        if lesson["id"] not in known:
             _record_event(row["id"], "reconcile", "success", lesson_id=lesson["id"], message="教务系统已包含该课程")
         if _succeed(row, session, lesson, request_id) != "running":
             return True, selected, school_selected
@@ -1457,10 +1475,11 @@ def _execute_guarded(row) -> None:
                 if fallback["id"] in _selected_ids(fresh) and fallback["id"] not in school_selected:
                     _record_drop(row, fallback, track_recovery=False)
 
+        fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
         pending_id = row["pending_lesson_id"]
         if _mode(payload) == "multiple":
             ordered = [lesson for lesson in lessons if lesson["id"] not in selected]
-        elif payload.get("monitor_first") and selected:
+        elif fresh and _monitoring(fresh):
             ordered = lessons[:1]
         else:
             ordered = lessons

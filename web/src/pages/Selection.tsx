@@ -70,7 +70,7 @@ export function Selection({ me, onOpenVpn }: { me: Me; onOpenVpn: () => void }) 
   const { toast, confirm } = useFeedback();
   const currentTurn = turns.find((turn) => turn.id === turnId) || null;
   const currentPlan = plans.find((plan) => plan.turn_id === turnId && plan.status !== "cancelled") || null;
-  const locked = Boolean(currentPlan && ["running", "monitoring", "success"].includes(currentPlan.status));
+  const locked = Boolean(currentPlan && ["running", "monitoring"].includes(currentPlan.status));
 
   const loadTurns = useCallback(async (manual = false) => {
     setLoading(true); setError("");
@@ -264,12 +264,23 @@ export function Selection({ me, onOpenVpn }: { me: Me; onOpenVpn: () => void }) 
   };
 
   const cancelPlan = async (plan: SelectionPlan) => {
-    if (!await confirm({ title: "取消这个抢课计划？", message: plan.turn_name ? `将取消“${plan.turn_name}”的抢课计划，已保存的志愿顺序也会被删除。` : "将取消这个抢课计划，已保存的志愿顺序也会被删除。", confirmText: "取消计划", danger: true })) return;
+    const isSuccess = plan.status === "success";
+    if (!await confirm(isSuccess ? {
+      title: "移除已完成的选课记录？",
+      message: "仅清除本站记录，不会影响教务系统中已选课程；如你已在教务系统退选，移除后可重新设置本批次计划。",
+      confirmText: "移除记录",
+      danger: false,
+    } : {
+      title: "取消这个抢课计划？",
+      message: plan.turn_name ? `将取消“${plan.turn_name}”的抢课计划，已保存的志愿顺序也会被删除。` : "将取消这个抢课计划，已保存的志愿顺序也会被删除。",
+      confirmText: "取消计划",
+      danger: true,
+    })) return;
     try {
       await api.post(`api/course-selection/plans/${plan.id}/cancel`);
       setPlans((items) => items.filter((item) => item.id !== plan.id));
       if (plan.turn_id === turnId) setChosen([]);
-      toast("计划已取消", "success");
+      toast(isSuccess ? "已移除完成记录" : "计划已取消", "success");
     } catch (err) { toast((err as Error).message, "error"); }
   };
 
@@ -309,7 +320,7 @@ function PlanCard({ plan, onRun, onCancel }: { plan: SelectionPlan; onRun: () =>
   const monitorOnly = plan.monitor_first && (selectedIds.length > 0 || plan.monitor_started) && !selectedIds.includes(plan.lessons?.[0]?.id || -1);
   const now = Date.now() / 1000;
   const canRun = !monitorOnly && ["scheduled", "failed"].includes(plan.status) && plan.start_at <= now && now <= plan.end_at;
-  return <article className={`plan-card ${tone}`}><div className="plan-band"><span><CircleDot />{status}</span><span>已尝试 {plan.attempts || 0} 轮</span></div><div className="plan-content"><div className="plan-title"><div><h3>{plan.turn_name || `批次 ${plan.turn_id}`}</h3><p>{plan.mode === "multiple" ? "多门模式" : "单门模式"}{plan.monitor_first ? " · 监控第一志愿" : ""}</p></div><div className="button-row">{["scheduled", "failed"].includes(plan.status) && <button className="button small secondary" disabled={!canRun} title={monitorOnly ? "请打开本地助手继续监控" : canRun ? "立即按志愿顺序尝试选课" : "选课开放后可手动开始"} onClick={onRun}><Zap />{plan.status === "failed" ? "重试" : "立即抢课"}</button>}{["scheduled", "failed", "monitoring"].includes(plan.status) && <button className="button small ghost" onClick={onCancel}><Trash2 /> 取消计划</button>}</div></div><div className="plan-metrics"><div><span>开放时间</span><strong>{T.formatDateTime(plan.start_at)}</strong></div><div><span>下次尝试</span><strong>{plan.next_attempt_at ? T.formatDateTime(plan.next_attempt_at) : plan.status === "running" ? "正在进行" : plan.status === "monitoring" ? "等待本地助手" : "等待执行"}</strong></div><div><span>选课结果</span><strong className={plan.result_text ? "success-text" : ""}>{plan.result_text || "尚未选中"}</strong></div></div><ol className="plan-lessons">{(plan.lessons || []).map((lesson, index) => {
+  return <article className={`plan-card ${tone}`}><div className="plan-band"><span><CircleDot />{status}</span><span>已尝试 {plan.attempts || 0} 轮</span></div><div className="plan-content"><div className="plan-title"><div><h3>{plan.turn_name || `批次 ${plan.turn_id}`}</h3><p>{plan.mode === "multiple" ? "多门模式" : "单门模式"}{plan.monitor_first ? " · 监控第一志愿" : ""}</p></div><div className="button-row">{["scheduled", "failed"].includes(plan.status) && <button className="button small secondary" disabled={!canRun} title={monitorOnly ? "请打开本地助手继续监控" : canRun ? "立即按志愿顺序尝试选课" : "选课开放后可手动开始"} onClick={onRun}><Zap />{plan.status === "failed" ? "重试" : "立即抢课"}</button>}{["scheduled", "failed", "monitoring", "success"].includes(plan.status) && <button className="button small ghost" onClick={onCancel}><Trash2 /> {plan.status === "success" ? "移除记录" : "取消计划"}</button>}</div></div><div className="plan-metrics"><div><span>开放时间</span><strong>{T.formatDateTime(plan.start_at)}</strong></div><div><span>下次尝试</span><strong>{plan.next_attempt_at ? T.formatDateTime(plan.next_attempt_at) : plan.status === "running" ? "正在进行" : plan.status === "monitoring" ? "等待本地助手" : "等待执行"}</strong></div><div><span>选课结果</span><strong className={plan.result_text ? "success-text" : ""}>{plan.result_text || "尚未选中"}</strong></div></div><ol className="plan-lessons">{(plan.lessons || []).map((lesson, index) => {
     const selected = selectedIds.includes(lesson.id) || lesson.id === plan.selected_lesson_id;
     return <li className={selected ? "selected" : ""} key={lesson.id}><span>{index + 1}</span><strong>{lesson.name}</strong>{selected && <CheckCircle2 />}</li>;
   })}</ol>{plan.last_error && <div className={`plan-feedback ${plan.status === "failed" ? "error" : ""}`}><Info />{plan.last_error}</div>}{plan.events?.length ? <details className="plan-events"><summary><ListChecks /> 运行记录 · {plan.events.length}</summary><ol>{[...plan.events].reverse().map((event, index) => <li key={`${event.time}-${index}`}><i /><div><strong>{EVENT_STAGE[event.stage] || event.stage}<span>{event.status}</span><time>{T.formatDateTime(event.time)}</time></strong>{event.message && <p>{event.message}</p>}{event.request_id && <code>请求 {event.request_id}</code>}</div></li>)}</ol></details> : null}</div></article>;

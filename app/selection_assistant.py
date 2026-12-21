@@ -213,10 +213,10 @@ def finish(uid: int, plan_id: int, outcome: str, lesson_id: int | None, message:
         if not lesson:
             raise cs.SelectionError("结果课程不属于当前计划", 422)
         if outcome in ("dropped", "removed"):
-            if not cs._monitoring(row):
+            if outcome == "dropped" and not cs._monitoring(row):
                 raise cs.SelectionError("当前计划不允许自动退课", 409)
             cs._record_drop(row, lesson, request_id, track_recovery=outcome == "dropped")
-            service.request_refresh(uid, "本地助手退选备选课程")
+            service.request_refresh(uid, "本地助手退选备选课程" if outcome == "dropped" else "本地助手检测到课程已退选")
             return {"ok": True, "continue": True}
         status = cs._record_success(row, lesson, request_id)
         if status != "running":

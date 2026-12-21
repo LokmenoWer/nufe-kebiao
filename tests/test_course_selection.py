@@ -248,6 +248,7 @@ def test_multiple_courses_resume_only_unselected(uid, monkeypatch):
     assert submissions == [1, 2]
 
     monkeypatch.setattr(cs.db, "now", lambda: fresh["next_attempt_at"])
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: {2})
     claimed = cs._claim(row["id"], None, manual=False)
     cs._execute(claimed)
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
@@ -280,6 +281,7 @@ def test_multiple_reconcile_preserves_other_pending_request(uid, monkeypatch):
     row = _running_plan(uid, monkeypatch, mode="multiple")
     payload = cs._payload(row)
     assert cs._record_success(row, payload["lessons"][1], "request-2") == "running"
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: {2})
     cs._set_pending(row["id"], 1, "saved-request")
     row = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
     monkeypatch.setattr(cs, "_submit", lambda *args: pytest.fail("已有请求编号不应重复提交"))
@@ -1227,3 +1229,46 @@ def test_web_curl_endpoint_requires_csrf_and_validates(uid, monkeypatch):
     assert resp_ok.status_code == 200
     assert resp_ok.headers.get("cache-control") == "no-store"
     assert resp_ok.json()["curl"] == f"curl '{cs.API_BASE}/add-request'"
+
+
+def test_success_plan_can_be_cancelled_and_resaved_after_manual_drop(uid, monkeypatch):
+    _mock_catalog(monkeypatch)
+    plan = cs.save_plan(uid, 122385, 1321, [118785])
+    with db.tx() as c:
+        c.execute("UPDATE selection_plans SET status='success',selected_lesson_id=118785,selected_lesson_ids='[118785]' WHERE id=?",
+                  (plan["id"],))
+
+    resaved = cs.save_plan(uid, 122385, 1321, [118784])
+    assert resaved["status"] == "scheduled"
+    assert resaved["selected_lesson_id"] is None
+    assert resaved["selected_lesson_ids"] == []
+    assert [lesson["id"] for lesson in resaved["lessons"]] == [118784]
+
+    with db.tx() as c:
+        c.execute("UPDATE selection_plans SET status='success',selected_lesson_id=118784,selected_lesson_ids='[118784]' WHERE id=?",
+                  (resaved["id"],))
+    cs.cancel_plan(uid, resaved["id"])
+    fresh = db.connect().execute("SELECT status FROM selection_plans WHERE id=?", (resaved["id"],)).fetchone()
+    assert fresh["status"] == "cancelled"
+
+
+def test_multiple_mode_reconcile_reselects_manually_dropped_course(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch, mode="multiple", target_count=2)
+    payload = cs._payload(row)
+    assert cs._record_success(row, payload["lessons"][1], "request-2") == "running"
+    row = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert cs._selected_ids(row) == {2}
+
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: set())
+    submissions = []
+    results = iter([
+        {"success": True},
+        {"success": False, "errorMessage": "教学班人数已满"},
+    ])
+    monkeypatch.setattr(cs, "_submit", lambda *args: submissions.append(args[4]["lessonAssoc"]) or f"req-{len(submissions)}")
+    monkeypatch.setattr(cs, "_wait_result", lambda *args: next(results))
+    cs._execute(row)
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    assert fresh["status"] == "scheduled"
+    assert cs._selected_ids(fresh) == {1}
+    assert submissions == [1, 2]

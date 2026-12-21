@@ -1122,9 +1122,8 @@ def assistant_event(body: AssistantEventIn, request: Request):
 @app.post("/assistant/finish")
 def assistant_finish(body: AssistantFinishIn, request: Request):
     uid = _selection_result(lambda: _assistant_user(request))
-    _selection_result(lambda: selection_assistant.finish(
+    return _selection_result(lambda: selection_assistant.finish(
         uid, body.plan_id, body.outcome, body.lesson_id, body.message, body.request_id))
-    return {"ok": True}
 
 
 # ---------- 凭据 / 账号 ----------

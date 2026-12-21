@@ -190,12 +190,19 @@ func TestSchoolRunRetriesUntilSuccess(t *testing.T) {
 func TestSchoolRunMultipleCoursesResumesOnlyRemaining(t *testing.T) {
 	var mu sync.Mutex
 	submissions := []int{}
+	selectedIDs := map[int]bool{}
 	secondAttempts := 0
 	schoolServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/selected-lessons/2/1":
-			_, _ = w.Write([]byte(`{"result":0,"data":[]}`))
+			mu.Lock()
+			rows := make([]map[string]int, 0, len(selectedIDs))
+			for id := range selectedIDs {
+				rows = append(rows, map[string]int{"id": id})
+			}
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": 0, "data": rows})
 		case "/add-request":
 			var payload struct {
 				Requests []struct {
@@ -212,6 +219,9 @@ func TestSchoolRunMultipleCoursesResumesOnlyRemaining(t *testing.T) {
 			mu.Unlock()
 			_, _ = w.Write([]byte(`{"result":0,"data":"request-` + fmt.Sprint(lesson) + `"}`))
 		case "/add-drop-response/1/request-1":
+			mu.Lock()
+			selectedIDs[1] = true
+			mu.Unlock()
 			_, _ = w.Write([]byte(`{"result":0,"data":{"success":true}}`))
 		case "/add-drop-response/1/request-2":
 			mu.Lock()
@@ -774,5 +784,78 @@ func TestSchoolLessonLimitAndSubmitWithoutScheduleGroup(t *testing.T) {
 	requestID, err := school.submit(lesson)
 	if err != nil || requestID != "request-no-group" {
 		t.Fatalf("submit without scheduleGroupAssoc failed: %q %v", requestID, err)
+	}
+}
+
+func TestSchoolRunMultipleModeReselectsManuallyDroppedCourse(t *testing.T) {
+	var mu sync.Mutex
+	submissions := []int{}
+	removedLessons := []int{}
+	schoolServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/selected-lessons/2/1":
+			_, _ = w.Write([]byte(`{"result":0,"data":[]}`))
+		case "/add-request":
+			var payload struct {
+				Requests []struct {
+					Lesson int `json:"lessonAssoc"`
+				} `json:"requestMiddleDtos"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			lesson := payload.Requests[0].Lesson
+			mu.Lock()
+			submissions = append(submissions, lesson)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"result":0,"data":"request-` + fmt.Sprint(lesson) + `"}`))
+		case "/add-drop-response/1/request-1":
+			_, _ = w.Write([]byte(`{"result":0,"data":{"success":false,"errorMessage":"人数已满"}}`))
+		case "/add-drop-response/1/request-2":
+			_, _ = w.Write([]byte(`{"result":0,"data":{"success":false,"errorMessage":"人数已满"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer schoolServer.Close()
+	rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		continueRun := false
+		if r.URL.Path == "/assistant/finish" {
+			var input map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&input)
+			if input["outcome"] == "removed" {
+				mu.Lock()
+				removedLessons = append(removedLessons, int(input["lesson_id"].(float64)))
+				mu.Unlock()
+				continueRun = true
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "continue": continueRun})
+	}))
+	defer rpcServer.Close()
+	worker := &Worker{
+		config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000, PollMilliseconds: 0, RetryMilliseconds: 200},
+		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6),
+	}
+	plan := &Plan{
+		ID: 9, StudentID: 1, TurnID: 2, StartAt: 0, EndAt: float64(time.Now().Add(10 * time.Second).Unix()),
+		Mode: "multiple", TargetCount: 2, SelectedLessonIDs: []int{1},
+		Lessons: []Lesson{
+			{ID: 1, Name: "瑜伽2", Request: map[string]any{"lessonAssoc": 1}},
+			{ID: 2, Name: "网球2", Request: map[string]any{"lessonAssoc": 2}},
+		},
+	}
+	school := &School{worker: worker, plan: plan, client: schoolServer.Client(), base: schoolServer.URL, authToken: "jwt"}
+	school.run(context.Background())
+	mu.Lock()
+	defer mu.Unlock()
+	if fmt.Sprint(removedLessons) != "[1]" {
+		t.Fatalf("expected lesson 1 reported as removed, got %v", removedLessons)
+	}
+	if fmt.Sprint(submissions) != "[1 2]" {
+		t.Fatalf("expected both lessons attempted after manual drop, got %v", submissions)
+	}
+	if len(plan.SelectedLessonIDs) != 0 {
+		t.Fatalf("expected selected IDs cleared, got %v", plan.SelectedLessonIDs)
 	}
 }

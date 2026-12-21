@@ -232,3 +232,29 @@ def test_assistant_api_requires_bearer_and_claims_owned_plan(uid, monkeypatch):
         other = c.execute("INSERT INTO users(student_id,created_at) VALUES('2120250001',?)", (NOW,)).lastrowid
     with pytest.raises(sa.cs.SelectionError, match="其他执行器"):
         sa.heartbeat(other, plan_id)
+
+
+def test_assistant_removed_in_multiple_mode_and_finish_preserves_continue(uid, monkeypatch):
+    plan_id = _plan(uid, mode="multiple")
+    monkeypatch.setattr(sa.service, "request_refresh", lambda *args: None)
+    token = sa.TOKEN_PREFIX + "b" * 43
+    with db.tx() as c:
+        c.execute("UPDATE users SET selection_assistant_hash=?,selection_assistant_at=? WHERE id=?",
+                  (sa._hash(token), NOW, uid))
+    client = TestClient(app)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    assert client.post("/assistant/claim", headers=headers, json={"features": ["multiple"]}).status_code == 200
+    resp_partial = client.post("/assistant/finish", headers=headers, json={
+        "plan_id": plan_id, "outcome": "success", "lesson_id": 2, "message": "已选中 网球2", "request_id": "req-2",
+    })
+    assert resp_partial.status_code == 200
+    assert resp_partial.json() == {"ok": True, "continue": True}
+
+    resp_removed = client.post("/assistant/finish", headers=headers, json={
+        "plan_id": plan_id, "outcome": "removed", "lesson_id": 2, "message": "网球2 已在教务系统中退选",
+    })
+    assert resp_removed.status_code == 200
+    assert resp_removed.json() == {"ok": True, "continue": True}
+    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
+    assert cs._selected_ids(fresh) == set()

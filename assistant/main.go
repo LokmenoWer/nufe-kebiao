@@ -531,7 +531,9 @@ func (s *School) markDropped(lessonID int, trackRecovery bool) {
 		}
 	}
 	s.plan.SelectedLessonIDs = selected
-	s.plan.Monitoring = true
+	if s.plan.Mode != "multiple" && s.plan.MonitorFirst {
+		s.plan.Monitoring = true
+	}
 	if trackRecovery {
 		id := lessonID
 		s.plan.RecoveryLessonID = &id
@@ -568,7 +570,13 @@ func (s *School) reportSelected(selected map[int]bool, requestID string) (bool, 
 		if target <= 0 {
 			target = len(s.plan.Lessons)
 		}
-		complete = len(s.plan.Lessons) > 0 && len(selected) >= target
+		planSelectedCount := 0
+		for _, lesson := range s.plan.Lessons {
+			if selected[lesson.ID] {
+				planSelectedCount++
+			}
+		}
+		complete = len(s.plan.Lessons) > 0 && (planSelectedCount >= target || (s.plan.LimitCount != nil && *s.plan.LimitCount > 0 && len(selected) >= *s.plan.LimitCount))
 	} else {
 		for _, lesson := range s.plan.Lessons {
 			if selected[lesson.ID] && (lesson.ID == s.plan.Lessons[0].ID || !s.plan.MonitorFirst) {
@@ -968,8 +976,16 @@ func (s *School) run(ctx context.Context) {
 			}
 		}
 		if reconcileErr == nil {
-			for id := range s.knownSelected() {
-				selected[id] = true
+			for index := range plan.Lessons {
+				lesson := &plan.Lessons[index]
+				pendingDrop := plan.PendingLessonID != nil && *plan.PendingLessonID == lesson.ID &&
+					(plan.PendingOperation == "drop_predicate" || plan.PendingOperation == "drop")
+				if s.knownSelected()[lesson.ID] && !schoolSelected[lesson.ID] && !pendingDrop {
+					if !s.worker.finish(plan.ID, "removed", &lesson.ID, lesson.Name+" 已在教务系统中退选", "") {
+						return
+					}
+					s.markDropped(lesson.ID, false)
+				}
 			}
 			stop, err := s.reportSelected(selected, plan.PendingRequestID)
 			if err != nil {
@@ -1005,17 +1021,6 @@ func (s *School) run(ctx context.Context) {
 			}
 		}
 		if s.monitoring() {
-			for index := 1; index < len(plan.Lessons); index++ {
-				lesson := &plan.Lessons[index]
-				pendingDrop := plan.PendingLessonID != nil && *plan.PendingLessonID == lesson.ID &&
-					(plan.PendingOperation == "drop_predicate" || plan.PendingOperation == "drop")
-				if s.knownSelected()[lesson.ID] && !schoolSelected[lesson.ID] && lesson != fallback && !pendingDrop {
-					if !s.worker.finish(plan.ID, "removed", &lesson.ID, "备选已在教务系统中退选", "") {
-						return
-					}
-					s.markDropped(lesson.ID, false)
-				}
-			}
 			if fallback != nil && !plan.AutoDrop {
 				s.worker.finish(plan.ID, "retry", nil, "旧监控计划不会自动退课；请取消后重新设置并明确授权自动退备选", "")
 				return
@@ -1067,9 +1072,6 @@ func (s *School) run(ctx context.Context) {
 				if err != nil || selected[toDrop.ID] {
 					s.worker.finish(plan.ID, "retry", nil, "等待教务系统确认备选已退选", plan.PendingRequestID)
 					return
-				}
-				for id := range s.knownSelected() {
-					selected[id] = true
 				}
 			}
 		}
@@ -1174,9 +1176,6 @@ func (s *School) run(ctx context.Context) {
 				}
 				reconciled, selectedErr := s.selected()
 				if selectedErr == nil {
-					for id := range s.knownSelected() {
-						reconciled[id] = true
-					}
 					stop, reportErr := s.reportSelected(reconciled, currentID)
 					if reportErr == nil && stop {
 						return
