@@ -135,6 +135,11 @@ export interface SliderChallenge {
   height: number;
 }
 
+export interface SelectionTab {
+  id: string;
+  label: string;
+}
+
 export interface SelectionLesson {
   id: number;
   name: string;

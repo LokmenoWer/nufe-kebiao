@@ -646,7 +646,7 @@ func (s *School) lessonLimit(lesson *Lesson) (int, error) {
 	}
 	data, err := s.api(http.MethodPost, fmt.Sprintf("/query-lesson/%d/%d", s.plan.StudentID, s.plan.TurnID), map[string]any{
 		"turnId": s.plan.TurnID, "studentId": s.plan.StudentID, "semesterId": s.plan.SemesterID,
-		"pageNo": 1, "pageSize": 500, "canSelect": true,
+		"pageNo": 1, "pageSize": 20, "canSelect": 1, "ids": []int{lesson.ID},
 	})
 	if err != nil {
 		return 0, err

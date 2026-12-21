@@ -67,6 +67,11 @@
 .turn-info span { color: var(--muted); font-size: 9px; }
 .selection-workspace { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(280px, .8fr); gap: 14px; margin-top: 16px; }
 .lesson-browser, .preference-panel { min-width: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.scope-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 10px 0; }
+.scope-tabs button { min-height: 28px; padding: 0 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-soft); color: var(--muted); font-size: 11px; line-height: 1; transition: border-color 150ms, background-color 150ms, color 150ms; }
+.scope-tabs button:hover:not(:disabled) { color: var(--ink); border-color: var(--line-strong); }
+.scope-tabs button.active { border-color: color-mix(in srgb, var(--primary) 45%, transparent); background: color-mix(in srgb, var(--primary) 12%, var(--surface)); color: var(--primary); font-weight: 500; }
+.scope-tabs button:disabled { opacity: .6; cursor: default; }
 .browser-tools { display: flex; align-items: center; gap: 9px; padding: 10px; border-bottom: 1px solid var(--line); }
 .browser-tools > span { color: var(--muted); font-size: 9px; white-space: nowrap; }
 .search-field { min-width: 0; flex: 1; position: relative; }

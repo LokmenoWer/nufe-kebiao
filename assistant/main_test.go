@@ -715,3 +715,64 @@ func TestSchoolRestoreFailureReportsManualCheck(t *testing.T) {
 		t.Fatalf("recovery marker must be retained after failure: %+v", plan.RecoveryLessonID)
 	}
 }
+
+func TestSchoolLessonLimitAndSubmitWithoutScheduleGroup(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/query-lesson/1/2":
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Error(err)
+			}
+			if payload["canSelect"] != float64(1) {
+				t.Errorf("expected canSelect=1, got %#v", payload["canSelect"])
+			}
+			if payload["pageSize"] != float64(20) {
+				t.Errorf("expected pageSize=20, got %#v", payload["pageSize"])
+			}
+			ids, ok := payload["ids"].([]any)
+			if !ok || len(ids) != 1 || ids[0] != float64(3) {
+				t.Errorf("expected ids=[3], got %#v", payload["ids"])
+			}
+			_, _ = w.Write([]byte(`{"result":0,"data":{"lessons":[{"id":3,"limitCount":45}]}}`))
+		case "/add-request":
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Error(err)
+			}
+			dtos, ok := payload["requestMiddleDtos"].([]any)
+			if !ok || len(dtos) != 1 {
+				t.Fatalf("unexpected requestMiddleDtos: %#v", payload["requestMiddleDtos"])
+			}
+			dto := dtos[0].(map[string]any)
+			if _, hasGroup := dto["scheduleGroupAssoc"]; hasGroup {
+				t.Errorf("expected scheduleGroupAssoc omitted, got %#v", dto)
+			}
+			if dto["lessonAssoc"] != float64(3) {
+				t.Errorf("expected lessonAssoc=3, got %#v", dto["lessonAssoc"])
+			}
+			_, _ = w.Write([]byte(`{"result":0,"data":"request-no-group"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	worker := &Worker{config: Config{RequestsPerSecond: 1000, PollMilliseconds: 0}, sem: make(chan struct{}, 6)}
+	school := &School{
+		worker:    worker,
+		plan:      &Plan{StudentID: 1, TurnID: 2, SemesterID: 181},
+		client:    server.Client(),
+		base:      server.URL,
+		authToken: "jwt",
+	}
+	lesson := &Lesson{ID: 3, Request: map[string]any{"lessonAssoc": 3, "virtualCost": nil}}
+	limit, err := school.lessonLimit(lesson)
+	if err != nil || limit != 45 {
+		t.Fatalf("unexpected limit: %d %v", limit, err)
+	}
+	requestID, err := school.submit(lesson)
+	if err != nil || requestID != "request-no-group" {
+		t.Fatalf("submit without scheduleGroupAssoc failed: %q %v", requestID, err)
+	}
+}

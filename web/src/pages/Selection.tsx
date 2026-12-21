@@ -5,7 +5,7 @@ import { useFeedback } from "../components/Feedback";
 import { EmptyState, PageHeading, Spinner, cx } from "../components/UI";
 import * as T from "../lib/time.js";
 import { reorderChoiceIds } from "../lib/selection.js";
-import type { Me, SelectionLesson, SelectionPlan, SelectionTurn } from "../types";
+import type { Me, SelectionLesson, SelectionPlan, SelectionTab, SelectionTurn } from "../types";
 
 const CHOICE_LIMIT = 10;
 const PLAN_STATUS: Record<string, [string, string]> = {
@@ -28,6 +28,9 @@ export function Selection({ me, onOpenVpn }: { me: Me; onOpenVpn: () => void }) 
   const [plans, setPlans] = useState<SelectionPlan[]>([]);
   const [turnId, setTurnId] = useState<number | null>(null);
   const [lessons, setLessons] = useState<SelectionLesson[]>([]);
+  const [knownLessons, setKnownLessons] = useState<Map<number, SelectionLesson>>(() => new Map());
+  const [tabs, setTabs] = useState<SelectionTab[]>([]);
+  const [activeScope, setActiveScope] = useState<string>("");
   const [chosen, setChosen] = useState<number[]>([]);
   const [mode, setMode] = useState<"single" | "multiple">("single");
   const [monitorFirst, setMonitorFirst] = useState(false);
@@ -96,24 +99,49 @@ export function Selection({ me, onOpenVpn }: { me: Me; onOpenVpn: () => void }) 
     return () => window.clearInterval(timer);
   }, [lessons.length, tab]);
 
+  const loadCatalog = useCallback(async (turn: SelectionTurn, scope?: string) => {
+    setCatalogLoading(true); setError("");
+    try {
+      const data = await api.get<any>(withQuery(`api/course-selection/turns/${turn.id}/lessons`, { student_id: turn.student_id, ...(scope ? { scope } : {}) }));
+      if (!mounted.current) return;
+      const items: SelectionLesson[] = data.lessons || [];
+      setLessons(items);
+      setTabs(data.tabs || []);
+      setActiveScope(data.active_scope || "");
+      setKnownLessons((prev) => {
+        const next = new Map(prev);
+        for (const item of items) next.set(item.id, item);
+        return next;
+      });
+      if (data.truncated) setError("课程较多，目前只显示前 500 个教学班，请使用搜索缩小范围。");
+    } catch (err) { if (mounted.current) setError((err as Error).message); }
+    finally { if (mounted.current) setCatalogLoading(false); }
+  }, []);
+
   const selectTurn = async (id: number) => {
-    setTurnId(id); setLessons([]); setChosen([]); setCatalogLoading(true); setError("");
+    setTurnId(id); setLessons([]); setKnownLessons(new Map()); setTabs([]); setActiveScope(""); setChosen([]);
     const turn = turns.find((item) => item.id === id);
     const plan = plans.find((item) => item.turn_id === id && item.status !== "cancelled");
     if (plan && ["scheduled", "failed", "running", "monitoring"].includes(plan.status)) setChosen((plan.lessons || []).map((lesson) => lesson.id));
     setMode(plan?.mode || ((turn?.limit_count || 1) > 1 ? "multiple" : "single"));
     setMonitorFirst(Boolean(plan?.monitor_first));
     if (!turn) return;
-    try {
-      const data = await api.get<any>(withQuery(`api/course-selection/turns/${id}/lessons`, { student_id: turn.student_id }));
-      if (!mounted.current) return;
-      setLessons(data.lessons || []);
-      if (data.truncated) setError("课程较多，目前只显示前 500 个教学班，请使用搜索缩小范围。");
-    } catch (err) { setError((err as Error).message); }
-    finally { setCatalogLoading(false); }
+    await loadCatalog(turn);
   };
 
-  const lessonMap = useMemo(() => new Map((lessons.length ? lessons : currentPlan?.lessons || []).map((lesson) => [lesson.id, lesson])), [lessons, currentPlan]);
+  const switchScope = async (scope: string) => {
+    if (!currentTurn || scope === activeScope) return;
+    await loadCatalog(currentTurn, scope);
+  };
+
+  const lessonMap = useMemo(() => {
+    const map = new Map<number, SelectionLesson>();
+    for (const lesson of currentPlan?.lessons || []) map.set(lesson.id, lesson);
+    for (const [id, lesson] of knownLessons) map.set(id, lesson);
+    for (const lesson of lessons) map.set(lesson.id, lesson);
+    return map;
+  }, [lessons, knownLessons, currentPlan]);
+  const showDefaultScope = activeScope === "default" || tabs.filter((item) => ["plan", "public", "retake"].includes(item.id)).length > 1;
   const filtered = lessons.filter((lesson) => !query.trim() || [lesson.name, lesson.course_name, lesson.code, lesson.time, ...(lesson.teachers || [])].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
 
   const add = (id: number) => {
@@ -181,7 +209,7 @@ export function Selection({ me, onOpenVpn }: { me: Me; onOpenVpn: () => void }) 
         <div className="turn-picker"><label className="field"><span>选择选课批次</span><select className="select" value={turnId || ""} onChange={(e) => selectTurn(Number(e.target.value))} disabled={!turns.length}><option value="">{turns.length ? "请选择要参加的选课批次" : "当前没有可见选课批次"}</option>{turns.map((turn) => <option key={turn.id} value={turn.id}>{turn.name}</option>)}</select></label>{currentTurn && <div className="turn-info"><Clock3 /><div><strong>{currentTurn.start_text || T.formatDateTime(currentTurn.start_at)}</strong><span>{(currentTurn.rules || []).join(" · ") || "请遵守学校选课规则"}</span></div></div>}</div>
         {error && <div className="form-error-block"><AlertCircle />{error}</div>}
         {currentTurn && <div className="selection-workspace">
-          <section className="lesson-browser"><div className="browser-tools"><div className="search-field"><Search /><input type="search" placeholder="搜索课程、教师或时间" value={query} onChange={(e) => setQuery(e.target.value)} /></div><span>{filtered.length} 个教学班</span></div><div className="lesson-catalog">{catalogLoading ? <div className="center-loading"><Spinner /> 正在读取可选教学班…</div> : filtered.length ? filtered.map((lesson) => {
+          <section className="lesson-browser">{tabs.length > 1 && <div className="scope-tabs" role="tablist" aria-label="课程分类">{showDefaultScope && <button role="tab" aria-selected={activeScope === "default"} className={cx(activeScope === "default" && "active")} disabled={catalogLoading} onClick={() => switchScope("default")}>默认</button>}{tabs.map((item) => <button key={item.id} role="tab" aria-selected={activeScope === item.id} className={cx(activeScope === item.id && "active")} disabled={catalogLoading} onClick={() => switchScope(item.id)}>{item.label}</button>)}</div>}<div className="browser-tools"><div className="search-field"><Search /><input type="search" placeholder="搜索课程、教师或时间" value={query} onChange={(e) => setQuery(e.target.value)} /></div><span>{filtered.length} 个教学班</span></div><div className="lesson-catalog">{catalogLoading ? <div className="center-loading"><Spinner /> 正在读取可选教学班…</div> : filtered.length ? filtered.map((lesson) => {
             const rank = chosen.indexOf(lesson.id);
             const full = lesson.selected_count !== undefined && lesson.limit_count !== undefined && lesson.selected_count >= lesson.limit_count;
             return <article className={cx("catalog-lesson", rank >= 0 && "added")} key={lesson.id}><div className="catalog-main"><div><strong>{lesson.name}</strong><code>{lesson.code}</code></div><p>{lesson.course_name}</p><div className="catalog-meta"><span>{(lesson.teachers || []).join("、") || "教师待定"}</span><span>{lesson.time || "时间待定"}</span><span>{lesson.campus || "校区待定"}</span></div><span className={cx("enrollment", full && "full", lesson.selected_count !== undefined && !full && "available")}>已选 {lesson.selected_count ?? "—"} / {lesson.limit_count ?? "—"}{full && " · 已满"}</span></div><button className={cx("button small", rank >= 0 ? "secondary" : "primary")} disabled={lesson.selected || rank >= 0 || chosen.length >= CHOICE_LIMIT} onClick={() => add(lesson.id)}>{lesson.selected ? "已选" : rank >= 0 ? <><Check /> 第 {rank + 1} 志愿</> : <><Plus /> 加入</>}</button></article>;

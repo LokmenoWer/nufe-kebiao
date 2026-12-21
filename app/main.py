@@ -957,9 +957,11 @@ async def selection_turns(sess=Depends(current_session)):
 
 
 @app.get("/api/course-selection/turns/{turn_id}/lessons")
-async def selection_lessons(turn_id: int, student_id: int = Query(ge=1), sess=Depends(current_session)):
+async def selection_lessons(turn_id: int, student_id: int = Query(ge=1),
+                            scope: str | None = Query(default=None, max_length=20),
+                            sess=Depends(current_session)):
     return await _upstream_call(lambda: _selection_result(
-        lambda: course_selection.lessons(sess["id"], student_id, turn_id)))
+        lambda: course_selection.lessons(sess["id"], student_id, turn_id, scope=scope)))
 
 
 @app.get("/api/course-selection/lesson-counts")
@@ -2022,12 +2024,14 @@ async def mobile_selection_turns(token: str, request: Request):
 
 
 @app.get("/mobile/{token}/course-selection/turns/{turn_id}/lessons")
-async def mobile_selection_lessons(token: str, turn_id: int, request: Request, student_id: int = Query(ge=1)):
+async def mobile_selection_lessons(token: str, turn_id: int, request: Request,
+                                   student_id: int = Query(ge=1),
+                                   scope: str | None = Query(default=None, max_length=20)):
     user, denied = _signed_device(token, request)
     if denied:
         return denied
     result = await _upstream_call(lambda: _selection_result(
-        lambda: course_selection.lessons(user["id"], student_id, turn_id)))
+        lambda: course_selection.lessons(user["id"], student_id, turn_id, scope=scope)))
     return _mobile_json(result)
 
 
