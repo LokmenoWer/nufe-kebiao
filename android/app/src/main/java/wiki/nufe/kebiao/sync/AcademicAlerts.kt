@@ -217,7 +217,7 @@ object AcademicAlerts {
         val wantGrades = repo.academicGradeAlertEnabled
         val wantExams = repo.academicExamAlertEnabled
         val wantNotices = repo.academicNoticeAlertEnabled
-        val wantSelection = repo.academicSelectionAlertEnabled && Hosting.state(app).hosted
+        val wantSelection = repo.academicSelectionAlertEnabled
         if (!wantGrades && !wantExams && !wantNotices && !wantSelection) return
         if (isQuietHours()) return
 

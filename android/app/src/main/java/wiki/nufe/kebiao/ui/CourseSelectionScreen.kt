@@ -48,6 +48,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -126,12 +127,7 @@ internal fun CourseSelectionScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val hosted = Hosting.state(context).hosted
-    val initialOverview = remember(hosted) {
-        if (hosted) CourseSelectionClient.cachedOverview else {
-            CourseSelectionClient.clearCache()
-            null
-        }
-    }
+    val initialOverview = remember { CourseSelectionClient.cachedOverview }
     var turns by remember { mutableStateOf(initialOverview?.turns.orEmpty()) }
     var plans by remember { mutableStateOf(initialOverview?.plans.orEmpty()) }
     var hasLoaded by remember { mutableStateOf(initialOverview != null) }
@@ -329,8 +325,16 @@ internal fun CourseSelectionScreen(
         }
     }
 
-    LaunchedEffect(hosted, refreshPulse) {
-        if (hosted) loadOverview()
+    LaunchedEffect(refreshPulse) {
+        if (!hasLoaded && refreshPulse == 0) {
+            val disk = withContext(Dispatchers.IO) { CourseSelectionClient.loadDiskOverview(context) }
+            if (disk != null) {
+                turns = disk.turns
+                plans = disk.plans
+                hasLoaded = true
+            }
+        }
+        loadOverview()
     }
     LaunchedEffect(hosted) {
         if (!hosted) return@LaunchedEffect
@@ -356,7 +360,7 @@ internal fun CourseSelectionScreen(
             },
             label = "selection-page",
         ) { inCreator ->
-            val showSkeleton = hosted && !hasLoaded && error == null
+            val showSkeleton = !hasLoaded && error == null
             Column(
                 Modifier
                     .fillMaxSize()
@@ -433,27 +437,27 @@ internal fun CourseSelectionScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (hosted) {
-                            TextButton(onClick = { refreshPulse++ }, enabled = !overviewLoading) {
-                                Text(if (overviewLoading) "刷新中…" else "刷新")
-                            }
+                        TextButton(onClick = { refreshPulse++ }, enabled = !overviewLoading) {
+                            Text(if (overviewLoading) "刷新中…" else "刷新")
                         }
+                    }
+                }
+                AnimatedVisibility(
+                    visible = overviewLoading || catalogLoading,
+                    enter = fadeIn(tween(140)),
+                    exit = fadeOut(tween(180)),
+                ) {
+                    Column {
+                        Spacer(Modifier.height(10.dp))
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp)
+                                .clip(RoundedCornerShape(50)),
+                        )
                     }
                 }
                 Spacer(Modifier.height(18.dp))
-                if (!hosted) {
-                    SectionCard {
-                        Text("需要开启服务器托管", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(8.dp))
-                        Hint("抢课由服务器在后台执行，需要有效的学校登录态。课表本机优先的使用方式不受影响。")
-                        Spacer(Modifier.height(12.dp))
-                        Button(onClick = onNeedHosting, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-                            Text("前往“我的 → 设置 → 互助与同步”")
-                        }
-                    }
-                    Spacer(Modifier.height(110.dp))
-                    return@Column
-                }
                 vpn?.takeUnless { it.active }?.let {
                     VpnShortcut(it, onOpenVpnSettings)
                     Spacer(Modifier.height(12.dp))
@@ -618,7 +622,19 @@ internal fun CourseSelectionScreen(
                         color = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
-                    if (activePlans.isEmpty()) {
+                    if (!hosted) {
+                        SectionCard {
+                            Text("开启服务器托管以启用自动代抢", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(6.dp))
+                            Hint("当前已可直接查看选课批次与可选课程；如需预设志愿由服务器到点自动代抢，请先开启服务器托管。")
+                            Spacer(Modifier.height(12.dp))
+                            Button(
+                                onClick = onNeedHosting,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                            ) { Text("前往“我的 → 设置 → 互助与同步”") }
+                        }
+                    } else if (activePlans.isEmpty()) {
                         SectionCard {
                             Hint(
                                 if (turns.isNotEmpty()) "还没有已保存的计划，点击上方选课批次即可预设志愿。"
@@ -794,7 +810,8 @@ internal fun CourseSelectionScreen(
                                         SelectionLessonRow(
                                             lesson = lesson,
                                             rank = chosen.indexOf(lesson.id).let { if (it < 0) null else it + 1 },
-                                            canAdd = chosen.size < 10,
+                                            canAdd = hosted && chosen.size < 10,
+                                            allowAdd = hosted,
                                             onClick = { detailLesson = lesson },
                                             onAdd = {
                                                 if (!chosen.contains(lesson.id) && chosen.size < 10) {
@@ -822,7 +839,7 @@ internal fun CourseSelectionScreen(
             plans.firstOrNull { it.turnId == t.id && it.status in setOf("running", "monitoring", "success") }
         }
         AnimatedVisibility(
-            visible = hosted && creating && activeTurn != null,
+            visible = creating && activeTurn != null,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -838,7 +855,21 @@ internal fun CourseSelectionScreen(
                 shadowElevation = 10.dp,
                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
             ) {
-                Row(
+                if (!hosted) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("当前为浏览模式", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("开启托管后可保存志愿自动代抢", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Button(onClick = onNeedHosting, shape = RoundedCornerShape(14.dp)) {
+                            Text("开启托管", fontSize = 13.sp)
+                        }
+                    }
+                } else Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1536,6 +1567,7 @@ private fun SelectionLessonRow(
     lesson: SelectionLesson,
     rank: Int?,
     canAdd: Boolean,
+    allowAdd: Boolean = true,
     onClick: () -> Unit,
     onAdd: () -> Unit,
     onRequestRemove: () -> Unit,
@@ -1595,6 +1627,7 @@ private fun SelectionLessonRow(
                     Tag("第 $rank 志愿 ×", MaterialTheme.colorScheme.primary)
                 }
                 full -> Tag("已满", WarmOrange)
+                !allowAdd -> Tag("可选", SuccessGreen)
                 else -> TextButton(onClick = onAdd, enabled = canAdd) {
                     Text("+ 加入", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
