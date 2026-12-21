@@ -218,7 +218,7 @@ internal fun CourseSelectionScreen(
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            error = e.message ?: "读取选课批次失败"
+            error = selectionErrorMessage(e, "读取选课批次失败")
         } finally {
             overviewLoading = false
         }
@@ -242,7 +242,7 @@ internal fun CourseSelectionScreen(
                 }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                error = e.message ?: "读取教学班失败"
+                error = selectionErrorMessage(e, "读取教学班失败")
             } finally {
                 if (selectedTurn?.id == turn.id) catalogLoading = false
             }
@@ -318,7 +318,7 @@ internal fun CourseSelectionScreen(
                 closeCreator()
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                toast(e.message ?: "保存失败")
+                toast(selectionErrorMessage(e, "保存失败"))
             } finally {
                 saving = false
             }
@@ -980,7 +980,7 @@ internal fun CourseSelectionScreen(
                             toast("已开始提交选课请求")
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
-                            toast(e.message ?: "执行失败")
+                            toast(selectionErrorMessage(e, "执行失败"))
                         }
                     }
                 }) { Text("立即抢课") }
@@ -1004,7 +1004,7 @@ internal fun CourseSelectionScreen(
                             if (selectedTurn?.id == plan.turnId) chosen = emptyList()
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
-                            toast(e.message ?: "取消失败")
+                            toast(selectionErrorMessage(e, "取消失败"))
                         }
                     }
                 }) { Text("取消计划") }
@@ -1639,6 +1639,25 @@ private fun SelectionLessonRow(
             }
         }
     }
+}
+
+private fun selectionErrorMessage(e: Exception, fallback: String): String = when (e) {
+    is CourseSelectionClient.SelectionRejected -> e.message?.takeIf { it.isNotBlank() } ?: fallback
+    is java.net.SocketTimeoutException,
+    is java.net.ConnectException,
+    -> "暂时无法连接学校教务系统，请检查校园网或本机 VPN 后重试"
+    is java.net.UnknownHostException -> "无法解析服务器地址，请检查网络连接后重试"
+    is java.io.IOException -> {
+        val msg = e.message?.trim().orEmpty()
+        if (msg.isBlank() ||
+            msg.contains("failed to connect", ignoreCase = true) ||
+            msg.contains("timeout", ignoreCase = true) ||
+            msg.contains("unable to resolve", ignoreCase = true)
+        ) {
+            "网络连接失败，请检查校园网或本机 VPN 后重试"
+        } else msg
+    }
+    else -> e.message?.takeIf { it.isNotBlank() } ?: fallback
 }
 
 private fun selectionStatus(status: String) = when (status) {
