@@ -690,11 +690,16 @@ internal fun CourseSelectionScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(currentTurn.name, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                cleanTurnTitle(currentTurn.name),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             Spacer(Modifier.height(2.dp))
                             Hint(
-                                (if (currentTurn.startText.isNotEmpty()) currentTurn.startText else selectionTime(currentTurn.startAt)) +
-                                    " · 限选 ${currentTurn.limitCount} 门",
+                                "${formatCompactTurnTime(currentTurn.startAt, currentTurn.endAt, currentTurn.startText, nowSec)} · 限选 ${currentTurn.limitCount} 门",
                             )
                         }
                         if (turns.size > 1) {
@@ -1685,7 +1690,14 @@ private fun SelectionLessonDetailDialog(lesson: SelectionLesson, rank: Int?, onD
         SelectionDetailLine("时间", lesson.time.ifEmpty { "时间待定" })
         SelectionDetailLine("教师", lesson.teachers.joinToString("、").ifEmpty { "教师待定" })
         if (lesson.campus.isNotEmpty()) SelectionDetailLine("校区", lesson.campus)
-        SelectionDetailLine("容量", lesson.limitCount?.toString() ?: "不限")
+        SelectionDetailLine(
+            "容量",
+            when {
+                lesson.selectedCount != null && lesson.limitCount != null -> "已选 ${lesson.selectedCount} / ${lesson.limitCount}"
+                lesson.limitCount != null -> lesson.limitCount.toString()
+                else -> "不限"
+            },
+        )
         Spacer(Modifier.height(10.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(

@@ -251,5 +251,26 @@ class CourseSelectionModelsTest {
         assertEquals("改革开放史", lesson.displayTitle)
         assertTrue(lesson.selected)
         assertEquals(1007, lesson.selectedCount)
+
+        val nullTimeRaw = JSONObject("""
+            {
+              "id": 9002,
+              "code": "SS01.02",
+              "nameZh": null,
+              "course": {"nameZh": "党史"},
+              "campus": {"nameZh": "仙林校区"},
+              "teachers": [],
+              "dateTimePlace": {"textZh": null},
+              "limitCount": 1125
+            }
+        """.trimIndent())
+        val nullTimeLesson = LocalCourseSelectionClient.parseLocalLesson(nullTimeRaw, emptySet())!!
+        assertEquals("党史", nullTimeLesson.displayTitle)
+        assertEquals("", nullTimeLesson.time)
+
+        assertEquals(1007, LocalCourseSelectionClient.parseTakenCount(1007))
+        assertEquals(1007, LocalCourseSelectionClient.parseTakenCount("1007-1125"))
+        assertNull(LocalCourseSelectionClient.parseTakenCount(null))
+        assertNull(LocalCourseSelectionClient.parseTakenCount(JSONObject.NULL))
     }
 }

@@ -23,6 +23,10 @@ internal object LocalCourseSelectionClient {
     private const val ENTRY_URL = "https://jwxt.nufe.edu.cn/student/for-std/course-select"
     private const val API_BASE = "https://jwxt.nufe.edu.cn/course-selection-api/api/v1/student/course-select"
     private const val TOKEN_TTL_MS = 10 * 60_000L
+    private const val STD_COUNT_BATCH = 50
+
+    private fun JSONObject.optText(key: String): String =
+        if (isNull(key)) "" else optString(key).trim().takeUnless { it.equals("null", ignoreCase = true) }.orEmpty()
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     private val TOKEN_RE = Regex("/course-selection/\\?token=([^'\"<>\\s&]+)")
     private val SHANGHAI: ZoneId = ZoneId.of("Asia/Shanghai")
@@ -112,7 +116,7 @@ internal object LocalCourseSelectionClient {
             val body = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("学校选课接口返回格式异常")
             val result = body.opt("result")
             if (result != null && result != JSONObject.NULL && result != 0 && result != false && result.toString() != "0") {
-                val msg = body.optString("errorMessage").ifBlank { body.optString("message") }.ifBlank { "学校选课接口拒绝了请求" }
+                val msg = body.optText("errorMessage").ifBlank { body.optText("message") }.ifBlank { "学校选课接口拒绝了请求" }
                 throw IOException(msg)
             }
             return body.opt("data")
@@ -192,11 +196,19 @@ internal object LocalCourseSelectionClient {
                 ?: resp.optJSONArray("rows")
                 ?: resp.optJSONArray("list")
                 ?: JSONArray()
-            val lessons = buildList {
+            val rawLessonsList = buildList {
                 for (i in 0 until rawLessons.length()) {
                     val raw = rawLessons.optJSONObject(i) ?: continue
                     parseLocalLesson(raw, selectedIds)?.let(::add)
                 }
+            }
+            val counts = if (rawLessonsList.isNotEmpty()) {
+                runCatching { fetchLessonCounts(client, ua, token, rawLessonsList.map { it.id }) }
+                    .getOrDefault(emptyMap())
+            } else emptyMap()
+            val lessons = rawLessonsList.map { lesson ->
+                val taken = counts[lesson.id]
+                if (taken != null) lesson.copy(selectedCount = taken) else lesson
             }
             val total = resp.optJSONObject("pageInfo")?.optInt("totalRows", lessons.size) ?: lessons.size
             SelectionCatalog(
@@ -208,6 +220,32 @@ internal object LocalCourseSelectionClient {
                 activeScope = activeScope,
             )
         }
+
+    internal fun parseTakenCount(raw: Any?): Int? = when (raw) {
+        null, JSONObject.NULL, is Boolean -> null
+        is Int -> raw.takeIf { it >= 0 }
+        is Long -> raw.takeIf { it >= 0L }?.toInt()
+        is Double -> if (raw >= 0.0 && raw % 1.0 == 0.0) raw.toInt() else null
+        is String -> raw.trim().substringBefore('-').toIntOrNull()?.takeIf { it >= 0 }
+        else -> null
+    }
+
+    private fun fetchLessonCounts(
+        client: OkHttpClient,
+        ua: String,
+        token: String,
+        lessonIds: List<Int>,
+    ): Map<Int, Int> {
+        val out = mutableMapOf<Int, Int>()
+        lessonIds.chunked(STD_COUNT_BATCH).forEach { batch ->
+            val query = batch.joinToString(",")
+            val data = api(client, ua, token, "GET", "/std-count?lessonIds=$query") as? JSONObject ?: return@forEach
+            batch.forEach { id ->
+                parseTakenCount(data.opt(id.toString()))?.let { out[id] = it }
+            }
+        }
+        return out
+    }
 
     internal fun parseEpochSec(value: String?): Double {
         if (value.isNullOrBlank()) return 0.0
@@ -222,15 +260,16 @@ internal object LocalCourseSelectionClient {
         val range = raw.optJSONObject("selectDateTimeRange")
         val rulesArr = raw.optJSONArray("addRulesText")
         val rules = if (rulesArr != null) {
-            List(rulesArr.length()) { rulesArr.optString(it) }.filter { it.isNotBlank() }
+            List(rulesArr.length()) { rulesArr.optString(it).trim() }
+                .filter { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
         } else emptyList()
         return SelectionTurn(
             id = id,
             studentId = studentId,
-            name = raw.optString("name").ifBlank { "选课批次 $id" },
-            startAt = parseEpochSec(range?.optString("startDateTime")),
-            endAt = parseEpochSec(range?.optString("endDateTime")),
-            startText = if (raw.isNull("selectDateTimeText")) "" else raw.optString("selectDateTimeText"),
+            name = raw.optText("name").ifBlank { "选课批次 $id" },
+            startAt = parseEpochSec(range?.optText("startDateTime")),
+            endAt = parseEpochSec(range?.optText("endDateTime")),
+            startText = raw.optText("selectDateTimeText"),
             rules = rules,
             limitCount = raw.optInt("limitCount", 1).coerceAtLeast(1),
         )
@@ -240,13 +279,13 @@ internal object LocalCourseSelectionClient {
         val turnTab = options.optJSONObject("turn")?.optJSONObject("turnTab") ?: return emptyList()
         return buildList {
             if (turnTab.optBoolean("showPlanTab")) {
-                add(SelectionTab("plan", turnTab.optString("planTabName").ifBlank { "方案内课程" }))
+                add(SelectionTab("plan", turnTab.optText("planTabName").ifBlank { "方案内课程" }))
             }
             if (turnTab.optBoolean("showPublicCourseTab")) {
-                add(SelectionTab("public", turnTab.optString("publicCourseTabName").ifBlank { "公选课" }))
+                add(SelectionTab("public", turnTab.optText("publicCourseTabName").ifBlank { "公选课" }))
             }
             if (turnTab.optBoolean("showRetakeTab")) {
-                add(SelectionTab("retake", turnTab.optString("retakeTabName").ifBlank { "重修课程" }))
+                add(SelectionTab("retake", turnTab.optText("retakeTabName").ifBlank { "重修课程" }))
             }
         }
     }
@@ -259,23 +298,23 @@ internal object LocalCourseSelectionClient {
         val campus = raw.optJSONObject("campus")
         val teachersArr = raw.optJSONArray("teachers")
         val teachers = if (teachersArr != null) {
-            List(teachersArr.length()) { teachersArr.optJSONObject(it)?.optString("nameZh").orEmpty() }
+            List(teachersArr.length()) { teachersArr.optJSONObject(it)?.optText("nameZh").orEmpty() }
                 .filter { it.isNotBlank() }
         } else emptyList()
-        val minorName = minor?.optString("nameZh").orEmpty()
-        val courseName = course?.optString("nameZh").orEmpty()
-        val rawName = raw.optString("nameZh")
+        val minorName = minor?.optText("nameZh").orEmpty()
+        val courseName = course?.optText("nameZh").orEmpty()
+        val rawName = raw.optText("nameZh")
         val displayName = minorName.ifBlank { courseName.ifBlank { rawName } }
         val limit = if (raw.has("limitCount") && !raw.isNull("limitCount")) raw.optInt("limitCount") else null
         val selectedCount = if (raw.has("selectedCount") && !raw.isNull("selectedCount")) raw.optInt("selectedCount") else null
         return SelectionLesson(
             id = id,
-            code = raw.optString("code"),
+            code = raw.optText("code"),
             name = displayName,
             courseName = courseName,
             teachers = teachers,
-            time = raw.optJSONObject("dateTimePlace")?.optString("textZh").orEmpty(),
-            campus = campus?.optString("nameZh").orEmpty(),
+            time = raw.optJSONObject("dateTimePlace")?.optText("textZh").orEmpty(),
+            campus = campus?.optText("nameZh").orEmpty(),
             limitCount = limit,
             selectedCount = selectedCount,
             selected = id in selectedIds,
