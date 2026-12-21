@@ -1551,7 +1551,9 @@ def test_widget_token_removed_with_account(up):
 
 # ---------- 动态刷新 ----------
 
-def _set_week1(monday_iso):
+def _set_week1(monday_iso, monkeypatch=None):
+    if monkeypatch is not None:
+        monkeypatch.setattr(service, "semester_overrides", lambda: {})
     with db.tx() as conn:
         conn.execute("""INSERT INTO semesters(semester_id, name, week1_monday) VALUES(161, '2026-2027-1', ?)
                         ON CONFLICT(semester_id) DO UPDATE SET week1_monday=excluded.week1_monday""", (monday_iso,))
@@ -1561,12 +1563,12 @@ def _row(student_id, cols="*"):
     return db.connect().execute(f"SELECT {cols} FROM users WHERE student_id=?", (student_id,)).fetchone()
 
 
-def test_next_class_computed_from_saved_timetable(up):
+def test_next_class_computed_from_saved_timetable(up, monkeypatch):
     import datetime as dt
     from zoneinfo import ZoneInfo
     tz = ZoneInfo("Asia/Shanghai")
     today = dt.datetime.now(tz).date()
-    _set_week1((today - dt.timedelta(days=today.weekday())).isoformat())  # 本周是第 1 周
+    _set_week1((today - dt.timedelta(days=today.weekday())).isoformat(), monkeypatch)  # 本周是第 1 周
     c = TestClient(app)
     _login(c, "2023001")
     at = _row("2023001")["next_class_at"]
@@ -1699,7 +1701,7 @@ def test_makeup_class_alerts_classmates(up):
     assert service.alert_classmates(service_uid("2023001"), 161, [], [makeup]) == 0
 
 
-def test_classmate_covers_pre_class_check(up):
+def test_classmate_covers_pre_class_check(up, monkeypatch):
     """出门前检查点：同一节课的同学刚刷过，就不用再替我向学校要一次。"""
     import datetime as dt
     from zoneinfo import ZoneInfo
@@ -1712,7 +1714,7 @@ def test_classmate_covers_pre_class_check(up):
     _login(b, "2023002")
     now = db.now()
     today = dt.datetime.fromtimestamp(now, tz).date()
-    _set_week1((today - dt.timedelta(days=today.weekday())).isoformat())
+    _set_week1((today - dt.timedelta(days=today.weekday())).isoformat(), monkeypatch)
     a_id, b_id = service_uid("2023001"), service_uid("2023002")
     for uid in (a_id, b_id):
         with db.tx() as conn:
@@ -1731,13 +1733,13 @@ def test_classmate_covers_pre_class_check(up):
     assert service.still_due(b_id, window + 60) is False
 
 
-def test_widget_marks_changed_and_cancelled_lessons(up):
+def test_widget_marks_changed_and_cancelled_lessons(up, monkeypatch):
     import datetime as dt
     from zoneinfo import ZoneInfo
     tz = ZoneInfo("Asia/Shanghai")
     today = dt.datetime.now(tz).date()
     monday = today - dt.timedelta(days=today.weekday())
-    _set_week1(monday.isoformat())  # 本周第 1 周；示例课每周一 8:20
+    _set_week1(monday.isoformat(), monkeypatch)  # 本周第 1 周；示例课每周一 8:20
     c = TestClient(app)
     _login(c, "2023001")
     path = c.post("/api/widget/rotate", headers=_csrf(c)).json()["widget_url"].removeprefix("http://testserver")
@@ -2853,7 +2855,12 @@ def test_changing_admin_password_invalidates_existing_sessions(up, monkeypatch):
     assert c.get("/api/admin/overview").status_code == 200
 
 
-def test_me_queues_refresh_for_returning_dormant_user(up):
+def test_me_queues_refresh_for_returning_dormant_user(up, monkeypatch):
+    import datetime as dt
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo("Asia/Shanghai")
+    today = dt.datetime.now(tz).date()
+    _set_week1((today - dt.timedelta(days=today.weekday())).isoformat(), monkeypatch)
     c = TestClient(app)
     _login(c, "2023001")
     uid = service_uid("2023001")
