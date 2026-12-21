@@ -130,5 +130,6 @@ class MainActivity : ComponentActivity() {
         const val VIEW_ACADEMIC_GRADES = "academic_grades"
         const val VIEW_ACADEMIC_EXAMS = "academic_exams"
         const val VIEW_ACADEMIC_NOTICES = "academic_notices"
+        const val VIEW_ACADEMIC_SELECTION = "academic_selection"
     }
 }

@@ -102,7 +102,6 @@ internal fun AppRoot(
     var focusVpn by remember { mutableStateOf(false) }
     var hostingVersion by remember { mutableIntStateOf(0) }
     var minePage by remember { mutableStateOf(MinePage.Main) }
-    var selectionCreating by remember { mutableStateOf(false) }
     var academicInSubpage by remember { mutableStateOf(false) }
     var academicDeepLink by remember { mutableStateOf<AcademicModule?>(null) }
     var academicDeepLinkPulse by remember { mutableIntStateOf(0) }
@@ -331,6 +330,7 @@ internal fun AppRoot(
             MainActivity.VIEW_ACADEMIC_GRADES -> AcademicModule.Grades
             MainActivity.VIEW_ACADEMIC_EXAMS -> AcademicModule.Exams
             MainActivity.VIEW_ACADEMIC_NOTICES -> AcademicModule.Notices
+            MainActivity.VIEW_ACADEMIC_SELECTION -> AcademicModule.CourseSelection
             else -> null
         }
         if (academicTarget != null) {
@@ -413,14 +413,9 @@ internal fun AppRoot(
                                 onLogin = ::openSchoolLogin,
                                 deepLinkModule = academicDeepLink,
                                 deepLinkPulse = academicDeepLinkPulse,
-                                onSubpageChange = { academicInSubpage = it },
-                            )
-                        }
-                        Tab.CourseSelection -> EnterUp {
-                            CourseSelectionScreen(
                                 onNeedHosting = { minePage = MinePage.Settings; tab = Tab.Mine },
                                 onOpenVpnSettings = { focusVpn = true; minePage = MinePage.Settings; tab = Tab.Mine },
-                                onCreatingChange = { selectionCreating = it },
+                                onSubpageChange = { academicInSubpage = it },
                             )
                         }
                         Tab.Mine -> EnterUp {
@@ -479,7 +474,6 @@ internal fun AppRoot(
                     }
                 }
                 if (!(tab == Tab.Mine && minePage != MinePage.Main) &&
-                    !(tab == Tab.CourseSelection && selectionCreating) &&
                     !(tab == Tab.Academic && academicInSubpage)
                 ) {
                     GlassNav(

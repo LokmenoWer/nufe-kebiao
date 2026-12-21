@@ -117,7 +117,7 @@ import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.widget.parseColor
 
 internal enum class AcademicModule(val label: String) {
-    Exams("考试"), Grades("成绩"), Notices("通知"), Rooms("空教室"), Lessons("开课"),
+    CourseSelection("抢课"), Exams("考试"), Grades("成绩"), Notices("通知"), Rooms("空教室"), Lessons("开课"),
     Program("毕业进度"), OtherExams("等级考试"), Textbooks("教材"), Classes("班级课表"), Profile("学籍");
 
     companion object {
@@ -139,6 +139,7 @@ private fun academicCacheKey(
     campus: Int,
     grade: String,
 ): String = when (module) {
+    AcademicModule.CourseSelection -> "course_selection"
     AcademicModule.Exams -> "exams"
     AcademicModule.Grades -> "grades:${targetGradeSemesterId ?: "current"}"
     AcademicModule.Notices -> "notices"
@@ -158,6 +159,8 @@ internal fun AcademicScreen(
     onLogin: () -> Unit,
     deepLinkModule: AcademicModule? = null,
     deepLinkPulse: Int = 0,
+    onNeedHosting: () -> Unit = {},
+    onOpenVpnSettings: () -> Unit = {},
     onSubpageChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -176,6 +179,7 @@ internal fun AcademicScreen(
         )
     }
     var enteredFromOverview by remember { mutableStateOf(deepLinkPulse > 0 && deepLinkModule != null) }
+    var initialSelectionTurnId by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(deepLinkPulse) {
         if (deepLinkPulse > 0 && deepLinkModule != null) {
             enteredFromOverview = true
@@ -192,7 +196,7 @@ internal fun AcademicScreen(
     var className by remember { mutableStateOf("") }
     val initialCached = remember(activeModule, needsLogin) {
         val m = activeModule ?: return@remember null
-        if (needsLogin) null else AcademicClient.cachedResult(
+        if (needsLogin || m == AcademicModule.CourseSelection) null else AcademicClient.cachedResult(
             academicCacheKey(m, null, null, "", date, units, campus, grade),
         )
     }
@@ -223,6 +227,7 @@ internal fun AcademicScreen(
         onDispose { onSubpageChange(false) }
     }
     BackHandler(enabled = activeModule != null && enteredFromOverview) {
+        initialSelectionTurnId = null
         activeModule = null
         enteredFromOverview = false
     }
@@ -234,6 +239,7 @@ internal fun AcademicScreen(
     ): AcademicResult = withContext(Dispatchers.IO) {
         val client = repo.academicClient()
         when (requestedModule) {
+            AcademicModule.CourseSelection -> error("CourseSelection uses CourseSelectionClient")
             AcademicModule.Exams -> client.exams()
             AcademicModule.Grades -> client.grades(targetGradeSemesterId)
             AcademicModule.Notices -> client.notices()
@@ -272,7 +278,7 @@ internal fun AcademicScreen(
         manual: Boolean = false,
     ) {
         val requestedModule = activeModule ?: return
-        if (needsLogin) return
+        if (needsLogin || requestedModule == AcademicModule.CourseSelection) return
         val key = academicCacheKey(requestedModule, targetClass, targetGradeSemesterId, query, date, units, campus, grade)
         val generation = ++requestGeneration
         requestJob?.cancel()
@@ -325,6 +331,14 @@ internal fun AcademicScreen(
 
     LaunchedEffect(activeModule) {
         val target = activeModule ?: return@LaunchedEffect
+        if (target == AcademicModule.CourseSelection) {
+            requestJob?.cancel()
+            loading = false
+            error = null
+            result = null
+            return@LaunchedEffect
+        }
+        initialSelectionTurnId = null
         classId = null
         className = ""
         selectedExamSemester = null
@@ -457,6 +471,19 @@ internal fun AcademicScreen(
                     detailGrade = gradeEntry
                     detailGradeAccent = accent
                 },
+            )
+        } else if (currentModule == AcademicModule.CourseSelection) {
+            CourseSelectionScreen(
+                onNeedHosting = onNeedHosting,
+                onOpenVpnSettings = onOpenVpnSettings,
+                onBack = {
+                    initialSelectionTurnId = null
+                    activeModule = null
+                    enteredFromOverview = false
+                },
+                backLabel = if (enteredFromOverview) "返回" else "总览",
+                initialTurnId = initialSelectionTurnId,
+                onInitialTurnConsumed = { initialSelectionTurnId = null },
             )
         } else {
             val module = currentModule ?: AcademicModule.Exams
