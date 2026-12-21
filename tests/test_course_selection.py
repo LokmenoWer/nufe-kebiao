@@ -1,3 +1,5 @@
+import json
+import shlex
 import time
 from datetime import datetime
 
@@ -1101,3 +1103,127 @@ def test_web_lessons_endpoint_forwards_scope(uid, monkeypatch):
     response = client.get("/api/course-selection/turns/1321/lessons", params={"student_id": 122385, "scope": "public"})
     assert response.status_code == 200
     assert seen == {"user": uid, "student_id": 122385, "turn_id": 1321, "scope": "public"}
+
+
+def test_format_add_request_curl_roundtrips_with_shlex():
+    cmd = cs.format_add_request_curl(
+        122385,
+        1321,
+        118785,
+        token="raw.jwt.token",
+        schedule_group_id=120267,
+        cookie_header="SESSION=abc123",
+        user_agent="TestUA/1.0",
+    )
+    tokens = shlex.split(cmd.replace("\\\n", " "))
+    assert tokens[0] == "curl"
+    assert tokens[1] == cs.API_BASE + "/add-request"
+    assert tokens[2:4] == ["-X", "POST"]
+    headers = {}
+    idx = 4
+    body = None
+    while idx < len(tokens):
+        if tokens[idx] == "-H":
+            k, v = tokens[idx + 1].split(": ", 1)
+            headers[k] = v
+            idx += 2
+        elif tokens[idx] == "--data-raw":
+            body = json.loads(tokens[idx + 1])
+            idx += 2
+        else:
+            raise AssertionError(f"Unexpected token: {tokens[idx]}")
+    assert headers["Authorization"] == "raw.jwt.token"
+    assert not headers["Authorization"].startswith("Bearer ")
+    assert headers["Content-Type"] == "application/json"
+    assert headers["Accept"] == "application/json, text/plain, */*"
+    assert headers["Origin"] == "https://jwxt.nufe.edu.cn"
+    assert headers["Referer"] == "https://jwxt.nufe.edu.cn/course-selection/"
+    assert headers["User-Agent"] == "TestUA/1.0"
+    assert headers["Cookie"] == "SESSION=abc123"
+    assert "Accept-Encoding" not in headers
+    assert body == {
+        "studentAssoc": 122385,
+        "courseSelectTurnAssoc": 1321,
+        "requestMiddleDtos": [
+            {"lessonAssoc": 118785, "virtualCost": None, "scheduleGroupAssoc": 120267}
+        ],
+        "coursePackAssoc": None,
+    }
+
+    cmd_no_group = cs.format_add_request_curl(122385, 1321, 118785, token="t")
+    tokens_no_group = shlex.split(cmd_no_group.replace("\\\n", " "))
+    data_idx = tokens_no_group.index("--data-raw") + 1
+    assert json.loads(tokens_no_group[data_idx])["requestMiddleDtos"] == [
+        {"lessonAssoc": 118785, "virtualCost": None}
+    ]
+    assert not any(t.startswith("Cookie:") for t in tokens_no_group)
+
+
+def test_format_add_request_curl_escapes_quotes_and_strips_newlines():
+    cmd = cs.format_add_request_curl(
+        1, 2, 3,
+        token="tok'en\r\nInjected: 1",
+        cookie_header="SESSION=va'lue\nX=1",
+    )
+    tokens = shlex.split(cmd.replace("\\\n", " "))
+    headers = {
+        tokens[i + 1].split(": ", 1)[0]: tokens[i + 1].split(": ", 1)[1]
+        for i in range(len(tokens))
+        if tokens[i] == "-H"
+    }
+    assert headers["Authorization"] == "tok'enInjected: 1"
+    assert headers["Cookie"] == "SESSION=va'lueX=1"
+    assert "Injected" not in headers
+
+
+def test_add_request_curl_scopes_cookies_to_jwxt(uid, monkeypatch):
+    session = requests.Session()
+    session.cookies.set("SESSION", "jwxt_val", domain="jwxt.nufe.edu.cn", path="/")
+    session.cookies.set("CASTGC", "sso_secret", domain="authserver.nufe.edu.cn", path="/")
+    session.cookies.set("TWFID", "vpn_secret", domain="vpn.nufe.edu.cn", path="/")
+    monkeypatch.setattr(cs, "_session", lambda user: session)
+    monkeypatch.setattr(cs, "_token", lambda user, s: (s, "jwt.a.b"))
+    monkeypatch.setattr(cs, "_save_session", lambda user, s: None)
+
+    result = cs.add_request_curl(uid, 122385, 1321, 118785, schedule_group_id=120267)
+    assert result["method"] == "POST"
+    assert result["url"] == cs.API_BASE + "/add-request"
+    assert "SESSION=jwxt_val" in result["curl"]
+    assert "CASTGC" not in result["curl"]
+    assert "sso_secret" not in result["curl"]
+    assert "TWFID" not in result["curl"]
+    assert "vpn_secret" not in result["curl"]
+
+
+def test_web_curl_endpoint_requires_csrf_and_validates(uid, monkeypatch):
+    client, csrf = _web_client(uid)
+    payload = {"student_id": 122385, "turn_id": 1321, "lesson_id": 118785, "schedule_group_id": 120267}
+    headers = {"Origin": "http://testserver", "X-CSRF-Token": csrf}
+
+    resp_no_csrf = client.post("/api/course-selection/curl", json=payload, headers={"Origin": "http://testserver"})
+    assert resp_no_csrf.status_code == 403
+
+    resp_invalid = client.post(
+        "/api/course-selection/curl",
+        json={**payload, "lesson_id": 0},
+        headers=headers,
+    )
+    assert resp_invalid.status_code == 422
+
+    monkeypatch.setattr(
+        cs,
+        "add_request_curl",
+        lambda user, student_id, turn_id, lesson_id, *, schedule_group_id=None, course_pack=None: {
+            "curl": f"curl '{cs.API_BASE}/add-request'",
+            "url": cs.API_BASE + "/add-request",
+            "method": "POST",
+        },
+    )
+    resp_ok = client.post(
+        "/api/course-selection/curl",
+        json=payload,
+        headers=headers,
+    )
+    assert resp_ok.status_code == 200
+    assert resp_ok.headers.get("cache-control") == "no-store"
+    assert resp_ok.json()["curl"] == f"curl '{cs.API_BASE}/add-request'"

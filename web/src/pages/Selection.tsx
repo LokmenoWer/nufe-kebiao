@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
-import { AlertCircle, ArrowDown, ArrowUp, Check, CheckCircle2, ChevronRight, CircleDot, Clock3, Download, GripVertical, Info, Laptop, ListChecks, LoaderCircle, Plus, RefreshCw, Search, ShieldCheck, Sparkles, Trash2, Wifi, X, Zap } from "lucide-react";
+import { AlertCircle, ArrowDown, ArrowUp, Check, CheckCircle2, ChevronRight, CircleDot, Clock3, Copy, Download, GripVertical, Info, Laptop, ListChecks, LoaderCircle, Plus, RefreshCw, Search, ShieldCheck, Sparkles, Trash2, Wifi, X, Zap } from "lucide-react";
 import { api, getCsrfToken, withQuery } from "../api";
 import { useFeedback } from "../components/Feedback";
 import { EmptyState, PageHeading, Spinner, cx } from "../components/UI";
@@ -13,6 +13,26 @@ const PLAN_STATUS: Record<string, [string, string]> = {
   success: ["选课成功", "success"], failed: ["需要处理", "failed"], cancelled: ["已取消", "cancelled"],
 };
 const EVENT_STAGE: Record<string, string> = { submit: "提交选课", poll: "查询结果", result: "选课结果", reconcile: "核对课表", schedule: "等待执行", internal: "系统错误", drop: "退掉备选", restore: "恢复备选" };
+
+function fallbackCopyText(text: string): boolean {
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.readOnly = true;
+  area.style.position = "fixed";
+  area.style.left = "-9999px";
+  area.style.top = "0";
+  area.style.opacity = "0";
+  try {
+    document.body.append(area);
+    area.focus();
+    area.select();
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    area.remove();
+  }
+}
 
 function planStatus(plan: SelectionPlan): [string, string] {
   const selected = plan.selected_lesson_ids?.length || 0;
@@ -41,6 +61,10 @@ export function Selection({ me, onOpenVpn }: { me: Me; onOpenVpn: () => void }) 
   const [error, setError] = useState("");
   const [dragId, setDragId] = useState<number | null>(null);
   const [dragBehavior, setDragBehavior] = useState<"insert" | "swap">("insert");
+  const [copyingId, setCopyingId] = useState<number | null>(null);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [manualCurl, setManualCurl] = useState<{ name: string; command: string } | null>(null);
+  const copiedTimer = useRef<number | null>(null);
   const countLoading = useRef(false);
   const mounted = useRef(true);
   const { toast, confirm } = useFeedback();
@@ -71,7 +95,10 @@ export function Selection({ me, onOpenVpn }: { me: Me; onOpenVpn: () => void }) 
     mounted.current = true;
     void loadTurns();
     void loadPlans();
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+      if (copiedTimer.current !== null) { window.clearTimeout(copiedTimer.current); copiedTimer.current = null; }
+    };
   }, [loadTurns, loadPlans]);
 
   useEffect(() => {
@@ -119,7 +146,7 @@ export function Selection({ me, onOpenVpn }: { me: Me; onOpenVpn: () => void }) 
   }, []);
 
   const selectTurn = async (id: number) => {
-    setTurnId(id); setLessons([]); setKnownLessons(new Map()); setTabs([]); setActiveScope(""); setChosen([]);
+    setTurnId(id); setLessons([]); setKnownLessons(new Map()); setTabs([]); setActiveScope(""); setChosen([]); setManualCurl(null);
     const turn = turns.find((item) => item.id === id);
     const plan = plans.find((item) => item.turn_id === id && item.status !== "cancelled");
     if (plan && ["scheduled", "failed", "running", "monitoring"].includes(plan.status)) setChosen((plan.lessons || []).map((lesson) => lesson.id));
@@ -131,6 +158,7 @@ export function Selection({ me, onOpenVpn }: { me: Me; onOpenVpn: () => void }) 
 
   const switchScope = async (scope: string) => {
     if (!currentTurn || scope === activeScope) return;
+    setManualCurl(null);
     await loadCatalog(currentTurn, scope);
   };
 
@@ -146,6 +174,57 @@ export function Selection({ me, onOpenVpn }: { me: Me; onOpenVpn: () => void }) 
 
   const add = (id: number) => {
     if (!chosen.includes(id) && chosen.length < CHOICE_LIMIT) setChosen([...chosen, id]);
+  };
+  const copyCurl = async (lesson: SelectionLesson) => {
+    if (!currentTurn || copyingId === lesson.id) return;
+    setCopyingId(lesson.id);
+    const pending = api.post<{ curl: string }>("api/course-selection/curl", {
+      student_id: currentTurn.student_id,
+      turn_id: currentTurn.id,
+      lesson_id: lesson.id,
+      schedule_group_id: lesson.schedule_group_id ?? null,
+      course_pack: lesson.course_pack ?? null,
+    }).then((data) => {
+      if (!data?.curl) throw new Error("未能生成 cURL 命令");
+      return data.curl;
+    });
+    const markCopied = () => {
+      if (!mounted.current) return;
+      setManualCurl(null);
+      setCopiedId(lesson.id);
+      if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+      copiedTimer.current = window.setTimeout(() => {
+        if (mounted.current) setCopiedId((prev) => prev === lesson.id ? null : prev);
+        copiedTimer.current = null;
+      }, 2000);
+      toast("已复制 cURL 请求（含当前登录凭证，请勿分享）", "success");
+    };
+    try {
+      if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+        await navigator.clipboard.write([new ClipboardItem({ "text/plain": pending.then((text) => new Blob([text], { type: "text/plain" })) })]);
+      } else if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(await pending);
+      } else {
+        if (!fallbackCopyText(await pending)) throw new Error("clipboard unavailable");
+      }
+      markCopied();
+    } catch {
+      let command = "";
+      try {
+        command = await pending;
+      } catch (err) {
+        if (mounted.current) toast((err as Error).message, "error");
+        return;
+      }
+      if (fallbackCopyText(command)) {
+        markCopied();
+      } else if (mounted.current) {
+        setManualCurl({ name: lesson.name, command });
+        toast("浏览器限制写入剪贴板，请在下方手动复制 cURL", "info");
+      }
+    } finally {
+      if (mounted.current) setCopyingId((prev) => prev === lesson.id ? null : prev);
+    }
   };
   const move = (index: number, delta: number) => {
     const target = index + delta;
@@ -209,10 +288,10 @@ export function Selection({ me, onOpenVpn }: { me: Me; onOpenVpn: () => void }) 
         <div className="turn-picker"><label className="field"><span>选择选课批次</span><select className="select" value={turnId || ""} onChange={(e) => selectTurn(Number(e.target.value))} disabled={!turns.length}><option value="">{turns.length ? "请选择要参加的选课批次" : "当前没有可见选课批次"}</option>{turns.map((turn) => <option key={turn.id} value={turn.id}>{turn.name}</option>)}</select></label>{currentTurn && <div className="turn-info"><Clock3 /><div><strong>{currentTurn.start_text || T.formatDateTime(currentTurn.start_at)}</strong><span>{(currentTurn.rules || []).join(" · ") || "请遵守学校选课规则"}</span></div></div>}</div>
         {error && <div className="form-error-block"><AlertCircle />{error}</div>}
         {currentTurn && <div className="selection-workspace">
-          <section className="lesson-browser">{tabs.length > 1 && <div className="scope-tabs" role="tablist" aria-label="课程分类">{showDefaultScope && <button role="tab" aria-selected={activeScope === "default"} className={cx(activeScope === "default" && "active")} disabled={catalogLoading} onClick={() => switchScope("default")}>默认</button>}{tabs.map((item) => <button key={item.id} role="tab" aria-selected={activeScope === item.id} className={cx(activeScope === item.id && "active")} disabled={catalogLoading} onClick={() => switchScope(item.id)}>{item.label}</button>)}</div>}<div className="browser-tools"><div className="search-field"><Search /><input type="search" placeholder="搜索课程、教师或时间" value={query} onChange={(e) => setQuery(e.target.value)} /></div><span>{filtered.length} 个教学班</span></div><div className="lesson-catalog">{catalogLoading ? <div className="center-loading"><Spinner /> 正在读取可选教学班…</div> : filtered.length ? filtered.map((lesson) => {
+          <section className="lesson-browser">{tabs.length > 1 && <div className="scope-tabs" role="tablist" aria-label="课程分类">{showDefaultScope && <button role="tab" aria-selected={activeScope === "default"} className={cx(activeScope === "default" && "active")} disabled={catalogLoading} onClick={() => switchScope("default")}>默认</button>}{tabs.map((item) => <button key={item.id} role="tab" aria-selected={activeScope === item.id} className={cx(activeScope === item.id && "active")} disabled={catalogLoading} onClick={() => switchScope(item.id)}>{item.label}</button>)}</div>}<div className="browser-tools"><div className="search-field"><Search /><input type="search" placeholder="搜索课程、教师或时间" value={query} onChange={(e) => setQuery(e.target.value)} /></div><span>{filtered.length} 个教学班</span></div>{manualCurl && <div className="manual-curl-box"><div className="manual-curl-head"><span>{manualCurl.name} · 手动复制 cURL（含当前登录凭证，请勿分享）</span><button type="button" className="button small ghost" onClick={() => setManualCurl(null)} aria-label="关闭"><X /></button></div><textarea className="manual-copy" readOnly value={manualCurl.command} onFocus={(e) => e.currentTarget.select()} aria-label="选课 cURL 命令，手动全选复制" /></div>}<div className="lesson-catalog">{catalogLoading ? <div className="center-loading"><Spinner /> 正在读取可选教学班…</div> : filtered.length ? filtered.map((lesson) => {
             const rank = chosen.indexOf(lesson.id);
             const full = lesson.selected_count !== undefined && lesson.limit_count !== undefined && lesson.selected_count >= lesson.limit_count;
-            return <article className={cx("catalog-lesson", rank >= 0 && "added")} key={lesson.id}><div className="catalog-main"><div><strong>{lesson.name}</strong><code>{lesson.code}</code></div><p>{lesson.course_name}</p><div className="catalog-meta"><span>{(lesson.teachers || []).join("、") || "教师待定"}</span><span>{lesson.time || "时间待定"}</span><span>{lesson.campus || "校区待定"}</span></div><span className={cx("enrollment", full && "full", lesson.selected_count !== undefined && !full && "available")}>已选 {lesson.selected_count ?? "—"} / {lesson.limit_count ?? "—"}{full && " · 已满"}</span></div><button className={cx("button small", rank >= 0 ? "secondary" : "primary")} disabled={lesson.selected || rank >= 0 || chosen.length >= CHOICE_LIMIT} onClick={() => add(lesson.id)}>{lesson.selected ? "已选" : rank >= 0 ? <><Check /> 第 {rank + 1} 志愿</> : <><Plus /> 加入</>}</button></article>;
+            return <article className={cx("catalog-lesson", rank >= 0 && "added")} key={lesson.id}><div className="catalog-main"><div><strong>{lesson.name}</strong><code>{lesson.code}</code></div><p>{lesson.course_name}</p><div className="catalog-meta"><span>{(lesson.teachers || []).join("、") || "教师待定"}</span><span>{lesson.time || "时间待定"}</span><span>{lesson.campus || "校区待定"}</span></div><span className={cx("enrollment", full && "full", lesson.selected_count !== undefined && !full && "available")}>已选 {lesson.selected_count ?? "—"} / {lesson.limit_count ?? "—"}{full && " · 已满"}</span></div><div className="catalog-actions"><button type="button" className={cx("button small ghost catalog-curl", copiedId === lesson.id && "copied")} title="拷贝为可直接执行的 cURL 选课请求" aria-label={`拷贝 ${lesson.name} 为 cURL`} disabled={copyingId === lesson.id} onClick={() => void copyCurl(lesson)}>{copyingId === lesson.id ? <Spinner /> : copiedId === lesson.id ? <Check /> : <Copy />}<span>{copiedId === lesson.id ? "已复制" : "cURL"}</span></button><button className={cx("button small", rank >= 0 ? "secondary" : "primary")} disabled={lesson.selected || rank >= 0 || chosen.length >= CHOICE_LIMIT} onClick={() => add(lesson.id)}>{lesson.selected ? "已选" : rank >= 0 ? <><Check /> 第 {rank + 1} 志愿</> : <><Plus /> 加入</>}</button></div></article>;
           }) : <EmptyState icon={<Search />} title="没有匹配的课程" text="换个关键词试试，或稍后再刷新批次。" />}</div></section>
           <section className="preference-panel"><div className="preference-head"><div><span className="eyebrow">优先顺序</span><h3>志愿顺序 <span>{chosen.length} / {CHOICE_LIMIT}</span></h3></div><GripVertical /></div><div className="preference-tip"><span>拖拽卡片或使用箭头调整优先级</span><button onClick={() => setDragBehavior(dragBehavior === "insert" ? "swap" : "insert")}>{dragBehavior === "insert" ? "拖动：插入" : "拖动：互换"}</button></div>{mode === "single" && <div className="monitor-option"><label className="check-row"><input type="checkbox" disabled={locked} checked={monitorFirst} onChange={(e) => setMonitorFirst(e.target.checked)} /><span>有空位时自动换到第一志愿 <small>仅本地助手</small></span></label>{monitorFirst && <p><Info />第一志愿有空位才退备选；未抢到会自动恢复备选。</p>}</div>}<div className="preference-list">{chosen.length ? chosen.map((id, index) => {
             const lesson = lessonMap.get(id) || { id, name: `教学班 ${id}` } as SelectionLesson;

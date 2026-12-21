@@ -151,6 +151,8 @@ export interface SelectionLesson {
   selected?: boolean;
   selected_count?: number;
   limit_count?: number;
+  schedule_group_id?: number | null;
+  course_pack?: number | null;
 }
 
 export interface SelectionTurn {

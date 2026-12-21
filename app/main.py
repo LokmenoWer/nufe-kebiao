@@ -942,6 +942,14 @@ class SelectionPlanIn(BaseModel):
     auto_drop: bool = False
 
 
+class SelectionCurlIn(BaseModel):
+    student_id: int = Field(ge=1)
+    turn_id: int = Field(ge=1)
+    lesson_id: int = Field(ge=1)
+    schedule_group_id: int | None = Field(default=None, ge=1)
+    course_pack: int | None = Field(default=None, ge=1)
+
+
 def _selection_result(fn):
     try:
         return fn()
@@ -998,6 +1006,15 @@ def selection_plan_run(plan_id: int, sess=Depends(csrf_protected)):
     if not result:
         raise HTTPException(409, "计划正在执行或当前状态不可执行")
     return result
+
+
+@app.post("/api/course-selection/curl")
+async def selection_lesson_curl(body: SelectionCurlIn, response: Response, sess=Depends(csrf_protected)):
+    response.headers["Cache-Control"] = "no-store"
+    return await _upstream_call(lambda: _selection_result(lambda: course_selection.add_request_curl(
+        sess["id"], body.student_id, body.turn_id, body.lesson_id,
+        schedule_group_id=body.schedule_group_id, course_pack=body.course_pack,
+    )))
 
 
 # ---------- 本地抢课助手 ----------

@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 from . import crypto, db, jwxt, service, vpn
-from .polite import PoliteSession, dump_cookies, load_cookies
+from .polite import PoliteSession, USER_AGENT, dump_cookies, load_cookies
 
 log = logging.getLogger("kebiao.course_selection")
 
@@ -653,6 +653,83 @@ def lessons(uid: int, student_id: int, turn_id: int, *, scope: str | None = None
     result = _lessons(session, token, student_id, turn_id, scope=scope)
     _save_session(uid, session)
     return {**result, "turn": turn}
+
+
+def _shell_quote(value: str) -> str:
+    cleaned = value.replace("\r", "").replace("\n", "")
+    return "'" + cleaned.replace("'", "'\\''") + "'"
+
+
+def _cookie_header(session: PoliteSession, url: str) -> str:
+    cookies = getattr(session, "cookies", None)
+    if cookies is None:
+        return ""
+    return requests.cookies.get_cookie_header(cookies, requests.Request("POST", url)) or ""
+
+
+def format_add_request_curl(
+    student_id: int,
+    turn_id: int,
+    lesson_id: int,
+    *,
+    token: str,
+    schedule_group_id: int | None = None,
+    course_pack: int | None = None,
+    cookie_header: str = "",
+    user_agent: str | None = None,
+) -> str:
+    url = API_BASE + "/add-request"
+    request_dto: dict = {"lessonAssoc": lesson_id, "virtualCost": None}
+    if schedule_group_id is not None:
+        request_dto["scheduleGroupAssoc"] = schedule_group_id
+    payload = {
+        "studentAssoc": student_id,
+        "courseSelectTurnAssoc": turn_id,
+        "requestMiddleDtos": [request_dto],
+        "coursePackAssoc": course_pack,
+    }
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    headers = [
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json, text/plain, */*"),
+        ("Authorization", token),
+        ("Origin", "https://jwxt.nufe.edu.cn"),
+        ("Referer", "https://jwxt.nufe.edu.cn/course-selection/"),
+        ("Accept-Language", "zh-CN,zh;q=0.9"),
+        ("User-Agent", user_agent or USER_AGENT),
+    ]
+    if cookie_header:
+        headers.append(("Cookie", cookie_header))
+    parts = [f"curl {_shell_quote(url)}", "-X 'POST'"]
+    parts.extend(f"-H {_shell_quote(f'{k}: {v}')}" for k, v in headers)
+    parts.append(f"--data-raw {_shell_quote(body)}")
+    return " \\\n".join(parts)
+
+
+def add_request_curl(
+    uid: int,
+    student_id: int,
+    turn_id: int,
+    lesson_id: int,
+    *,
+    schedule_group_id: int | None = None,
+    course_pack: int | None = None,
+) -> dict:
+    session = _session(uid)
+    session, token = _token(uid, session)
+    _save_session(uid, session)
+    url = API_BASE + "/add-request"
+    cookie_header = _cookie_header(session, url)
+    command = format_add_request_curl(
+        student_id,
+        turn_id,
+        lesson_id,
+        token=token,
+        schedule_group_id=schedule_group_id,
+        course_pack=course_pack,
+        cookie_header=cookie_header,
+    )
+    return {"curl": command, "url": url, "method": "POST"}
 
 
 def _payload(row) -> dict:
