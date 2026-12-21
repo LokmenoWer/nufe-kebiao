@@ -74,7 +74,9 @@ def parse_course_page(html: str) -> CoursePage:
 
 def _parse_semesters(html: str) -> list[dict]:
     tag = next((m for m in _SELECT_TAG.finditer(html) if _ALL_SEMESTERS_ID.search(m.group(1))), None)
-    end = html.find("</select>", tag.end()) if tag else -1
+    if tag is None:
+        return []
+    end = html.find("</select>", tag.end())
     if end < 0:
         return []
     semesters = []
@@ -144,9 +146,12 @@ def get_print_data(session: requests.Session, semester_id: int) -> dict:
 
 def get_schedule_remarks(session: requests.Session, print_data: dict) -> dict[int, str]:
     """打印接口省略备注时，从学校课程详情接口按教学班一次性补齐。"""
-    lesson_ids = sorted({_as_int(a.get("lessonId") or a.get("lesson_id"))
-                         for vm in print_data.get("studentTableVms") or [] if isinstance(vm, dict)
-                         for a in vm.get("activities") or [] if isinstance(a, dict)} - {None})
+    lesson_ids = sorted({
+        lid
+        for vm in print_data.get("studentTableVms") or [] if isinstance(vm, dict)
+        for a in vm.get("activities") or [] if isinstance(a, dict)
+        if (lid := _as_int(a.get("lessonId") or a.get("lesson_id"))) is not None
+    })
     if not lesson_ids:
         return {}
     try:
@@ -243,14 +248,14 @@ def normalize(print_data: dict, schedule_remarks: dict[int, str] | None = None) 
             "endTime": str(a.get("endTime") or ""),
             "credits": a.get("credits"),
             "remark": str(a.get("remark") or a.get("scheduleRemark") or a.get("activityRemark") or "").strip()
-                      or (schedule_remarks or {}).get(lesson_id, ""),
+                      or ((schedule_remarks or {}).get(lesson_id, "") if lesson_id is not None else ""),
         })
     return {"student": student, "activities": acts}
 
 
 def _week1_known(semester_id: int, name: str) -> bool:
     """校历文件或库里已有第 1 周周一时，不必再打学期详情接口。"""
-    from .config import semester_overrides
+    from .config import semester_overrides  # noqa: PLC0415 - read dynamically for hot-reload / monkeypatch
     ov = semester_overrides()
     if (name and name in ov) or str(semester_id) in ov:
         return True

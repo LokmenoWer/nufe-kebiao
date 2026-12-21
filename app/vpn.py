@@ -58,10 +58,14 @@ class VpnError(AppError):
 
 def _xml(response: requests.Response) -> ET.Element:
     response.raise_for_status()
-    if len(response.content) > MAX_XML_BYTES:
+    content = response.content
+    if len(content) > MAX_XML_BYTES:
         raise VpnError("学校 VPN 返回内容异常，请稍后再试", 502)
+    upper = content.upper()
+    if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
+        raise VpnError("学校 VPN 返回了不安全的 XML 内容，请稍后再试", 502)
     try:
-        return ET.fromstring(response.content)
+        return ET.fromstring(content)  # noqa: S314 - DTD/ENTITY declarations explicitly rejected above
     except ET.ParseError:
         raise VpnError("学校 VPN 返回了无法识别的内容，请稍后再试", 502) from None
 
@@ -257,6 +261,37 @@ def _save_login_session(uid: int, session: PoliteSession) -> dict:
     return snapshot(uid)
 
 
+def _fetch_login_challenge(session: PoliteSession) -> tuple[str, str, rsa.RSAPublicKey]:
+    auth = _xml(session.get(f"{VPN_BASE}/por/login_auth.csp", params={"apiversion": "1"}))
+    twfid = auth.findtext("TwfID") or _twfid(session)
+    _set_twfid(session, twfid)
+    modulus_hex = auth.findtext("RSA_ENCRYPT_KEY") or ""
+    csrf = auth.findtext("CSRF_RAND_CODE") or ""
+    if not modulus_hex or not csrf:
+        raise VpnError("学校 VPN 登录参数不完整，请稍后再试", 502)
+    if auth.findtext("RndImg") == "1":
+        raise VpnError("学校 VPN 要求图形验证码，请前往学校官方 VPN 页面完成登录后重试")
+    try:
+        modulus = int(modulus_hex, 16)
+        exponent = int(auth.findtext("RSA_ENCRYPT_EXP") or "65537")
+        public_key = rsa.RSAPublicNumbers(exponent, modulus).public_key()
+    except (ValueError, TypeError):
+        raise VpnError("学校 VPN 加密参数异常，请稍后再试", 502) from None
+    return twfid, csrf, public_key
+
+
+def _start_sms_challenge(uid: int, session: PoliteSession) -> dict:
+    pending = _track_pending(uid, session, _twfid(session))
+    with pending.lock:
+        try:
+            retry_after = _request_sms(pending)
+        except VpnError as error:
+            return {"need": "sms", "flow_id": pending.flow_id, "phone": pending.phone,
+                    "retry_after": SMS_COOLDOWN, "error": str(error)}
+    return {"need": "sms", "flow_id": pending.flow_id, "phone": pending.phone,
+            "retry_after": retry_after, "error": None}
+
+
 def login(uid: int, username: str, password: str) -> dict:
     row = db.connect().execute("SELECT student_id FROM users WHERE id=?", (uid,)).fetchone()
     if not row:
@@ -267,22 +302,8 @@ def login(uid: int, username: str, password: str) -> dict:
     session = PoliteSession()
     session.headers["User-Agent"] = "EasyConnect_windows"
     try:
-        auth = _xml(session.get(f"{VPN_BASE}/por/login_auth.csp", params={"apiversion": "1"}))
-        twfid = auth.findtext("TwfID") or _twfid(session)
-        _set_twfid(session, twfid)
-        modulus_hex = auth.findtext("RSA_ENCRYPT_KEY") or ""
-        csrf = auth.findtext("CSRF_RAND_CODE") or ""
-        if not modulus_hex or not csrf:
-            raise VpnError("学校 VPN 登录参数不完整，请稍后再试", 502)
-        try:
-            modulus = int(modulus_hex, 16)
-            exponent = int(auth.findtext("RSA_ENCRYPT_EXP") or "65537")
-            public_key = rsa.RSAPublicNumbers(exponent, modulus).public_key()
-        except (ValueError, TypeError):
-            raise VpnError("学校 VPN 加密参数异常，请稍后再试", 502) from None
+        _twfid_val, csrf, public_key = _fetch_login_challenge(session)
         encrypted = public_key.encrypt(f"{password}_{csrf}".encode(), padding.PKCS1v15()).hex()
-        if auth.findtext("RndImg") == "1":
-            raise VpnError("学校 VPN 要求图形验证码，请前往学校官方 VPN 页面完成登录后重试")
         result = _xml(session.post(
             f"{VPN_BASE}/por/login_psw.csp",
             params={"anti_replay": "1", "encrypt": "1", "type": "cs"},
@@ -300,15 +321,7 @@ def login(uid: int, username: str, password: str) -> dict:
         if new_twfid:
             _set_twfid(session, new_twfid)
         if next_service == "auth/sms" or next_auth == "2":
-            pending = _track_pending(uid, session, _twfid(session))
-            with pending.lock:
-                try:
-                    retry_after = _request_sms(pending)
-                except VpnError as error:
-                    return {"need": "sms", "flow_id": pending.flow_id, "phone": pending.phone,
-                            "retry_after": SMS_COOLDOWN, "error": str(error)}
-            return {"need": "sms", "flow_id": pending.flow_id, "phone": pending.phone,
-                    "retry_after": retry_after, "error": None}
+            return _start_sms_challenge(uid, session)
         if next_service == "auth/token" or next_auth == "7":
             raise VpnError("学校 VPN 要求动态口令，请前往学校官方 VPN 页面完成登录后重试")
         if result.findtext("Result") != "1":

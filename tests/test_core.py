@@ -1,6 +1,8 @@
 import base64
 import contextlib
+import itertools
 import time
+from typing import ClassVar
 
 import pytest
 from cryptography.hazmat.primitives import padding
@@ -81,12 +83,8 @@ def test_schedule_detail_supplies_remark_missing_from_print_data():
 def test_aead_bound_to_user():
     blob = crypto.encrypt(b"secret", "password", 1)
     assert crypto.decrypt(blob, "password", 1) == b"secret"
-    try:
+    with pytest.raises(crypto.CryptoError):
         crypto.decrypt(blob, "password", 2)
-    except Exception:
-        pass
-    else:
-        raise AssertionError("ciphertext must not decrypt for another user")
 
 
 def test_ics_build():
@@ -272,7 +270,7 @@ def test_pace_spacing_across_threads():
     for th in threads:
         th.join()
     stamps.sort()
-    gaps = [b - a for a, b in zip(stamps, stamps[1:], strict=False)]
+    gaps = [b - a for a, b in itertools.pairwise(stamps)]
     assert len(gaps) == 2 and all(g >= polite.HARD_MIN_INTERVAL for g in gaps), gaps
 
 
@@ -365,8 +363,8 @@ def test_cas_rejects_error_page_as_logged_in():
             self.raw = type("Raw", (), {"headers": type("H", (), {"getlist": lambda *a: []})()})()
 
     class Session:
-        headers = {}
-        cookies = []
+        headers: ClassVar[dict] = {}
+        cookies: ClassVar[list] = []
 
         def get(self, url, **kw):
             return Resp(cas.COURSE_TABLE_URL, "<html>500</html>", 500)
@@ -620,12 +618,8 @@ def test_slider_challenge_parsing():
     for bad in ({**payload, "smallImage": base64.b64encode(_png()).decode()},
                 {**payload, "bigImage": base64.b64encode(b"<svg onload=alert(1)>").decode()},
                 {**payload, "bigImage": "%%%"}, "not a dict"):
-        try:
+        with pytest.raises(cas.CasError):
             cas.parse_slider_challenge(bad)
-        except cas.CasError:
-            pass
-        else:
-            raise AssertionError(f"should reject {str(bad)[:40]}")
 
 
 def test_slider_sign_matches_page_plugin():
@@ -1568,7 +1562,7 @@ def test_uv_lock_uses_official_pypi_registry():
 
 
 class _SessResp:
-    def __init__(self, url="", body=b"", payload=None):  # noqa: N805
+    def __init__(self, url="", body=b"", payload=None):
         self.url, self.content, self.status_code = url, body, 200
         if isinstance(body, bytes):
             try:
@@ -1590,7 +1584,7 @@ class _SessResp:
 class _AutoSolveSession:
     """按 URL 前缀分发：验证码图片 / 滑块 JSON / 登录 POST / 课表页。"""
 
-    def __init__(self, replies_get, replies_post):  # noqa: N805
+    def __init__(self, replies_get, replies_post):
         self.gets, self.posts, self._g, self._p = [], [], list(replies_get), list(replies_post)
 
     def get(self, url, **kw):

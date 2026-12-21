@@ -109,14 +109,33 @@ def _occurrence(lesson: dict) -> tuple:
     return lesson["name"], lesson["start"], lesson["end"], lesson["room"]
 
 
-def _mark_changes(out: dict, day: dt.date, week1: dt.date, units: dict, colors: dict, changes: list) -> None:
-    """按“这一天”对比改动前后：新出现的课标 changed（附“原 …”），整门课当天没了的列进 cancelled。
+def _apply_change_note(lesson: dict, unpaired: list[dict]) -> None:
+    was = next((x for x in unpaired if x["name"] == lesson["name"]), None)
+    if not was:
+        return
+    unpaired.remove(was)
+    if was["start"] != lesson["start"]:
+        lesson["was"] = f"原 {was['start']}"
+    elif was["room"] != lesson["room"]:
+        lesson["was"] = f"原 {was['room'] or '地点待定'}"
 
-    比的是具体某天的上课安排而不是排课条目：教务常把“1~16 周”拆成“1~8,10~16 周”再补一条第 9 周，
-    这时其他周什么都没变，不该被标出来。
-    """
+
+def _collect_cancelled(unpaired: list[dict]) -> list[dict]:
+    cancelled: list[dict] = []
+    seen: set[tuple] = set()
+    for x in unpaired:
+        key = (x["name"], x["start"])
+        if key in seen:
+            continue
+        seen.add(key)
+        cancelled.append({k: x[k] for k in ("name", "start", "end", "room", "color")})
+    return sorted(cancelled, key=lambda x: (x["start"], x["name"]))
+
+
+def _mark_changes(out: dict, day: dt.date, week1: dt.date, units: dict, colors: dict, changes: list) -> None:
+    """按“这一天”对比改动前后：新出现的课标 changed（附“原 …”），整门课当天没了的列进 cancelled。"""
     before, after = [], []
-    for ev in reversed(changes):  # 新的在前：同一节课改过几次，“原 …”和停课只认最近一次之前的样子
+    for ev in reversed(changes):
         before += lessons_on(day, ev.get("removed") or [], week1, units, colors)
         after += lessons_on(day, ev.get("added") or [], week1, units, colors)
     if not before and not after:
@@ -127,26 +146,12 @@ def _mark_changes(out: dict, day: dt.date, week1: dt.date, units: dict, colors: 
     unpaired = [x for x in before if _occurrence(x) not in current]
     for lesson in out["lessons"]:
         key = _occurrence(lesson)
-        if key in old or key not in new:
-            continue
-        lesson["changed"] = True
-        # 同一天同一门课的旧安排：说明是改了教室还是改了时间
-        was = next((x for x in unpaired if x["name"] == lesson["name"]), None)
-        if not was:
-            continue
-        unpaired.remove(was)
-        if was["start"] != lesson["start"]:
-            lesson["was"] = f"原 {was['start']}"
-        elif was["room"] != lesson["room"]:
-            lesson["was"] = f"原 {was['room'] or '地点待定'}"
-    cancelled, seen = [], set()
-    for x in unpaired:
-        if (x["name"], x["start"]) in seen:
-            continue
-        seen.add((x["name"], x["start"]))
-        cancelled.append({k: x[k] for k in ("name", "start", "end", "room", "color")})
+        if key not in old and key in new:
+            lesson["changed"] = True
+            _apply_change_note(lesson, unpaired)
+    cancelled = _collect_cancelled(unpaired)
     if cancelled:
-        out["cancelled"] = sorted(cancelled, key=lambda x: (x["start"], x["name"]))
+        out["cancelled"] = cancelled
 
 
 def _day(day: dt.date, activities: list, week1: dt.date | None, units: dict, colors: dict,
@@ -180,13 +185,13 @@ def term_bounds(activities: list, week1: dt.date | None) -> dict | None:
     """本学期第一天 / 最后一天有课的日期：开学前显示倒计时，结课后显示“已结束”。"""
     if not week1:
         return None
-    dates = []
-    for a in activities:
-        if not isinstance(a, dict) or not isinstance(a.get("weekday"), int) or not 1 <= a["weekday"] <= 7:
-            continue
-        for w in a.get("weekIndexes") or []:
-            if isinstance(w, int) and 1 <= w <= 60:
-                dates.append(week1 + dt.timedelta(weeks=w - 1, days=a["weekday"] - 1))
+    dates = [
+        week1 + dt.timedelta(weeks=w - 1, days=a["weekday"] - 1)
+        for a in activities
+        if isinstance(a, dict) and isinstance(a.get("weekday"), int) and 1 <= a["weekday"] <= 7
+        for w in a.get("weekIndexes") or []
+        if isinstance(w, int) and 1 <= w <= 60
+    ]
     if not dates:
         return None
     return {"first_day": min(dates).isoformat(), "last_day": max(dates).isoformat()}

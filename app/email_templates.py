@@ -128,10 +128,11 @@ def refresh_paused(status: str, message: str, base_url: str) -> str:
 
 
 def _items(items: list[str], limit: int) -> str:
-    rows = []
-    for item in items[:limit]:
-        rows.append(f'''<tr><td valign="top" style="width:12px;padding:7px 0;color:#557b79;font-size:14px;line-height:1.6;">•</td>
-<td style="padding:7px 0 7px 6px;color:#3d4947;font-size:14px;line-height:1.65;word-break:break-word;">{_e(item)}</td></tr>''')
+    rows = [
+        f'''<tr><td valign="top" style="width:12px;padding:7px 0;color:#557b79;font-size:14px;line-height:1.6;">•</td>
+<td style="padding:7px 0 7px 6px;color:#3d4947;font-size:14px;line-height:1.65;word-break:break-word;">{_e(item)}</td></tr>'''
+        for item in items[:limit]
+    ]
     if len(items) > limit:
         rows.append(f'<tr><td></td><td style="padding:8px 0 0 6px;color:{_MUTED};font-size:12px;">另有 {len(items) - limit} 条，请打开网站查看</td></tr>')
     return f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0">{"".join(rows)}</table>'

@@ -80,6 +80,7 @@ def build(mail: Mail) -> EmailMessage:
 def _deliver_smtp(msg: EmailMessage) -> None:
     if MAIL_USERNAME and MAIL_ENCRYPTION in ("none", "") and not MAIL_HOST_IS_LOOPBACK:
         raise RuntimeError("禁止在未加密连接（MAIL_ENCRYPTION=none）下发送 SMTP 认证凭据")
+    server: smtplib.SMTP
     if MAIL_ENCRYPTION == "ssl":
         server = smtplib.SMTP_SSL(MAIL_HOST, MAIL_PORT, timeout=TIMEOUT, context=ssl.create_default_context())
     else:
@@ -94,7 +95,8 @@ def _deliver_smtp(msg: EmailMessage) -> None:
 
 def _deliver_log(msg: EmailMessage) -> None:
     plain = msg.get_body(preferencelist=("plain",)) if msg.is_multipart() else msg
-    log.info("[MAIL_MAILER=log] to=%s subject=%s\n%s", mask(msg["To"]), msg["Subject"], plain.get_content())
+    log.info("[MAIL_MAILER=log] to=%s subject=%s\n%s", mask(msg["To"]), msg["Subject"],
+             plain.get_content() if plain is not None else "")
 
 
 def deliver(msg: EmailMessage) -> None:

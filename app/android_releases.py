@@ -16,6 +16,7 @@ from pathlib import Path
 import requests
 
 from .config import DB_PATH, PUBLIC_BASE_URL
+from .core.state import preserve
 
 log = logging.getLogger("kebiao.android")
 
@@ -31,7 +32,7 @@ TIMEOUT = 8
 
 CACHE_DIR = Path(DB_PATH).parent / "android-apk"
 
-_releases: list[dict] = globals().get("_releases") if "_releases" in globals() else []
+_releases: list[dict] = preserve(globals(), "_releases", list)
 _next_refresh: float = globals().get("_next_refresh", 0.0)
 _last_ok_at: float | None = globals().get("_last_ok_at")
 _last_error_at: float | None = globals().get("_last_error_at")

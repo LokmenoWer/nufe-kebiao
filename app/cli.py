@@ -30,6 +30,39 @@ def _ask_captcha(flow: cas.LoginFlow) -> str:
     return input("请输入图中的验证码: ").strip()
 
 
+def _prompt_otp(flow: cas.LoginFlow) -> str:
+    while True:
+        code = input("请输入身份验证器 App 上的动态口令: ").strip()
+        if not code:
+            continue
+        try:
+            return flow.verify_sms(code)
+        except cas.CasError as e:
+            print(f"[动态口令] {e}", file=sys.stderr)
+
+
+def _send_sms_safe(flow: cas.LoginFlow) -> None:
+    try:
+        print(flow.send_sms(), file=sys.stderr)
+    except cas.CasError as e:
+        print(e, file=sys.stderr)
+
+
+def _prompt_sms(flow: cas.LoginFlow) -> str:
+    phone = flow.reauth.get("phone") or "绑定的手机"
+    input(f"需要短信二次认证，按回车向 {phone} 发送验证码…")
+    _send_sms_safe(flow)
+    while True:
+        code = input("请输入短信验证码（直接回车重新发送）: ").strip()
+        if not code:
+            _send_sms_safe(flow)
+            continue
+        try:
+            return flow.verify_sms(code)
+        except cas.CasError as e:
+            print(f"[短信验证] {e}", file=sys.stderr)
+
+
 def _login(flow: cas.LoginFlow) -> None:
     stage = flow.start()
     while stage != "done":
@@ -41,38 +74,11 @@ def _login(flow: cas.LoginFlow) -> None:
                     raise
                 print(f"[验证码] {e}，请重试", file=sys.stderr)
         elif stage == "slider":
-            # 终端里没法拖动拼图；也不代替用户去拖
             raise cas.CasError("统一身份认证要求滑块拼图验证，命令行无法完成，请改用网页登录")
         elif stage == "mfa" and flow.reauth.get("method") == "otp":
-            while True:
-                code = input("请输入身份验证器 App 上的动态口令: ").strip()
-                if not code:
-                    continue
-                try:
-                    stage = flow.verify_sms(code)
-                    break
-                except cas.CasError as e:
-                    print(f"[动态口令] {e}", file=sys.stderr)
+            stage = _prompt_otp(flow)
         elif stage == "mfa":
-            phone = flow.reauth.get("phone") or "绑定的手机"
-            input(f"需要短信二次认证，按回车向 {phone} 发送验证码…")
-            try:
-                print(flow.send_sms(), file=sys.stderr)
-            except cas.CasError as e:
-                print(e, file=sys.stderr)
-            while True:
-                code = input("请输入短信验证码（直接回车重新发送）: ").strip()
-                if not code:
-                    try:
-                        print(flow.send_sms(), file=sys.stderr)
-                    except cas.CasError as e:
-                        print(e, file=sys.stderr)
-                    continue
-                try:
-                    stage = flow.verify_sms(code)
-                    break
-                except cas.CasError as e:
-                    print(f"[短信验证] {e}", file=sys.stderr)
+            stage = _prompt_sms(flow)
         else:
             raise cas.CasError(f"登录停在了未知步骤：{stage}")
 

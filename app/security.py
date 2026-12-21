@@ -124,7 +124,7 @@ def current_session(request: Request):
         raise HTTPException(401, "未登录")
     row = db.connect().execute(
         f"""SELECT {_SESSION_USER_COLS} FROM sessions s JOIN users u ON u.id = s.user_id
-           WHERE s.token_hash=? AND s.expires_at > ?""", (crypto.token_hash(token), db.now())).fetchone()
+           WHERE s.token_hash=? AND s.expires_at > ?""", (crypto.token_hash(token), db.now())).fetchone()  # noqa: S608 - constant column list
     if not row:
         raise HTTPException(401, "会话已失效")
     presence.mark_user(row["id"], "web")
@@ -212,33 +212,41 @@ class RateLimiter:
             while len(self._evicted) > max(self.max_keys * 4, 16384):
                 self._evicted.popitem(last=False)
 
+    @staticmethod
+    def _prune_queue(q: deque[float], cutoff: float) -> None:
+        while q and q[0] < cutoff:
+            q.popleft()
+
+    def _prune_oldest(self, cutoff: float) -> None:
+        while self._hits:
+            oldest_k, oldest_q = next(iter(self._hits.items()))
+            self._prune_queue(oldest_q, cutoff)
+            if oldest_q:
+                break
+            del self._hits[oldest_k]
+
+    def _get_or_restore_queue(self, key: str, cutoff: float) -> deque[float]:
+        q = self._hits.get(key)
+        if q is not None:
+            self._prune_queue(q, cutoff)
+            self._hits.move_to_end(key)
+            return q
+        restored = self._evicted.pop(key, None)
+        q = restored if isinstance(restored, deque) else deque()
+        self._prune_queue(q, cutoff)
+        if len(self._hits) >= self.max_keys:
+            self._evict_one(cutoff)
+        self._hits[key] = q
+        return q
+
     def hit(self, key: str) -> bool:
         now = time.monotonic()
         cutoff = now - self.window
         with self._lock:
             if not self._hits and self._evicted:
                 self._evicted.clear()
-            while self._hits:
-                oldest_k, oldest_q = next(iter(self._hits.items()))
-                while oldest_q and oldest_q[0] < cutoff:
-                    oldest_q.popleft()
-                if oldest_q:
-                    break
-                del self._hits[oldest_k]
-            q = self._hits.get(key)
-            if q is not None:
-                while q and q[0] < cutoff:
-                    q.popleft()
-                self._hits.move_to_end(key)
-            else:
-                q = self._evicted.pop(key, None)
-                if not isinstance(q, deque):
-                    q = deque()
-                while q and q[0] < cutoff:
-                    q.popleft()
-                if len(self._hits) >= self.max_keys:
-                    self._evict_one(cutoff)
-                self._hits[key] = q
+            self._prune_oldest(cutoff)
+            q = self._get_or_restore_queue(key, cutoff)
             if len(q) >= self.limit:
                 return False
             q.append(now)

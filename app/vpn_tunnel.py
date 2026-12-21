@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import ROOT
+from .core.state import preserve
 from .polite import PoliteSession
 
 log = logging.getLogger("kebiao.vpn_tunnel")
@@ -49,9 +50,9 @@ class Tunnel:
     last_used: float
 
 
-_lock: threading.RLock = globals().get("_lock") or threading.RLock()
-_tunnels: dict[int, Tunnel] = globals().get("_tunnels") if "_tunnels" in globals() else {}
-_user_locks: dict[int, threading.RLock] = globals().get("_user_locks") if "_user_locks" in globals() else {}
+_lock: threading.RLock = preserve(globals(), "_lock", threading.RLock)
+_tunnels: dict[int, Tunnel] = preserve(globals(), "_tunnels", dict)
+_user_locks: dict[int, threading.RLock] = preserve(globals(), "_user_locks", dict)
 
 
 def _user_lock(uid: int) -> threading.RLock:
@@ -140,7 +141,7 @@ def _start(uid: int, twfid: str) -> Tunnel:
         "-http-bind", f"127.0.0.1:{port}",
         "-proxy-all",
     ]
-    process = subprocess.Popen(
+    process = subprocess.Popen(  # noqa: S603 - hash-verified local zju-connect binary
         args,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -161,7 +162,7 @@ def _start(uid: int, twfid: str) -> Tunnel:
 
 
 def db_now() -> float:
-    from . import db
+    from . import db  # noqa: PLC0415 - keeps tunnel helper decoupled at import time
     return db.now()
 
 

@@ -44,6 +44,7 @@ from urllib3 import HTTPResponse
 from urllib3._collections import HTTPHeaderDict
 
 from . import crypto, db, polite, scheduler, service
+from .core.state import preserve
 from .polite import RelayFailed
 
 log = logging.getLogger("kebiao.assist")
@@ -67,9 +68,9 @@ INSTALL_KEEP = 180 * 86400  # 半年没心跳的安装记录清掉
 INSTALL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 VERSION_RE = re.compile(r"^[0-9A-Za-z.+_-]{1,40}$")
 
-_lock: threading.Lock = globals().get("_lock") or threading.Lock()
-_sessions: dict[str, Session] = globals().get("_sessions") if "_sessions" in globals() else {}
-_skip_users: dict[int, float] = globals().get("_skip_users") if "_skip_users" in globals() else {}
+_lock: threading.Lock = preserve(globals(), "_lock", threading.Lock)
+_sessions: dict[str, Session] = preserve(globals(), "_sessions", dict)
+_skip_users: dict[int, float] = preserve(globals(), "_skip_users", dict)
 _ssl_ctx: ssl.SSLContext | None = None
 
 
@@ -294,7 +295,7 @@ class Session:
 
 def _reap_locked(now: float) -> None:
     for sid, s in list(_sessions.items()):
-        if (s.done or s.gone) and now - s.last_poll > 5 or now - s.started > SESSION_MAX + 30:
+        if ((s.done or s.gone) and now - s.last_poll > 5) or now - s.started > SESSION_MAX + 30:
             s.gone = True
             with s.cond:
                 s.cond.notify_all()
@@ -338,35 +339,44 @@ class _TlsChannel:
         else:
             self.incoming.write_eof()
 
+    def _handshake_once(self) -> bool:
+        try:
+            self.tls.do_handshake()
+        except ssl.SSLWantReadError:
+            self._flush()
+            if self.incoming.eof:
+                raise RelayFailed("closed during handshake") from None
+            self._fill()
+            return False
+        self._flush()
+        return True
+
     def handshake(self) -> None:
-        while True:
-            try:
-                self.tls.do_handshake()
-                self._flush()
-                return
-            except ssl.SSLWantReadError:
-                self._flush()
-                if self.incoming.eof:
-                    raise RelayFailed("closed during handshake") from None
-                self._fill()
+        while not self._handshake_once():
+            pass
 
     def write(self, data: bytes) -> None:
         self.tls.write(data)
         self._flush()
 
+    def _read_once(self, b) -> int | None:
+        try:
+            data = self.tls.read(len(b))
+        except ssl.SSLWantReadError:
+            self._flush()
+            if self.incoming.eof:
+                return 0
+            self._fill()
+            return None
+        except (ssl.SSLZeroReturnError, ssl.SSLEOFError):
+            return 0
+        b[:len(data)] = data
+        return len(data)
+
     def readinto(self, b) -> int:
-        while True:
-            try:
-                data = self.tls.read(len(b))
-                b[:len(data)] = data
-                return len(data)
-            except ssl.SSLWantReadError:
-                self._flush()
-                if self.incoming.eof:
-                    return 0
-                self._fill()
-            except (ssl.SSLZeroReturnError, ssl.SSLEOFError):
-                return 0  # 学校发完就断（Connection: close），长度由 Content-Length / chunked 把关
+        while (n := self._read_once(b)) is None:
+            pass
+        return n
 
     def close(self) -> None:
         self.s.close(self.conn)
@@ -421,7 +431,7 @@ class _RelayTransport(HTTPAdapter):
         self.relay = session
         super().__init__()
 
-    def send(self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):  # type: ignore[override]
+    def send(self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):
         url = urlsplit(request.url)
         if url.scheme != "https" or url.hostname not in ALLOWED_HOSTS or (url.port or 443) != ALLOWED_PORT:
             # 典型情况：教务会话过期被跳到认证中心。登录类请求不走手机，交回服务器
@@ -431,7 +441,7 @@ class _RelayTransport(HTTPAdapter):
         try:
             channel.handshake()
             channel.write(_raw_request(request, url.hostname))
-            resp = http.client.HTTPResponse(_Sock(channel), method=request.method)
+            resp = http.client.HTTPResponse(_Sock(channel), method=request.method)  # type: ignore[arg-type]
             resp.begin()
             body = resp.read(MAX_RESPONSE_BYTES + 1)
             if len(body) > MAX_RESPONSE_BYTES:
@@ -456,7 +466,7 @@ class _RelayTransport(HTTPAdapter):
         return self.build_response(request, raw)
 
 
-class RelayAdapter(polite._PoliteAdapter, _RelayTransport):
+class RelayAdapter(polite._PoliteAdapter, _RelayTransport):  # type: ignore[misc]
     """先过 polite 的全站限速和健康度记录，再走中继。MRO：_PoliteAdapter.send → _RelayTransport.send。"""
 
 
@@ -526,6 +536,9 @@ def claim(install_id: str, now: float | None = None) -> dict:
 
 def _run(session: Session) -> None:
     uid = session.uid
+    if uid is None:
+        session.finish("error")
+        return
     outcome = "error"
     try:
         if not service.still_due(uid):
@@ -559,6 +572,7 @@ def _run(session: Session) -> None:
 
 def _record_outcome(key: str, outcome: str) -> None:
     """手机这边的成败：教务自己报错、没轮到、要交回服务器，都不怪手机。"""
+    args: tuple[object, ...]
     if outcome == "relay_failed":
         sql = """UPDATE app_installs SET assist_fail=assist_fail+1, assist_streak=assist_streak+1,
                      assist_block_until=CASE WHEN assist_streak+1 >= ? THEN ? ELSE assist_block_until END

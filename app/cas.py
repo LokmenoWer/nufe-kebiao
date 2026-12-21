@@ -125,8 +125,8 @@ def parse_login_form(html: str) -> dict[str, str]:
     form = soup.find("form", id="pwdFromId") or soup
 
     def val(**attrs) -> str | None:
-        el = form.find("input", attrs=attrs) or soup.find("input", attrs=attrs)
-        return el.get("value", "") if el else None
+        el = form.find("input", attrs=attrs) or soup.find("input", attrs=attrs)  # type: ignore[attr-defined]
+        return str(el.get("value", "")) if el is not None and hasattr(el, "get") else None
 
     salt = val(id="pwdEncryptSalt")
     execution = val(name="execution")
@@ -138,7 +138,7 @@ def parse_login_form(html: str) -> dict[str, str]:
 def captcha_always_shown(html: str) -> bool:
     """login.js checkNeedCaptcha：_badCredentialsCount 为 0 时验证码一直显示，不再问 checkNeedCaptcha.htl。"""
     m = re.search(r"""\b_badCredentialsCount\s*=\s*["']?(\d+)""", html or "")
-    return bool(m) and int(m.group(1)) == 0
+    return bool(m) and int(m.group(1)) == 0 if m is not None else False
 
 
 def parse_captcha_switch(html: str) -> str:
@@ -226,12 +226,17 @@ def reauth_method(reauth_type: str) -> str:
 def reauth_alternatives(html: str) -> set[str]:
     """页面"切换认证方式"里列出的 reAuthType。选项的 id 就是 reAuthType（reAuth.js: $("#"+reAuthType)）。"""
     soup = BeautifulSoup(html or "", "html.parser")
-    found = set()
+    found: set[str] = set()
     for el in soup.select(".changeReAuthTypes [id]"):
-        found.add(el["id"])
-    for el in soup.find_all(attrs={"onclick": re.compile(r"(change|switch)ReAuthType")}):
-        if el.get("id"):
-            found.add(el["id"])
+        raw_id = el.get("id")
+        if isinstance(raw_id, str):
+            found.add(raw_id)
+    for tag in soup.find_all(attrs={"onclick": re.compile(r"(change|switch)ReAuthType")}):
+        if not hasattr(tag, "get"):
+            continue
+        raw_id = tag.get("id")
+        if isinstance(raw_id, str):
+            found.add(raw_id)
     found.update(re.findall(r"switchReAuthType\(\s*['\"]([^'\"]+)['\"]", html or ""))
     return found
 
@@ -239,9 +244,9 @@ def reauth_alternatives(html: str) -> set[str]:
 def parse_qr_form(html: str) -> dict[str, str]:
     soup = BeautifulSoup(html, "html.parser")
     form = soup.find("form", id="qrLoginForm")
-    if not form:
+    if not form or not hasattr(form, "find_all"):
         raise CasError("学校登录页未提供扫码登录")
-    fields = {el.get("name"): el.get("value", "") for el in form.find_all("input") if el.get("name")}
+    fields = {str(el.get("name")): str(el.get("value", "")) for el in form.find_all("input") if hasattr(el, "get") and el.get("name")}
     if not fields.get("execution"):
         raise CasError("登录页结构异常：扫码表单缺少 execution")
     return fields
@@ -679,7 +684,7 @@ class LoginFlow:
         识别失败或次数用尽时停在当前阶段，由调用方决定是否回退到真人。
         每次尝试失败后学校会刷新 execution，循环里重新取图即可。
         """
-        err: CasError | None = None
+        err: Exception | None = None
         for _ in range(max_rounds):
             try:
                 if self.stage == "captcha":

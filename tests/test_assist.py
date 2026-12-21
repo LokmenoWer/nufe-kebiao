@@ -15,6 +15,7 @@ import socket
 import ssl
 import threading
 import time
+from typing import ClassVar
 
 import pytest
 import requests
@@ -75,7 +76,7 @@ def pki(tmp_path_factory):
 
 class _Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    seen: list = []
+    seen: ClassVar[list] = []
 
     def log_message(self, *_a):
         pass
@@ -195,7 +196,7 @@ def test_relay_round_trip_is_end_to_end_tls(school, trust_test_ca):
     phone.join(5)
     assert r.status_code == 200 and r.text == "课表" * 20000  # 分块 + gzip 都还原了
     assert s.cookies.get("SESSION", domain="jwxt.nufe.edu.cn") == "fresh"
-    path, cookie, host = _Handler.seen[-1]
+    _path, cookie, host = _Handler.seen[-1]
     assert host == "jwxt.nufe.edu.cn" and "SESSION=old" in cookie
     assert "CASTGC" not in cookie  # 认证中心的凭据不会发往教务，更不会出现在中继上
     assert phone.hosts == ["jwxt.nufe.edu.cn"] and phone.outcome == "ok"

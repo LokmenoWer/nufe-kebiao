@@ -12,7 +12,7 @@ from . import course_selection as cs
 from . import db, service
 from .config import PUBLIC_BASE_URL, ROOT
 
-TOKEN_PREFIX = "nsa_"
+TOKEN_PREFIX = "nsa_"  # noqa: S105 - token format prefix, not a secret
 TOKEN_RE = re.compile(r"nsa_[A-Za-z0-9_-]{40,50}")
 PLAN_FEATURES = {"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync"}
 PLATFORMS = {
@@ -217,6 +217,8 @@ def claim(uid: int, features: list[str] | None = None) -> dict:
     except Exception:
         cs._finish(row["id"], "failed", message="本地助手无法读取计划或学校登录态")
         raise
+    if payload is None:
+        raise cs.SelectionError("本地助手无法读取计划数据", 409)
     return {
         "plan": {
             "id": row["id"], "student_id": row["student_assoc"], "turn_id": row["turn_id"],

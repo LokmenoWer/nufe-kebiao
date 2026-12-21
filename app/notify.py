@@ -153,8 +153,8 @@ def send_test(uid: int, ip: str) -> dict:
 
 def snapshot(uid: int) -> dict:
     """给 /api/me 和设置页：邮箱本人可见（明文），日志里才打码。"""
-    out = {"available": MAIL_ENABLED, "email": None, "pending_email": None,
-           "notify_status": True, "notify_changes": True}
+    out: dict[str, bool | str | None] = {"available": MAIL_ENABLED, "email": None, "pending_email": None,
+                                          "notify_status": True, "notify_changes": True}
     conn = db.connect()
     row = conn.execute("SELECT enc_email, notify_status, notify_changes FROM users WHERE id=?", (uid,)).fetchone()
     if not row:

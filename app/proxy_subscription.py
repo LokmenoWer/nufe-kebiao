@@ -1,6 +1,7 @@
 """本机 VPN 设备配对、原订阅安全下载与智能订阅输出。"""
 from __future__ import annotations
 
+import base64
 import gzip
 import hashlib
 import http.client
@@ -16,7 +17,6 @@ from io import BytesIO
 from urllib.parse import quote, unquote, urljoin, urlparse
 
 from . import crypto, db
-from .core.errors import AppError
 from .config import (
     CAMPUS_PROXY_CIDRS,
     CAMPUS_PROXY_DOMAINS,
@@ -26,14 +26,16 @@ from .config import (
     PUBLIC_BASE_URL,
     ROOT,
 )
+from .core.errors import AppError
+from .core.state import preserve
 from .proxy_formats import TARGETS, DeviceProfile, FormatError, parse_subscription, render_subscription
 
 log = logging.getLogger("kebiao.proxy_subscription")
 PLATFORMS = {"windows-amd64", "macos-arm64", "macos-amd64", "linux-amd64", "linux-arm64", "android"}
 PAIR_TTL = 300
 CACHE_SECONDS = 300
-_locks: dict[str, threading.Lock] = globals().get("_locks") if "_locks" in globals() else {}
-_locks_guard = globals().get("_locks_guard") or threading.Lock()
+_locks: dict[str, threading.Lock] = preserve(globals(), "_locks", dict)
+_locks_guard: threading.Lock = preserve(globals(), "_locks_guard", threading.Lock)
 
 
 class ProxySubscriptionError(AppError, ValueError):
@@ -67,7 +69,7 @@ def _public_addresses(host: str, port: int) -> list[str]:
         raise ProxySubscriptionError("订阅服务器域名解析失败", 502) from None
     result = []
     for _family, _type, _proto, _canon, address in addresses:
-        raw = address[0]
+        raw = str(address[0])
         try:
             ip = ipaddress.ip_address(raw)
         except ValueError:
@@ -88,10 +90,10 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
     def connect(self) -> None:
         self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
-        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)  # type: ignore[attr-defined]
 
 
-def _request_once(url: str) -> tuple[int, dict[str, str], bytes]:
+def _prepare_request(url: str) -> tuple[str, str, int, str, dict[str, str]]:
     if any(ord(char) < 32 or ord(char) == 127 for char in url):
         raise ProxySubscriptionError("订阅链接包含无效控制字符")
     try:
@@ -107,10 +109,7 @@ def _request_once(url: str) -> tuple[int, dict[str, str], bytes]:
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError:
         raise ProxySubscriptionError("订阅链接端口无效") from None
-    addresses = _public_addresses(host, port)
-    path = parsed.path or "/"
-    if parsed.query:
-        path += "?" + parsed.query
+    path = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
     display_host = f"[{host}]" if ":" in host else host
     default_port = 443 if parsed.scheme == "https" else 80
     headers = {
@@ -121,17 +120,30 @@ def _request_once(url: str) -> tuple[int, dict[str, str], bytes]:
         "Connection": "close",
     }
     if parsed.username:
-        raw = f"{unquote(parsed.username)}:{unquote(parsed.password or '')}".encode()
-        import base64
-        headers["Authorization"] = "Basic " + base64.b64encode(raw).decode()
+        raw_auth = f"{unquote(parsed.username)}:{unquote(parsed.password or '')}".encode()
+        headers["Authorization"] = "Basic " + base64.b64encode(raw_auth).decode()
+    return parsed.scheme, host, port, path, headers
+
+
+def _decode_gzip_bounded(raw: bytes) -> bytes:
+    try:
+        with gzip.GzipFile(fileobj=BytesIO(raw)) as compressed:
+            decoded = compressed.read(PROXY_SUBSCRIPTION_MAX_BYTES + 1)
+    except (OSError, EOFError):
+        raise ProxySubscriptionError("订阅服务器返回了无效的压缩内容", 502) from None
+    if len(decoded) > PROXY_SUBSCRIPTION_MAX_BYTES:
+        raise ProxySubscriptionError("订阅解压后超过大小限制")
+    return decoded
+
+
+def _request_once(url: str) -> tuple[int, dict[str, str], bytes]:
+    scheme, host, port, path, headers = _prepare_request(url)
+    addresses = _public_addresses(host, port)
     last_error: OSError | None = None
     for ip in addresses[:4]:
-        connection = None
+        connection: http.client.HTTPConnection | None = None
         try:
-            if parsed.scheme == "https":
-                connection = _PinnedHTTPSConnection(host, ip, port, 15)
-            else:
-                connection = http.client.HTTPConnection(ip, port=port, timeout=15)
+            connection = _PinnedHTTPSConnection(host, ip, port, 15) if scheme == "https" else http.client.HTTPConnection(ip, port=port, timeout=15)
             connection.request("GET", path, headers=headers)
             response = connection.getresponse()
             raw = response.read(PROXY_SUBSCRIPTION_MAX_BYTES + 1)
@@ -139,13 +151,7 @@ def _request_once(url: str) -> tuple[int, dict[str, str], bytes]:
                 raise ProxySubscriptionError("订阅内容超过大小限制")
             response_headers = {key.lower(): value for key, value in response.getheaders()}
             if response_headers.get("content-encoding", "").lower() == "gzip":
-                try:
-                    with gzip.GzipFile(fileobj=BytesIO(raw)) as compressed:
-                        raw = compressed.read(PROXY_SUBSCRIPTION_MAX_BYTES + 1)
-                except (OSError, EOFError):
-                    raise ProxySubscriptionError("订阅服务器返回了无效的压缩内容", 502) from None
-                if len(raw) > PROXY_SUBSCRIPTION_MAX_BYTES:
-                    raise ProxySubscriptionError("订阅解压后超过大小限制")
+                raw = _decode_gzip_bounded(raw)
             return response.status, response_headers, raw
         except ProxySubscriptionError:
             raise
@@ -218,7 +224,7 @@ def snapshot(uid: int) -> dict:
 
 
 def create(uid: int, source_url: str, target: str, platform: str) -> dict:
-    from . import vpn
+    from . import vpn  # noqa: PLC0415 - avoids circular import
     if target not in TARGETS or platform not in PLATFORMS:
         raise ProxySubscriptionError("平台或目标核心不正确")
     if not vpn._stored_cookies(uid):
@@ -278,7 +284,7 @@ def pair(uid: int, device_id: str) -> dict:
 
 
 def redeem(code: str, platform: str) -> dict:
-    from . import vpn, vpn_tunnel
+    from . import vpn, vpn_tunnel  # noqa: PLC0415 - avoids circular import
     now = db.now()
     row = db.connect().execute("""SELECT p.*,d.platform AS wanted_platform,d.socks_port,d.socks_username,
         d.enc_socks_password,s.enc_token,s.target FROM local_vpn_pairings p

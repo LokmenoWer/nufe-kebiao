@@ -38,9 +38,6 @@ from .selection.parser import (
     capacity_error as _capacity_error,
 )
 from .selection.parser import (
-    epoch as _epoch,
-)
-from .selection.parser import (
     error_message as _error_message,
 )
 from .selection.parser import (
@@ -262,9 +259,11 @@ def turns(uid: int) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     for student in students:
         data = _api(session, token, "GET", f"/open-turns/{student['id']}") or []
-        for raw in data if isinstance(data, list) else []:
-            if isinstance(raw, dict) and (item := _turn_from_raw(raw, student["id"])):
-                items.append(item)
+        items.extend(
+            item
+            for raw in (data if isinstance(data, list) else [])
+            if isinstance(raw, dict) and (item := _turn_from_raw(raw, student["id"]))
+        )
     _save_session(uid, session)
     return {"students": students, "turns": items, "plans": plans(uid), "server_time": db.now()}
 
@@ -286,10 +285,8 @@ def _query_lessons_raw(
     base_payload: dict[str, Any] = {
         "turnId": turn_id, "studentId": student_id, "semesterId": semester_id,
         "pageNo": 1, "pageSize": page_size, "canSelect": 1,
+        **{k: v for k, v in (("flag", flag), ("campusId", campus_id), ("inProgram", in_program), ("programId", program_id)) if v is not None},
     }
-    for key, val in (("flag", flag), ("campusId", campus_id), ("inProgram", in_program), ("programId", program_id)):
-        if val is not None:
-            base_payload[key] = val
     if ids is not None:
         return _query_lessons_by_ids(session, token, student_id, turn_id, base_payload, ids)
     data = _api(session, token, "POST", f"/query-lesson/{student_id}/{turn_id}", payload=base_payload) or {}
@@ -594,15 +591,16 @@ def add_request_curl(
     return {"curl": command, "url": url, "method": "POST"}
 
 
+def _plan_or_fallback(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        return _plan(row)
+    except SelectionError:
+        return {"id": row["id"], "turn_id": row["turn_id"], "status": "failed", "last_error": "计划数据无法读取，请删除后重新设置"}
+
+
 def plans(uid: int) -> list[dict[str, Any]]:
     rows = db.connect().execute("SELECT * FROM selection_plans WHERE user_id=? ORDER BY updated_at DESC", (uid,)).fetchall()
-    result: list[dict[str, Any]] = []
-    for row in rows:
-        try:
-            result.append(_plan(row))
-        except SelectionError:
-            result.append({"id": row["id"], "turn_id": row["turn_id"], "status": "failed", "last_error": "计划数据无法读取，请删除后重新设置"})
-    return result
+    return [_plan_or_fallback(row) for row in rows]
 
 
 def _validate_plan_options(lesson_ids: list[int], mode: str, monitor_first: bool, auto_drop: bool) -> None:
@@ -1387,12 +1385,16 @@ def _assistant_covers_plan(row: sqlite3.Row, now: float) -> bool:
     return not (_required_features(_payload(row)) - features)
 
 
+def _run_due_safe() -> None:
+    try:
+        run_due()
+    except Exception as error:
+        log.error("selection scheduler failed: %s", type(error).__name__)
+
+
 def _loop() -> None:
     while not _stop.wait(0.25):
-        try:
-            run_due()
-        except Exception as error:
-            log.error("selection scheduler failed: %s", type(error).__name__)
+        _run_due_safe()
 
 
 def start() -> None:

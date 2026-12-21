@@ -172,9 +172,8 @@ def mobile_local_vpn_status(token: str, request: Request) -> JSONResponse:
 @router.post("/mobile/{token}/vpn/local")
 async def mobile_local_vpn_create(token: str, request: Request) -> JSONResponse:
     user, data, denied = await http.parse_mobile_body(MobileLocalSubscriptionIn, token, request)
-    if denied is not None:
-        return denied
-    assert user is not None and data is not None
+    if denied is not None or user is None or data is None:
+        return denied or http.mobile_json({"detail": "设备未绑定或签名无效"})
     if not http.proxy_subscription_by_user.hit(str(user["id"])):
         raise HTTPException(429, "订阅生成过于频繁，请稍后再试")
     result = await http.upstream_call(
@@ -188,7 +187,8 @@ async def mobile_local_vpn_remove(token: str, device_id: str, request: Request) 
     user, body = await http.mobile_write(token, request)
     if isinstance(body, JSONResponse):
         return body
-    assert user is not None
+    if user is None:
+        return http.mobile_json({"detail": "设备未绑定或签名无效"})
     proxy_subscription.remove(user["id"], device_id)
     return http.mobile_json({"ok": True})
 
@@ -204,9 +204,8 @@ def mobile_vpn_status(token: str, request: Request) -> JSONResponse:
 @router.post("/mobile/{token}/vpn/login", response_model=None)
 async def mobile_vpn_login(token: str, request: Request) -> dict[str, Any] | JSONResponse:
     user, data, denied = await http.parse_mobile_body(MobileVpnLoginIn, token, request)
-    if denied is not None:
-        return denied
-    assert user is not None and data is not None
+    if denied is not None or user is None or data is None:
+        return denied or http.mobile_json({"detail": "设备未绑定或签名无效"})
     uid = user["id"]
     student_id = tokens.get_user_student_id(uid)
     if not student_id:
@@ -219,27 +218,24 @@ async def mobile_vpn_login(token: str, request: Request) -> dict[str, Any] | JSO
 @router.post("/mobile/{token}/vpn/preference")
 async def mobile_vpn_preference(token: str, request: Request) -> JSONResponse:
     user, data, denied = await http.parse_mobile_body(MobileVpnPreferenceIn, token, request)
-    if denied is not None:
-        return denied
-    assert user is not None and data is not None
+    if denied is not None or user is None or data is None:
+        return denied or http.mobile_json({"detail": "设备未绑定或签名无效"})
     return http.mobile_json(vpn.set_enabled(user["id"], data.enabled))
 
 
 @router.post("/mobile/{token}/vpn/sms/send")
 async def mobile_vpn_sms_send(token: str, request: Request) -> JSONResponse:
     user, data, denied = await http.parse_mobile_body(FlowIn, token, request)
-    if denied is not None:
-        return denied
-    assert user is not None and data is not None
+    if denied is not None or user is None or data is None:
+        return denied or http.mobile_json({"detail": "设备未绑定或签名无效"})
     return http.mobile_json(await http.upstream_call(lambda: vpn.send_sms(user["id"], data.flow_id)))
 
 
 @router.post("/mobile/{token}/vpn/sms/verify")
 async def mobile_vpn_sms_verify(token: str, request: Request) -> JSONResponse:
     user, data, denied = await http.parse_mobile_body(WebVpnSmsIn, token, request)
-    if denied is not None:
-        return denied
-    assert user is not None and data is not None
+    if denied is not None or user is None or data is None:
+        return denied or http.mobile_json({"detail": "设备未绑定或签名无效"})
     return http.mobile_json(await http.upstream_call(lambda: vpn.verify_sms(user["id"], data.flow_id, data.code)))
 
 
@@ -287,9 +283,8 @@ def mobile_selection_plans(token: str, request: Request) -> JSONResponse:
 @router.post("/mobile/{token}/course-selection/plans")
 async def mobile_selection_save(token: str, request: Request) -> JSONResponse:
     user, data, denied = await http.parse_mobile_body(SelectionPlanIn, token, request)
-    if denied is not None:
-        return denied
-    assert user is not None and data is not None
+    if denied is not None or user is None or data is None:
+        return denied or http.mobile_json({"detail": "设备未绑定或签名无效"})
     if any(x < 1 for x in data.lesson_ids):
         raise HTTPException(422, "课程参数不正确")
     result = await http.upstream_call(
@@ -311,7 +306,8 @@ async def mobile_selection_cancel(token: str, plan_id: int, request: Request) ->
     user, body = await http.mobile_write(token, request)
     if isinstance(body, JSONResponse):
         return body
-    assert user is not None
+    if user is None:
+        return http.mobile_json({"detail": "设备未绑定或签名无效"})
     course_selection.cancel_plan(user["id"], plan_id)
     return http.mobile_json({"ok": True})
 
@@ -321,7 +317,8 @@ async def mobile_selection_run(token: str, plan_id: int, request: Request) -> JS
     user, body = await http.mobile_write(token, request)
     if isinstance(body, JSONResponse):
         return body
-    assert user is not None
+    if user is None:
+        return http.mobile_json({"detail": "设备未绑定或签名无效"})
     result = course_selection.enqueue(plan_id, user["id"], manual=True)
     if not result:
         raise HTTPException(409, "计划正在执行或当前状态不可执行")

@@ -92,7 +92,8 @@ def target(sig: Signals, now: float) -> Target:
     """基础间隔（不含检查点和深夜推迟）：给界面展示“约每多久刷一次”。"""
     seen = sig.last_seen_at or sig.last_success_at
     idle = now - seen if seen else float("inf")
-    seconds, reason = INACTIVE_INTERVAL, "很久没用"
+    seconds: float = INACTIVE_INTERVAL
+    reason = "很久没用"
     for limit, interval, label in ACTIVITY_TIERS:
         if idle <= limit:
             seconds, reason = interval, label
@@ -132,7 +133,7 @@ def _base_due(sig: Signals, now: float) -> float:
 
 def overdue(sig: Signals, now: float) -> float:
     """≥ 1 表示该刷了；越大越该先刷。从没成功过的人视为极度逾期。"""
-    if requested(sig):
+    if requested(sig) and sig.refresh_requested_at is not None:
         return REQUESTED_BOOST + (now - sig.refresh_requested_at) / MINUTE
     if not sig.last_success_at:
         return REQUESTED_BOOST
@@ -191,7 +192,7 @@ def widget_grace_until(sig: Signals, now: float) -> float | None:
     """
     if not sig.last_success_at:
         return None
-    if requested(sig):
+    if requested(sig) and sig.refresh_requested_at is not None:
         return sig.refresh_requested_at + WIDGET_GRACE_REQUESTED
     cp = checkpoint(sig, now)
     if cp and now >= cp[0]:

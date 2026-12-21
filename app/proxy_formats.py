@@ -123,6 +123,69 @@ def _tls(clash: dict[str, Any], query: dict[str, str]) -> None:
         clash["reality-opts"] = {"public-key": query.get("pbk", ""), "short-id": query.get("sid", "")}
 
 
+def _apply_uri_scheme(common: dict[str, Any], scheme: str, host: str, username: str, password: str, query: dict[str, str]) -> dict[str, Any]:
+    if scheme == "vmess":
+        raise FormatError("VMess 节点缺少 JSON 配置")
+    if scheme == "vless":
+        common.update({"uuid": username, "udp": True})
+        if query.get("flow"):
+            common["flow"] = query["flow"]
+        _tls(common, query)
+        _transport(common, query.get("type", "tcp"), query)
+    elif scheme == "trojan":
+        common.update({"password": username or password, "udp": True, "sni": query.get("sni", host)})
+        if query.get("allowInsecure") == "1":
+            common["skip-cert-verify"] = True
+        if query.get("alpn"):
+            common["alpn"] = query["alpn"].split(",")
+        _transport(common, query.get("type", "tcp"), query)
+    elif scheme in ("hysteria2", "hy2"):
+        _apply_hy2_uri(common, username, password, query)
+    elif scheme == "tuic":
+        _apply_tuic_uri(common, username, password, query)
+    elif scheme in ("socks", "socks5"):
+        common["type"] = "socks5"
+        common["udp"] = True
+        _set_optional_auth(common, username, password)
+    elif scheme == "http":
+        common["tls"] = query.get("tls") == "1"
+        _set_optional_auth(common, username, password)
+    return common
+
+
+def _apply_hy2_uri(common: dict[str, Any], username: str, password: str, query: dict[str, str]) -> None:
+    common["type"] = "hysteria2"
+    common["password"] = username or password or query.get("auth", "")
+    if query.get("sni"):
+        common["sni"] = query["sni"]
+    if query.get("insecure") == "1":
+        common["skip-cert-verify"] = True
+    if query.get("obfs"):
+        common["obfs"] = query["obfs"]
+        common["obfs-password"] = query.get("obfs-password", "")
+    for key in ("up", "down"):
+        if query.get(key):
+            common[key] = query[key]
+
+
+def _apply_tuic_uri(common: dict[str, Any], username: str, password: str, query: dict[str, str]) -> None:
+    common.update({"uuid": username, "password": password})
+    for source, target in (("congestion_control", "congestion-controller"), ("udp_relay_mode", "udp-relay-mode"), ("sni", "sni")):
+        if query.get(source):
+            common[target] = query[source]
+    if query.get("alpn"):
+        common["alpn"] = query["alpn"].split(",")
+    if query.get("allow_insecure") == "1":
+        common["skip-cert-verify"] = True
+
+
+def _set_optional_auth(common: dict[str, Any], username: str, password: str) -> None:
+    if username:
+        common["username"] = username
+    if password:
+        common["password"] = password
+
+
 def _parse_uri(uri: str, index: int) -> dict[str, Any]:
     try:
         parsed = urlparse(uri.strip())
@@ -140,66 +203,10 @@ def _parse_uri(uri: str, index: int) -> dict[str, Any]:
         raise FormatError(f"第 {index} 个节点端口无效") from None
     if scheme != "ss" and (not host or not parsed_port):
         raise FormatError(f"节点 {name} 缺少服务器或端口")
-    query = _query(parsed.query)
-    username = unquote(parsed.username or "")
-    password = unquote(parsed.password or "")
     if scheme == "ss":
         return _parse_ss(uri, parsed, name, fallback)
     common: dict[str, Any] = {"name": name, "type": scheme, "server": host, "port": _port(parsed_port)}
-    if scheme == "vmess":
-        raise FormatError("VMess 节点缺少 JSON 配置")
-    if scheme == "vless":
-        common.update({"uuid": username, "udp": True})
-        if query.get("flow"):
-            common["flow"] = query["flow"]
-        _tls(common, query)
-        _transport(common, query.get("type", "tcp"), query)
-    elif scheme == "trojan":
-        common.update({"password": username or password, "udp": True, "sni": query.get("sni", host)})
-        if query.get("allowInsecure") == "1":
-            common["skip-cert-verify"] = True
-        if query.get("alpn"):
-            common["alpn"] = query["alpn"].split(",")
-        _transport(common, query.get("type", "tcp"), query)
-    elif scheme == "hy2":
-        common["type"] = "hysteria2"
-    if scheme in ("hysteria2", "hy2"):
-        common.update({"password": username or password or query.get("auth", "")})
-        if query.get("sni"):
-            common["sni"] = query["sni"]
-        if query.get("insecure") == "1":
-            common["skip-cert-verify"] = True
-        if query.get("obfs"):
-            common["obfs"] = query["obfs"]
-            common["obfs-password"] = query.get("obfs-password", "")
-        if query.get("up"):
-            common["up"] = query["up"]
-        if query.get("down"):
-            common["down"] = query["down"]
-    elif scheme == "tuic":
-        common.update({"uuid": username, "password": password})
-        for source, target in (("congestion_control", "congestion-controller"),
-                               ("udp_relay_mode", "udp-relay-mode"), ("sni", "sni")):
-            if query.get(source):
-                common[target] = query[source]
-        if query.get("alpn"):
-            common["alpn"] = query["alpn"].split(",")
-        if query.get("allow_insecure") == "1":
-            common["skip-cert-verify"] = True
-    elif scheme in ("socks", "socks5"):
-        common["type"] = "socks5"
-        if username:
-            common["username"] = username
-        if password:
-            common["password"] = password
-        common["udp"] = True
-    elif scheme == "http":
-        common["tls"] = query.get("tls") == "1"
-        if username:
-            common["username"] = username
-        if password:
-            common["password"] = password
-    return common
+    return _apply_uri_scheme(common, scheme, host, unquote(parsed.username or ""), unquote(parsed.password or ""), _query(parsed.query))
 
 
 def _parse_ss(uri: str, parsed, name: str, fallback: str) -> dict[str, Any]:
@@ -225,7 +232,7 @@ def _parse_ss(uri: str, parsed, name: str, fallback: str) -> dict[str, Any]:
     if query.get("plugin"):
         pieces = unquote(query["plugin"]).split(";")
         result["plugin"] = pieces[0]
-        opts = {}
+        opts: dict[str, Any] = {}
         for piece in pieces[1:]:
             if "=" in piece:
                 key, value = piece.split("=", 1)
@@ -260,6 +267,18 @@ def _parse_vmess(encoded: str, index: int) -> dict[str, Any]:
     return result
 
 
+def _try_load_structured(text: str) -> Any:
+    if text.startswith("{"):
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            pass
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None
+
+
 def parse_subscription(content: bytes | str) -> Subscription:
     if isinstance(content, str):
         content = content.encode()
@@ -271,17 +290,7 @@ def parse_subscription(content: bytes | str) -> Subscription:
         text = ""
     if not text:
         raise FormatError("订阅内容为空或不是 UTF-8 文本")
-    data: Any = None
-    if text.startswith("{"):
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError:
-            data = None
-    if data is None:
-        try:
-            data = yaml.safe_load(text)
-        except yaml.YAMLError:
-            data = None
+    data = _try_load_structured(text)
     if isinstance(data, dict) and isinstance(data.get("outbounds"), list):
         return _from_singbox(data)
     if isinstance(data, dict) and isinstance(data.get("proxies"), list):
@@ -385,10 +394,28 @@ def _seconds(value: Any) -> int:
     return int(match.group(1)) if match else 300
 
 
+def _apply_singbox_tls_to_clash(raw: dict[str, Any], kind: str, result: dict[str, Any]) -> None:
+    tls = raw.get("tls") or {}
+    if not tls.get("enabled"):
+        return
+    result["tls"] = True
+    if tls.get("server_name"):
+        result["servername" if kind in ("vmess", "vless") else "sni"] = tls["server_name"]
+    if tls.get("insecure"):
+        result["skip-cert-verify"] = True
+    if tls.get("alpn"):
+        result["alpn"] = tls["alpn"]
+    reality = tls.get("reality") or {}
+    if reality.get("enabled"):
+        result["reality-opts"] = {"public-key": reality.get("public_key", ""), "short-id": reality.get("short_id", "")}
+        utls = tls.get("utls") or {}
+        if utls.get("fingerprint"):
+            result["client-fingerprint"] = utls["fingerprint"]
+
+
 def _singbox_to_clash(raw: dict[str, Any]) -> dict[str, Any]:
     kind = "socks5" if raw.get("type") == "socks" else raw.get("type")
-    result: dict[str, Any] = {"name": raw.get("tag"), "type": kind, "server": raw.get("server"),
-                              "port": _port(raw.get("server_port"))}
+    result: dict[str, Any] = {"name": raw.get("tag"), "type": kind, "server": raw.get("server"), "port": _port(raw.get("server_port"))}
     if not result["name"] or not result["server"]:
         raise FormatError("sing-box 节点缺少 tag 或 server")
     if kind == "ss":
@@ -408,43 +435,23 @@ def _singbox_to_clash(raw: dict[str, Any]) -> dict[str, Any]:
             result["udp-relay-mode"] = raw.get("udp_relay_mode", "native")
         if kind in ("socks5", "http") and raw.get("username"):
             result["username"] = raw["username"]
-    tls = raw.get("tls") or {}
-    if tls.get("enabled"):
-        result["tls"] = True
-        if tls.get("server_name"):
-            result["servername" if kind in ("vmess", "vless") else "sni"] = tls["server_name"]
-        if tls.get("insecure"):
-            result["skip-cert-verify"] = True
-        if tls.get("alpn"):
-            result["alpn"] = tls["alpn"]
-        reality = tls.get("reality") or {}
-        if reality.get("enabled"):
-            result["reality-opts"] = {"public-key": reality.get("public_key", ""),
-                                      "short-id": reality.get("short_id", "")}
-            utls = tls.get("utls") or {}
-            if utls.get("fingerprint"):
-                result["client-fingerprint"] = utls["fingerprint"]
+    _apply_singbox_tls_to_clash(raw, str(kind), result)
     transport = raw.get("transport") or {}
     if transport.get("type"):
-        query = {"path": transport.get("path", "/"), "serviceName": transport.get("service_name", "")}
         headers = transport.get("headers") or {}
-        query["host"] = headers.get("Host", "")
-        _transport(result, transport["type"], query)
+        _transport(result, transport["type"], {"path": transport.get("path", "/"), "serviceName": transport.get("service_name", ""), "host": headers.get("Host", "")})
     return result
 
 
 def _singbox_rules_to_clash(rules: list[Any]) -> list[str]:
-    result = []
+    result: list[str] = []
     for raw in rules:
         if not isinstance(raw, dict) or not raw.get("outbound"):
             continue
         target = raw["outbound"]
-        for suffix in raw.get("domain_suffix") or []:
-            result.append(f"DOMAIN-SUFFIX,{suffix},{target}")
-        for domain in raw.get("domain") or []:
-            result.append(f"DOMAIN,{domain},{target}")
-        for cidr in raw.get("ip_cidr") or []:
-            result.append(f"IP-CIDR,{cidr},{target},no-resolve")
+        result.extend(f"DOMAIN-SUFFIX,{suffix},{target}" for suffix in raw.get("domain_suffix") or [])
+        result.extend(f"DOMAIN,{domain},{target}" for domain in raw.get("domain") or [])
+        result.extend(f"IP-CIDR,{cidr},{target},no-resolve" for cidr in raw.get("ip_cidr") or [])
         if raw.get("ip_is_private") and raw.get("action") == "route":
             result.append(f"IP-CIDR,10.0.0.0/8,{target},no-resolve")
             result.append(f"IP-CIDR,172.16.0.0/12,{target},no-resolve")
@@ -480,13 +487,45 @@ def _tls_singbox(node: dict[str, Any]) -> dict[str, Any] | None:
     return tls
 
 
+def _singbox_transport(node: dict[str, Any]) -> dict[str, Any] | None:
+    network = node.get("network")
+    if not network or network == "tcp":
+        return None
+    transport: dict[str, Any] = {"type": network}
+    if network == "ws":
+        opts = node.get("ws-opts") or {}
+        transport["path"] = opts.get("path", "/")
+        if opts.get("headers"):
+            transport["headers"] = opts["headers"]
+    elif network == "grpc":
+        transport["service_name"] = (node.get("grpc-opts") or {}).get("grpc-service-name", "")
+    elif network == "http":
+        opts = node.get("http-opts") or {}
+        transport["path"] = (opts.get("path") or ["/"])[0]
+        if opts.get("host"):
+            transport["headers"] = {"Host": opts["host"][0]}
+    return transport
+
+
 def _singbox_node(node: dict[str, Any]) -> dict[str, Any]:
     kind = node["type"]
     kind = "socks" if kind == "socks5" else "hysteria2" if kind == "hy2" else kind
     if kind not in ("ss", "vmess", "vless", "trojan", "hysteria2", "tuic", "socks", "http"):
         raise FormatError(f"节点 {node.get('name')} 暂不能转换为 sing-box")
-    result: dict[str, Any] = {"tag": node["name"], "type": kind, "server": node["server"],
-                              "server_port": _port(node["port"])}
+    result: dict[str, Any] = {"tag": node["name"], "type": kind, "server": node["server"], "server_port": _port(node["port"])}
+    _apply_singbox_auth(result, kind, node)
+    if kind == "hysteria2":
+        _apply_singbox_hy2(result, node)
+    tls = _tls_singbox(node)
+    if tls:
+        result["tls"] = tls
+    transport = _singbox_transport(node)
+    if transport:
+        result["transport"] = transport
+    return result
+
+
+def _apply_singbox_auth(result: dict[str, Any], kind: str, node: dict[str, Any]) -> None:
     if kind == "ss":
         result.update({"method": node.get("cipher"), "password": node.get("password", "")})
     elif kind in ("vmess", "vless"):
@@ -506,34 +545,14 @@ def _singbox_node(node: dict[str, Any]) -> dict[str, Any]:
             result["username"] = node["username"]
         if node.get("password"):
             result["password"] = node["password"]
-    if kind == "hysteria2":
-        if node.get("obfs"):
-            result["obfs"] = {"type": node["obfs"], "password": node.get("obfs-password", "")}
-        for source, target in (("up", "up_mbps"), ("down", "down_mbps")):
-            if node.get(source):
-                match = re.match(r"\d+", str(node[source]))
-                if match:
-                    result[target] = int(match.group())
-    tls = _tls_singbox(node)
-    if tls:
-        result["tls"] = tls
-    network = node.get("network")
-    if network and network != "tcp":
-        transport: dict[str, Any] = {"type": network}
-        if network == "ws":
-            opts = node.get("ws-opts") or {}
-            transport["path"] = opts.get("path", "/")
-            if opts.get("headers"):
-                transport["headers"] = opts["headers"]
-        elif network == "grpc":
-            transport["service_name"] = (node.get("grpc-opts") or {}).get("grpc-service-name", "")
-        elif network == "http":
-            opts = node.get("http-opts") or {}
-            transport["path"] = (opts.get("path") or ["/"])[0]
-            if opts.get("host"):
-                transport["headers"] = {"Host": opts["host"][0]}
-        result["transport"] = transport
-    return result
+
+
+def _apply_singbox_hy2(result: dict[str, Any], node: dict[str, Any]) -> None:
+    if node.get("obfs"):
+        result["obfs"] = {"type": node["obfs"], "password": node.get("obfs-password", "")}
+    for source, target in (("up", "up_mbps"), ("down", "down_mbps")):
+        if node.get(source) and (match := re.match(r"\d+", str(node[source]))):
+            result[target] = int(match.group())
 
 
 def campus_node(device: DeviceProfile) -> dict[str, Any]:
@@ -560,49 +579,40 @@ def _default_groups(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [{"name": DEFAULT_GROUP, "type": "select", "proxies": [node["name"] for node in nodes] + ["DIRECT"]}]
 
 
-def render_subscription(sub: Subscription, target: str, device: DeviceProfile,
-                        domains: list[str], cidrs: list[str]) -> tuple[bytes, str]:
-    if target not in TARGETS:
-        raise FormatError("目标核心必须是 mihomo、clash 或 sing-box")
-    campus = campus_node(device)
-    campus_clash_rules, campus_singbox_rules = _campus_rules(device, domains, cidrs)
-    if target in ("mihomo", "clash"):
-        if target == "clash":
-            unsupported = [node["name"] for node in sub.nodes if node.get("type") in ("vless", "hysteria2", "hy2", "tuic")]
-            if unsupported:
-                raise FormatError(f"旧版 Clash 不支持节点 {unsupported[0]} 的协议，请选择 Mihomo 或 sing-box")
-        config = copy.deepcopy(sub.config) if sub.source_kind == "clash" else {
-            "mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "info",
-            "dns": {"enable": True, "enhanced-mode": "fake-ip", "fake-ip-filter": []},
-        }
-        for key in ("proxies", "proxy-groups", "rules"):
-            config.pop(key, None)
-        # 部分旧订阅使用 YAML 布尔值；Mihomo 只接受 off / strict / always 字符串。
-        if isinstance(config.get("find-process-mode"), bool):
-            config["find-process-mode"] = "strict" if config["find-process-mode"] else "off"
-        config["proxies"] = [_clash_node(node) for node in sub.nodes] + [_clash_node(campus)]
-        groups = copy.deepcopy(sub.groups) if sub.groups else _default_groups(sub.nodes)
-        groups.append({"name": CAMPUS_GROUP, "type": "select", "proxies": [CAMPUS_NODE]})
-        config["proxy-groups"] = groups
-        config["rules"] = campus_clash_rules + sub.rules
-        if not any(rule.startswith("MATCH,") for rule in config["rules"]):
-            config["rules"].append(f"MATCH,{DEFAULT_GROUP if not sub.groups else groups[0]['name']}")
-        dns = config.setdefault("dns", {})
-        if isinstance(dns, dict):
-            filters = dns.setdefault("fake-ip-filter", [])
-            if isinstance(filters, list):
-                dns["fake-ip-filter"] = list(dict.fromkeys(filters + [f"*.{domain}" for domain in domains]))
-        text = yaml.safe_dump(config, allow_unicode=True, sort_keys=False, width=120)
-        return text.encode(), "text/yaml; charset=utf-8"
+def _render_clash(sub: Subscription, target: str, campus: dict[str, Any], campus_rules: list[str], domains: list[str]) -> tuple[bytes, str]:
+    if target == "clash":
+        unsupported = [node["name"] for node in sub.nodes if node.get("type") in ("vless", "hysteria2", "hy2", "tuic")]
+        if unsupported:
+            raise FormatError(f"旧版 Clash 不支持节点 {unsupported[0]} 的协议，请选择 Mihomo 或 sing-box")
+    config = copy.deepcopy(sub.config) if sub.source_kind == "clash" else {
+        "mixed-port": 7890, "allow-lan": False, "mode": "rule", "log-level": "info",
+        "dns": {"enable": True, "enhanced-mode": "fake-ip", "fake-ip-filter": []},
+    }
+    for key in ("proxies", "proxy-groups", "rules"):
+        config.pop(key, None)
+    if isinstance(config.get("find-process-mode"), bool):
+        config["find-process-mode"] = "strict" if config["find-process-mode"] else "off"
+    config["proxies"] = [_clash_node(node) for node in sub.nodes] + [_clash_node(campus)]
+    groups = copy.deepcopy(sub.groups) if sub.groups else _default_groups(sub.nodes)
+    groups.append({"name": CAMPUS_GROUP, "type": "select", "proxies": [CAMPUS_NODE]})
+    config["proxy-groups"] = groups
+    config["rules"] = campus_rules + sub.rules
+    if not any(rule.startswith("MATCH,") for rule in config["rules"]):
+        config["rules"].append(f"MATCH,{DEFAULT_GROUP if not sub.groups else groups[0]['name']}")
+    dns = config.setdefault("dns", {})
+    if isinstance(dns, dict) and isinstance(filters := dns.setdefault("fake-ip-filter", []), list):
+        dns["fake-ip-filter"] = list(dict.fromkeys([*filters, *(f"*.{domain}" for domain in domains)]))
+    return yaml.safe_dump(config, allow_unicode=True, sort_keys=False, width=120).encode(), "text/yaml; charset=utf-8"
+
+
+def _render_singbox(sub: Subscription, campus: dict[str, Any], campus_rules: list[dict[str, Any]]) -> tuple[bytes, str]:
     config = copy.deepcopy(sub.config) if sub.source_kind == "sing-box" else {"log": {"level": "info"}}
     config.pop("outbounds", None)
     outbounds = [_singbox_node(node) for node in sub.nodes]
     groups = copy.deepcopy(sub.groups) if sub.groups else _default_groups(sub.nodes)
-    for group in groups + [{"name": CAMPUS_GROUP, "type": "select", "proxies": [CAMPUS_NODE]}]:
+    for group in [*groups, {"name": CAMPUS_GROUP, "type": "select", "proxies": [CAMPUS_NODE]}]:
         targets = [{"DIRECT": "direct", "REJECT": "block"}.get(name, name) for name in group.get("proxies", [])]
-        outbound: dict[str, Any] = {"tag": group["name"],
-                                    "type": "selector" if group.get("type") == "select" else "urltest",
-                                    "outbounds": targets}
+        outbound: dict[str, Any] = {"tag": group["name"], "type": "selector" if group.get("type") == "select" else "urltest", "outbounds": targets}
         if group.get("url"):
             outbound["url"] = group["url"]
         if group.get("interval"):
@@ -610,9 +620,7 @@ def render_subscription(sub: Subscription, target: str, device: DeviceProfile,
         outbounds.append(outbound)
     outbounds.append(_singbox_node(campus))
     if sub.source_kind == "sing-box":
-        special = [copy.deepcopy(raw) for raw in sub.config.get("outbounds", [])
-                   if isinstance(raw, dict) and raw.get("type") in ("direct", "block", "dns")]
-        outbounds.extend(special)
+        outbounds.extend(copy.deepcopy(raw) for raw in sub.config.get("outbounds", []) if isinstance(raw, dict) and raw.get("type") in ("direct", "block", "dns"))
     tags = {raw.get("tag") for raw in outbounds}
     if "direct" not in tags:
         outbounds.append({"type": "direct", "tag": "direct"})
@@ -623,14 +631,21 @@ def render_subscription(sub: Subscription, target: str, device: DeviceProfile,
     if not isinstance(route, dict):
         route = {}
         config["route"] = route
-    if sub.source_kind == "sing-box":
-        original_rules = copy.deepcopy((sub.config.get("route") or {}).get("rules") or [])
-    else:
-        original_rules = _clash_rules_to_singbox(sub.rules)
-    route["rules"] = campus_singbox_rules + original_rules
+    original_rules = copy.deepcopy((sub.config.get("route") or {}).get("rules") or []) if sub.source_kind == "sing-box" else _clash_rules_to_singbox(sub.rules)
+    route["rules"] = campus_rules + original_rules
     route["final"] = route.get("final") or (groups[0]["name"] if groups else DEFAULT_GROUP)
     route["auto_detect_interface"] = True
     return json.dumps(config, ensure_ascii=False, indent=2).encode(), "application/json; charset=utf-8"
+
+
+def render_subscription(sub: Subscription, target: str, device: DeviceProfile, domains: list[str], cidrs: list[str]) -> tuple[bytes, str]:
+    if target not in TARGETS:
+        raise FormatError("目标核心必须是 mihomo、clash 或 sing-box")
+    campus = campus_node(device)
+    campus_clash_rules, campus_singbox_rules = _campus_rules(device, domains, cidrs)
+    if target in ("mihomo", "clash"):
+        return _render_clash(sub, target, campus, campus_clash_rules, domains)
+    return _render_singbox(sub, campus, campus_singbox_rules)
 
 
 def _clash_rules_to_singbox(rules: list[str]) -> list[dict[str, Any]]:

@@ -198,7 +198,7 @@ class _PoliteAdapter(HTTPAdapter):
         super().__init__(*args, **kwargs)
         self.selection = selection
 
-    def send(self, request, **kwargs):  # type: ignore[override]
+    def send(self, request, **kwargs):
         interactive = _role.get() != "background"
         slots = _selection_slots if self.selection else _slots
         with slots:
@@ -229,7 +229,7 @@ class PoliteSession(requests.Session):
         self.mount("https://", _PoliteAdapter(selection=True))
         self.mount("http://", _PoliteAdapter(selection=True))
 
-    def send(self, request, **kwargs):  # type: ignore[override]
+    def send(self, request, **kwargs):
         # Session.request() 总会传 timeout=None，setdefault 不顶用
         if kwargs.get("timeout") is None:
             kwargs["timeout"] = TIMEOUT

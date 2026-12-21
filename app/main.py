@@ -192,9 +192,44 @@ def _security_headers(path: str, resp: Any) -> None:
         resp.headers["Cache-Control"] = "public, max-age=0, must-revalidate"
 
 
-def _create_fastapi_app() -> FastAPI:
-    instance = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+async def _security_middleware(request: Request, call_next: Any) -> Any:
+    path = request.url.path
+    if path in ("/static/index.html", "/static/dist/index.html", "/static/admin.html"):
+        return PlainTextResponse("Not Found", status_code=404)
+    if FORCE_HTTPS and request.url.scheme != "https":
+        target = PUBLIC_BASE_URL + path + (f"?{request.url.query}" if request.url.query else "")
+        return RedirectResponse(target, 308)
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        rejection = await _guard_write_request(request, path)
+        if rejection is not None:
+            return rejection
+    if path == "/" or (
+        path.startswith("/api/") and not path.startswith(("/api/admin/", "/api/app/", "/api/assist/"))
+    ):
+        presence.mark_visitor(_client_ip(request))
+    resp = await call_next(request)
+    _security_headers(path, resp)
+    return resp
 
+
+async def _guard_write_request(request: Request, path: str) -> JSONResponse | None:
+    if not origin_ok(request) and not http.is_token_post(request):
+        return JSONResponse({"detail": "非法来源"}, 403)
+    max_body = WIDGET_UPLOAD_MAX if path.endswith("/upload") else MAX_REQUEST_BODY
+    size = request.headers.get("content-length")
+    if size is not None and (not size.isdigit() or int(size) > max_body):
+        return JSONResponse({"detail": "请求体过大"}, 413)
+    if not path.endswith(("/upload", "/push")) and path != "/api/assist/exchange":
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > max_body:
+                return JSONResponse({"detail": "请求体过大"}, 413)
+        request._body = bytes(raw)
+    return None
+
+
+def _register_exception_handlers(instance: FastAPI) -> None:
     @instance.exception_handler(AppError)
     async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=exc.status, headers=exc.headers)
@@ -215,36 +250,11 @@ def _create_fastapi_app() -> FastAPI:
     async def validation_exception(_request: Request, _exc: RequestValidationError) -> JSONResponse:
         return JSONResponse({"detail": "请求参数不正确"}, status_code=422)
 
-    @instance.middleware("http")
-    async def security_mw(request: Request, call_next: Any) -> Any:
-        path = request.url.path
-        if path in ("/static/index.html", "/static/dist/index.html", "/static/admin.html"):
-            return PlainTextResponse("Not Found", status_code=404)
-        if FORCE_HTTPS and request.url.scheme != "https":
-            target = PUBLIC_BASE_URL + path + (f"?{request.url.query}" if request.url.query else "")
-            return RedirectResponse(target, 308)
-        if request.method not in ("GET", "HEAD", "OPTIONS"):
-            if not origin_ok(request) and not http.is_token_post(request):
-                return JSONResponse({"detail": "非法来源"}, 403)
-            max_body = WIDGET_UPLOAD_MAX if path.endswith("/upload") else MAX_REQUEST_BODY
-            size = request.headers.get("content-length")
-            if size is not None and (not size.isdigit() or int(size) > max_body):
-                return JSONResponse({"detail": "请求体过大"}, 413)
-            if not path.endswith(("/upload", "/push")) and path != "/api/assist/exchange":
-                raw = bytearray()
-                async for chunk in request.stream():
-                    raw += chunk
-                    if len(raw) > max_body:
-                        return JSONResponse({"detail": "请求体过大"}, 413)
-                request._body = bytes(raw)
-        if path == "/" or (
-            path.startswith("/api/") and not path.startswith(("/api/admin/", "/api/app/", "/api/assist/"))
-        ):
-            presence.mark_visitor(_client_ip(request))
-        resp = await call_next(request)
-        _security_headers(path, resp)
-        return resp
 
+def _create_fastapi_app() -> FastAPI:
+    instance = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    _register_exception_handlers(instance)
+    instance.middleware("http")(_security_middleware)
     instance.add_middleware(_CompressFrontend)
     for r in _ALL_ROUTERS:
         instance.include_router(r)

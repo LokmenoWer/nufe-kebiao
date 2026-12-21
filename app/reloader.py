@@ -68,13 +68,14 @@ _RELOAD_ORDER = (
     "app.mobile_devices",
     "app.android_releases",
     "app.notify",
+    "app.academic_ops.cache",
+    "app.academic_ops.parsers",
+    "app.services.diff",
     "app.service",
     "app.selection.models",
     "app.selection.parser",
     "app.selection.store",
     "app.course_selection",
-    "app.academic_ops.cache",
-    "app.academic_ops.parsers",
     "app.academic",
     "app.selection_assistant",
     "app.scheduler",
@@ -156,17 +157,18 @@ def _py_files() -> list[Path]:
     )
 
 
+def _stat_item(p: Path) -> tuple[str, int, int] | None:
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    return (_rel_key(p), st.st_mtime_ns, st.st_size)
+
+
 def _files_signature() -> tuple:
     files = _py_files()
     env = config.ROOT / ".env"
-    items = []
-    for p in (*files, env):
-        try:
-            st = p.stat()
-            items.append((_rel_key(p), st.st_mtime_ns, st.st_size))
-        except OSError:
-            continue
-    return tuple(items)
+    return tuple(item for p in (*files, env) if (item := _stat_item(p)) is not None)
 
 
 def code_version() -> str:
@@ -196,16 +198,20 @@ def _disk_version() -> str | None:
 _loaded_version: str | None = _disk_version()
 
 
+def _compile_file(path: Path) -> None:
+    try:
+        source = path.read_text("utf-8")
+        compile(source, str(path), "exec")
+    except SyntaxError as e:
+        raise ReloadError(f"语法错误（{path.name}:{e.lineno}）：{e.msg}") from None
+    except (OSError, ValueError) as e:
+        raise ReloadError(f"无法读取文件 {path.name}：{type(e).__name__}") from None
+
+
 def _compile_check() -> None:
     """先编译全部源码：存在语法错误或缩进错误时绝不触碰正在运行的模块。"""
     for path in _py_files():
-        try:
-            source = path.read_text("utf-8")
-            compile(source, str(path), "exec")
-        except SyntaxError as e:
-            raise ReloadError(f"语法错误（{path.name}:{e.lineno}）：{e.msg}") from None
-        except (OSError, ValueError) as e:
-            raise ReloadError(f"无法读取文件 {path.name}：{type(e).__name__}") from None
+        _compile_file(path)
 
 
 def _check_self_unchanged() -> None:
@@ -222,7 +228,7 @@ def _preflight() -> None:
     env = {k: v for k, v in os.environ.items() if k not in config._dotenv_loaded}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     try:
-        result = subprocess.run(
+        result = subprocess.run(  # noqa: S603 - trusted sys.executable preflight check
             [sys.executable, "-c", _PREFLIGHT_CODE], cwd=config.ROOT, env=env, capture_output=True,
             text=True, errors="replace", timeout=PREFLIGHT_TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
@@ -292,7 +298,7 @@ def _restore_modules(snapshots: dict[str, dict]) -> None:
 
 
 def _post_reload_init() -> None:
-    from . import admin, db, mailer, scheduler
+    from . import admin, db, mailer, scheduler  # noqa: PLC0415 - must fetch reloaded modules
 
     admin.install_log_capture()
     db.init()
@@ -301,7 +307,7 @@ def _post_reload_init() -> None:
     if scheduler.alive():
         scheduler.start(refresh=config.SCHEDULER_ENABLED)
     start_watcher()
-    for hook in list(_post_reload_hooks):
+    for hook in _post_reload_hooks:
         hook()
 
 

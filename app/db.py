@@ -5,9 +5,11 @@ import logging
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import crypto
 from .config import DB_PATH, PASSWORD_STORAGE_ENABLED, SESSION_DAYS_SHORT
 
 log = logging.getLogger("kebiao.db")
@@ -296,7 +298,7 @@ def connect() -> sqlite3.Connection:
 
 
 @contextmanager
-def tx():
+def tx() -> Iterator[sqlite3.Connection]:
     """BEGIN IMMEDIATE 事务。
 
     - 开启失败时不再执行 ROLLBACK（否则会用 "no transaction is active" 掩盖真实错误）。
@@ -319,76 +321,97 @@ def tx():
         raise
 
 
+_USER_COLUMN_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("enc_device_id", "BLOB"), ("refresh_hours", "TEXT"), ("enc_email", "BLOB"),
+    ("email_verified_at", "REAL"), ("notify_status", "INTEGER NOT NULL DEFAULT 1"),
+    ("notify_changes", "INTEGER NOT NULL DEFAULT 1"), ("widget_token_hash", "TEXT"),
+    ("enc_widget_token", "BLOB"), ("last_seen_at", "REAL"), ("last_change_at", "REAL"),
+    ("next_class_at", "REAL"), ("next_class_checked_at", "REAL"),
+    ("refresh_requested_at", "REAL"), ("refresh_request_reason", "TEXT"),
+    ("next_class_slots", "TEXT"), ("recent_changes_json", "BLOB"),
+    ("widget_fetch", "INTEGER NOT NULL DEFAULT 1"), ("widget_fetch_ok_at", "REAL"),
+    ("widget_fetch_fails", "INTEGER NOT NULL DEFAULT 0"), ("widget_fetch_pending_until", "REAL"),
+    ("sso_session_only", "INTEGER NOT NULL DEFAULT 0"), ("keepalive_at", "REAL"),
+    ("sso_touched_at", "REAL"), ("sso_lost_at", "REAL"),
+    ("webvpn_enabled", "INTEGER NOT NULL DEFAULT 0"), ("enc_webvpn_cookies", "BLOB"),
+    ("webvpn_updated_at", "REAL"), ("selection_assistant_hash", "TEXT"),
+    ("selection_assistant_at", "REAL"), ("selection_assistant_last_seen", "REAL"),
+    ("selection_assistant_features", "TEXT NOT NULL DEFAULT '[]'"),
+    ("selection_assistant_sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("selection_assistant_synced_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("selection_assistant_synced_at", "REAL"),
+    ("person_id", "INTEGER"),
+)
+_SELECTION_COLUMN_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("next_attempt_at", "REAL"), ("pending_lesson_id", "INTEGER"),
+    ("pending_request_id", "TEXT"), ("selected_lesson_ids", "TEXT NOT NULL DEFAULT '[]'"),
+    ("pending_operation", "TEXT"), ("monitor_started", "INTEGER NOT NULL DEFAULT 0"),
+    ("recovery_lesson_id", "INTEGER"),
+)
+_POST_MIGRATION_INDEXES: tuple[str, ...] = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_widget ON users(widget_token_hash)",
+    "CREATE INDEX IF NOT EXISTS idx_slots_key ON lesson_slots(semester_id, slot_key)",
+    "CREATE INDEX IF NOT EXISTS idx_slots_course ON lesson_slots(semester_id, course_key)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_selection_assistant ON users(selection_assistant_hash)",
+)
+
+
+def _ensure_columns(conn: sqlite3.Connection, table: str, migrations: tuple[tuple[str, str], ...]) -> None:
+    if table not in {"users", "lesson_slots", "selection_plans", "sessions"}:
+        raise ValueError(f"unsupported migration table: {table}")
+    existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+    for col, typ in migrations:
+        if col not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+
+
+def _migrate_encrypted_columns(conn: sqlite3.Connection) -> None:
+    for r in conn.execute(
+        "SELECT id, name, recent_changes_json FROM users WHERE typeof(name)='text' OR typeof(recent_changes_json)='text'"
+    ).fetchall():
+        if isinstance(r["name"], str):
+            enc_n = crypto.encrypt(r["name"].encode(), "user_name", r["id"]) if r["name"] else None
+            conn.execute("UPDATE users SET name=? WHERE id=?", (enc_n, r["id"]))
+        if isinstance(r["recent_changes_json"], str):
+            enc_c = crypto.encrypt(r["recent_changes_json"].encode(), "changes", r["id"])
+            conn.execute("UPDATE users SET recent_changes_json=? WHERE id=?", (enc_c, r["id"]))
+    for r in conn.execute("SELECT user_id, semester_id, data_json FROM timetables WHERE typeof(data_json)='text'").fetchall():
+        if isinstance(r["data_json"], str):
+            enc_d = crypto.encrypt(r["data_json"].encode(), "timetable", r["user_id"])
+            conn.execute("UPDATE timetables SET data_json=? WHERE user_id=? AND semester_id=?",
+                         (enc_d, r["user_id"], r["semester_id"]))
+
+
+def _migrate_password_envelopes(conn: sqlite3.Connection) -> None:
+    if not PASSWORD_STORAGE_ENABLED:
+        conn.execute("UPDATE users SET cred_mode='cookie', enc_password=NULL, password_consent_at=NULL "
+                     "WHERE enc_password IS NOT NULL OR cred_mode='password'")
+        return
+    for r in conn.execute("SELECT id, student_id, enc_password FROM users WHERE enc_password IS NOT NULL").fetchall():
+        raw_pw = r["enc_password"]
+        if isinstance(raw_pw, bytes | bytearray | memoryview) and bytes(raw_pw)[:1] == b"\x01":
+            migrated = crypto.migrate_legacy_password(bytes(raw_pw), r["id"], r["student_id"])
+            if migrated is not None:
+                conn.execute("UPDATE users SET enc_password=? WHERE id=?", (migrated, r["id"]))
+
+
 def init() -> None:
     Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
     conn = connect()
     conn.executescript(SCHEMA)
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
-    for col, typ in (("enc_device_id", "BLOB"), ("refresh_hours", "TEXT"), ("enc_email", "BLOB"),
-                     ("email_verified_at", "REAL"), ("notify_status", "INTEGER NOT NULL DEFAULT 1"),
-                     ("notify_changes", "INTEGER NOT NULL DEFAULT 1"), ("widget_token_hash", "TEXT"),
-                     ("enc_widget_token", "BLOB"), ("last_seen_at", "REAL"), ("last_change_at", "REAL"),
-                     ("next_class_at", "REAL"), ("next_class_checked_at", "REAL"),
-                     ("refresh_requested_at", "REAL"), ("refresh_request_reason", "TEXT"),
-                     ("next_class_slots", "TEXT"), ("recent_changes_json", "BLOB"),
-                     ("widget_fetch", "INTEGER NOT NULL DEFAULT 1"), ("widget_fetch_ok_at", "REAL"),
-                     ("widget_fetch_fails", "INTEGER NOT NULL DEFAULT 0"), ("widget_fetch_pending_until", "REAL"),
-                     ("sso_session_only", "INTEGER NOT NULL DEFAULT 0"), ("keepalive_at", "REAL"),
-                     ("sso_touched_at", "REAL"), ("sso_lost_at", "REAL"),
-                     ("webvpn_enabled", "INTEGER NOT NULL DEFAULT 0"), ("enc_webvpn_cookies", "BLOB"),
-                     ("webvpn_updated_at", "REAL"), ("selection_assistant_hash", "TEXT"),
-                     ("selection_assistant_at", "REAL"), ("selection_assistant_last_seen", "REAL"),
-                     ("selection_assistant_features", "TEXT NOT NULL DEFAULT '[]'"),
-                     ("selection_assistant_sync_seq", "INTEGER NOT NULL DEFAULT 0"),
-                     ("selection_assistant_synced_seq", "INTEGER NOT NULL DEFAULT 0"),
-                     ("selection_assistant_synced_at", "REAL"),
-                     ("person_id", "INTEGER")):
-        if col not in cols:
-            conn.execute(f"ALTER TABLE users ADD COLUMN {col} {typ}")
-    if "course_key" not in {r["name"] for r in conn.execute("PRAGMA table_info(lesson_slots)")}:
-        conn.execute("ALTER TABLE lesson_slots ADD COLUMN course_key TEXT")
-    # 老库是 ALTER 补的列，唯一索引只能在补完列之后建
-    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_widget ON users(widget_token_hash)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_slots_key ON lesson_slots(semester_id, slot_key)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_slots_course ON lesson_slots(semester_id, course_key)")
-    selection_cols = {r["name"] for r in conn.execute("PRAGMA table_info(selection_plans)")}
-    for col, typ in (("next_attempt_at", "REAL"), ("pending_lesson_id", "INTEGER"),
-                     ("pending_request_id", "TEXT"), ("selected_lesson_ids", "TEXT NOT NULL DEFAULT '[]'"),
-                     ("pending_operation", "TEXT"), ("monitor_started", "INTEGER NOT NULL DEFAULT 0"),
-                     ("recovery_lesson_id", "INTEGER")):
-        if col not in selection_cols:
-            conn.execute(f"ALTER TABLE selection_plans ADD COLUMN {col} {typ}")
-    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_selection_assistant ON users(selection_assistant_hash)")
+    _ensure_columns(conn, "users", _USER_COLUMN_MIGRATIONS)
+    _ensure_columns(conn, "lesson_slots", (("course_key", "TEXT"),))
+    _ensure_columns(conn, "selection_plans", _SELECTION_COLUMN_MIGRATIONS)
     session_cols = {r["name"] for r in conn.execute("PRAGMA table_info(sessions)")}
     if "persistent" not in session_cols:
         conn.execute("ALTER TABLE sessions ADD COLUMN persistent INTEGER NOT NULL DEFAULT 0")
-        # 老会话没记是否“保持登录”：有效期比短会话上限还长的，就是当初勾了的
         conn.execute("UPDATE sessions SET persistent=1 WHERE expires_at - created_at > ?",
                      (SESSION_DAYS_SHORT * 86400 + 3600,))
-    from . import crypto
+    for stmt in _POST_MIGRATION_INDEXES:
+        conn.execute(stmt)
     with tx() as c:
-        for r in c.execute("SELECT id, name, recent_changes_json FROM users WHERE typeof(name)='text' OR typeof(recent_changes_json)='text'").fetchall():
-            if isinstance(r["name"], str):
-                enc_n = crypto.encrypt(r["name"].encode(), "user_name", r["id"]) if r["name"] else None
-                c.execute("UPDATE users SET name=? WHERE id=?", (enc_n, r["id"]))
-            if isinstance(r["recent_changes_json"], str):
-                enc_c = crypto.encrypt(r["recent_changes_json"].encode(), "changes", r["id"])
-                c.execute("UPDATE users SET recent_changes_json=? WHERE id=?", (enc_c, r["id"]))
-        for r in c.execute("SELECT user_id, semester_id, data_json FROM timetables WHERE typeof(data_json)='text'").fetchall():
-            if isinstance(r["data_json"], str):
-                enc_d = crypto.encrypt(r["data_json"].encode(), "timetable", r["user_id"])
-                c.execute("UPDATE timetables SET data_json=? WHERE user_id=? AND semester_id=?",
-                          (enc_d, r["user_id"], r["semester_id"]))
-        if not PASSWORD_STORAGE_ENABLED:
-            c.execute("UPDATE users SET cred_mode='cookie', enc_password=NULL, password_consent_at=NULL "
-                      "WHERE enc_password IS NOT NULL OR cred_mode='password'")
-        else:
-            for r in c.execute("SELECT id, student_id, enc_password FROM users WHERE enc_password IS NOT NULL").fetchall():
-                raw_pw = r["enc_password"]
-                if isinstance(raw_pw, bytes | bytearray | memoryview) and bytes(raw_pw)[:1] == b"\x01":
-                    migrated = crypto.migrate_legacy_password(bytes(raw_pw), r["id"], r["student_id"])
-                    if migrated is not None:
-                        c.execute("UPDATE users SET enc_password=? WHERE id=?", (migrated, r["id"]))
+        _migrate_encrypted_columns(c)
+        _migrate_password_envelopes(c)
 
 
 def now() -> float:

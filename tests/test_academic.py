@@ -1,5 +1,6 @@
 """学习助手解析与缓存测试；所有学校请求均打桩。"""
 import json
+from typing import ClassVar
 
 import pytest
 
@@ -320,7 +321,7 @@ def test_lesson_query_uses_upstream_filters_and_merges(monkeypatch):
 def test_avatar_uses_magic_bytes_instead_of_upstream_content_type(monkeypatch):
     class Response:
         content = b"\x89PNG\r\n\x1a\n" + b"fake"
-        headers = {"Content-Type": "application/octet-stream"}
+        headers: ClassVar[dict[str, str]] = {"Content-Type": "application/octet-stream"}
         url = "https://jwxt.nufe.edu.cn/student/picture/common/avatar/test"
         def raise_for_status(self):
             return None

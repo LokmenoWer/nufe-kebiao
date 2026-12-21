@@ -118,6 +118,22 @@ def signed_message_v2(token: str, device_id: str, timestamp: str,
     ).encode()
 
 
+def _record_signature_use(device_id: str, sig: bytes, nonce: str, now: float) -> None:
+    sig_digest = hashlib.sha256(sig).hexdigest()
+    replay_keys = [(device_id, f"sig:{sig_digest}"), (device_id, f"nonce:{nonce}")]
+    cutoff = now - SIG_SKEW * 2
+    with _sig_lock:
+        if any(_used_signatures.get(rk, 0) >= cutoff for rk in replay_keys):
+            raise AuthError
+        if len(_used_signatures) >= MAX_USED_SIGNATURES:
+            for k in [k for k, ts in _used_signatures.items() if ts < cutoff]:
+                _used_signatures.pop(k, None)
+            while len(_used_signatures) >= MAX_USED_SIGNATURES:
+                _used_signatures.pop(next(iter(_used_signatures)))
+        for rk in replay_keys:
+            _used_signatures[rk] = now
+
+
 def authenticate(uid: int, token: str, device_id: str, timestamp: str, signature: str,
                  method: str = "", path: str = "", body_hash: str = "", nonce: str = "") -> None:
     """校验不过抛 AuthError。先验签再比时间：只有真正配对过的设备才会被告知要校正时钟。"""
@@ -132,7 +148,6 @@ def authenticate(uid: int, token: str, device_id: str, timestamp: str, signature
         raise AuthError from e
     legacy = not nonce
     if legacy:
-        # 兼容期：旧版 App 的 v1 签名（只绑 token / 设备 / 时间）。行为和升级前完全一致，不做防重放，免得旧版重试被误伤
         if not MOBILE_LEGACY_SIGNATURE:
             raise AuthError
         message = signed_message(token, device_id, timestamp)
@@ -141,25 +156,17 @@ def authenticate(uid: int, token: str, device_id: str, timestamp: str, signature
             raise AuthError
         message = signed_message_v2(token, device_id, timestamp, method, path, body_hash, nonce)
     try:
-        load_der_public_key(row["public_key"]).verify(sig, message, ec.ECDSA(hashes.SHA256()))
+        key = load_der_public_key(row["public_key"])
+        if not isinstance(key, ec.EllipticCurvePublicKey):
+            raise AuthError
+        key.verify(sig, message, ec.ECDSA(hashes.SHA256()))
     except InvalidSignature as e:
         raise AuthError from e
     now = db.now()
     if abs(now - sent_at) > SIG_SKEW:
         raise AuthError(skew=True)
-    sig_digest = hashlib.sha256(sig).hexdigest()
-    replay_keys = [] if legacy else [(device_id, f"sig:{sig_digest}"), (device_id, f"nonce:{nonce}")]
-    cutoff = now - SIG_SKEW * 2
-    with _sig_lock:
-        if any(_used_signatures.get(rk, 0) >= cutoff for rk in replay_keys):
-            raise AuthError
-        if len(_used_signatures) >= MAX_USED_SIGNATURES:
-            for k in [k for k, ts in _used_signatures.items() if ts < cutoff]:
-                _used_signatures.pop(k, None)
-            while len(_used_signatures) >= MAX_USED_SIGNATURES:
-                _used_signatures.pop(next(iter(_used_signatures)))
-        for rk in replay_keys:
-            _used_signatures[rk] = now
+    if not legacy:
+        _record_signature_use(device_id, sig, nonce, now)
     with db.tx() as c:
         c.execute("UPDATE mobile_devices SET last_seen_at=? WHERE id=?", (now, device_id))
 

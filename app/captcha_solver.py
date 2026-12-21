@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import zlib
+from typing import Any
 
 # ============================== PNG ==============================
 
@@ -26,21 +27,17 @@ def _paeth(a, b, c):
     return b if pb <= pc else c
 
 
-def _decode_png(data):
-    """返回 (w, h, grid)，grid 为逐行 [(r,g,b,a), ...]。非隔行；8 位全支持，palette 支持 1/2/4/8 位。"""
-    if data[:8] != b"\x89PNG\r\n\x1a\n":
-        raise ValueError("不是 PNG 数据")
+def _parse_png_chunks(data: bytes) -> tuple[int, int, int, int, int, bytes, bytes, bytearray]:
     pos, idat, plte, trns = 8, bytearray(), b"", b""
     w = h = bd = ct = interlace = 0
     n = len(data)
     while pos + 8 <= n:
         ln = int.from_bytes(data[pos:pos + 4], "big")
-        typ = data[pos + 4:pos + 8]  # 块类型占 4 字节
+        typ = data[pos + 4:pos + 8]
         body = data[pos + 8:pos + 8 + ln]
         pos += 8 + ln + 4
         if typ == b"IHDR":
-            w = int.from_bytes(body[0:4], "big")
-            h = int.from_bytes(body[4:8], "big")
+            w, h = int.from_bytes(body[0:4], "big"), int.from_bytes(body[4:8], "big")
             bd, ct, interlace = body[8], body[9], body[12]
         elif typ == b"PLTE":
             plte = body
@@ -50,12 +47,58 @@ def _decode_png(data):
             idat += body
         elif typ == b"IEND":
             break
+    return w, h, bd, ct, interlace, plte, trns, idat
+
+
+def _unfilter_png_line(line: bytearray, prev: bytearray, f: int, bpp: int) -> None:
+    if not f:
+        return
+    for x in range(len(line)):
+        a = line[x - bpp] if x >= bpp else 0
+        b_ = prev[x]
+        c_ = prev[x - bpp] if x >= bpp else 0
+        if f == 1:
+            line[x] = (line[x] + a) & 0xFF
+        elif f == 2:
+            line[x] = (line[x] + b_) & 0xFF
+        elif f == 3:
+            line[x] = (line[x] + ((a + b_) >> 1)) & 0xFF
+        else:
+            line[x] = (line[x] + _paeth(a, b_, c_)) & 0xFF
+
+
+def _unpack_png_row(line: bytearray, w: int, ct: int, bd: int, plte: bytes, transparent: set[int]) -> list[tuple[int, int, int, int]]:
+    if ct == 3:
+        if bd == 8:
+            idxs = list(line)
+        else:
+            div, mask = {1: 8, 2: 4, 4: 2}[bd], (1 << bd) - 1
+            idxs = [((byte >> (bd * (div - 1 - k))) & mask) for byte in line for k in range(div)]
+        row: list[tuple[int, int, int, int]] = []
+        for idx in idxs[:w]:
+            rgb = (plte[3 * idx:3 * idx + 3] + b"\x00\x00\x00")[:3]
+            row.append((rgb[0], rgb[1], rgb[2], 0 if idx in transparent else 255))
+        return row
+    if ct == 0:
+        return [(v, v, v, 255) for v in line[:w]]
+    if ct == 4:
+        return [(line[x], line[x], line[x], line[x + 1]) for x in range(0, w * 2, 2)]
+    if ct == 2:
+        return [(line[x], line[x + 1], line[x + 2], 255) for x in range(0, w * 3, 3)]
+    return [(line[x], line[x + 1], line[x + 2], line[x + 3]) for x in range(0, w * 4, 4)]
+
+
+def _decode_png(data: bytes) -> tuple[int, int, list[list[tuple[int, int, int, int]]]]:
+    """返回 (w, h, grid)，grid 为逐行 [(r,g,b,a), ...]。非隔行；8 位全支持，palette 支持 1/2/4/8 位。"""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("不是 PNG 数据")
+    w, h, bd, ct, interlace, plte, trns, idat = _parse_png_chunks(data)
     if not w or not h or interlace or bd not in (1, 2, 4, 8) or ct not in (0, 2, 3, 4, 6):
         raise ValueError("不支持的 PNG 参数")
     if ct != 3 and bd != 8:
         raise ValueError("不支持的 PNG 位深")
-    samples = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]  # 每像素分量数
-    bpp = max(1, samples * bd // 8)  # PNG 滤波按字节步长；低位深 packed 像素也是 1
+    samples = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]
+    bpp = max(1, samples * bd // 8)
     stride = (w * samples * bd + 7) // 8 if bd != 8 else w * samples
     raw = zlib.decompress(bytes(idat))
     lines, prev, i = [], bytearray(stride), 0
@@ -64,45 +107,11 @@ def _decode_png(data):
         i += 1
         line = bytearray(raw[i:i + stride])
         i += stride
-        if f:
-            for x in range(stride):
-                a = line[x - bpp] if x >= bpp else 0
-                b_ = prev[x]
-                c_ = prev[x - bpp] if x >= bpp else 0
-                if f == 1:
-                    line[x] = (line[x] + a) & 0xFF
-                elif f == 2:
-                    line[x] = (line[x] + b_) & 0xFF
-                elif f == 3:
-                    line[x] = (line[x] + ((a + b_) >> 1)) & 0xFF
-                else:  # f == 4
-                    line[x] = (line[x] + _paeth(a, b_, c_)) & 0xFF
+        _unfilter_png_line(line, prev, f, bpp)
         prev = line
         lines.append(line)
-
     transparent = set(trns) if (ct == 3 and trns) else set()
-    grid_rows = []
-    for line in lines:
-        row = []
-        if ct == 3:
-            if bd == 8:
-                idxs = list(line)
-            else:
-                div, mask = {1: 8, 2: 4, 4: 2}[bd], (1 << bd) - 1
-                idxs = [((byte >> (bd * (div - 1 - k))) & mask) for byte in line for k in range(div)]
-            for idx in idxs[:w]:
-                rgb = (plte[3 * idx:3 * idx + 3] + b"\x00\x00\x00")[:3]
-                row.append((rgb[0], rgb[1], rgb[2], 0 if idx in transparent else 255))
-        elif ct == 0:
-            row = [(v, v, v, 255) for v in line[:w]]
-        elif ct == 4:
-            row = [(line[x], line[x], line[x], line[x + 1]) for x in range(0, w * 2, 2)]
-        elif ct == 2:
-            row = [(line[x], line[x + 1], line[x + 2], 255) for x in range(0, w * 3, 3)]
-        else:  # ct == 6
-            row = [(line[x], line[x + 1], line[x + 2], line[x + 3]) for x in range(0, w * 4, 4)]
-        grid_rows.append(row)
-    return w, h, grid_rows
+    return w, h, [_unpack_png_row(line, w, ct, bd, plte, transparent) for line in lines]
 
 
 # ============================== JPEG (baseline sequential) ==============================
@@ -135,7 +144,7 @@ def _idct(block):
 
 
 class _Bits:
-    __slots__ = ("d", "i", "n", "cur", "cnt")
+    __slots__ = ("cnt", "cur", "d", "i", "n")
 
     def __init__(self, d, i, n):
         self.d, self.i, self.n, self.cur, self.cnt = d, i, n, 0, 0
@@ -200,13 +209,91 @@ def _decode_block(br, comp, qt):
     return _idct(block)
 
 
-def _decode_jpeg(data):
+def _parse_dqt(seg: bytes, qt: dict[int, list[int]]) -> None:
+    i = 0
+    while i < len(seg):
+        prec, tid = seg[i] >> 4, seg[i] & 0xF
+        i += 1
+        size = 2 if prec else 1
+        tab: list[int] = []
+        for _ in range(64):
+            tab.append(int.from_bytes(seg[i:i + size], "big") if size == 2 else seg[i])
+            i += size
+        qt[tid] = tab
+
+
+def _parse_dht(seg: bytes, htab: dict[tuple[int, int], dict[tuple[int, int], int]]) -> None:
+    i = 0
+    while i < len(seg):
+        tc, tid = seg[i] >> 4, seg[i] & 0xF
+        i += 1
+        counts = list(seg[i:i + 16])
+        i += 16
+        vals = seg[i:i + sum(counts)]
+        i += sum(counts)
+        code, k, table = 0, 0, {}
+        for length in range(1, 17):
+            for _ in range(counts[length - 1]):
+                table[(length, code)] = vals[k]
+                k += 1
+                code += 1
+            code <<= 1
+        htab[(tc, tid)] = table
+
+
+def _parse_sof(seg: bytes) -> tuple[int, int, list[dict[str, Any]]]:
+    h = (seg[1] << 8) | seg[2]
+    w = (seg[3] << 8) | seg[4]
+    comps: list[dict[str, Any]] = []
+    for c in range(seg[5]):
+        samp = seg[7 + 3 * c]
+        comps.append({"id": seg[6 + 3 * c], "h": samp >> 4, "v": samp & 0xF, "q": seg[8 + 3 * c], "dc": None, "ac": None})
+    return w, h, comps
+
+
+def _bind_sos_tables(seg: bytes, comps: list[dict[str, Any]], htab: dict[tuple[int, int], dict[tuple[int, int], int]]) -> None:
+    i = 1
+    for _s in range(seg[0]):
+        cs, tq = seg[i], seg[i + 1]
+        i += 2
+        for comp in comps:
+            if comp["id"] == cs:
+                comp["dc"] = htab.get((0, tq >> 4))
+                comp["ac"] = htab.get((1, tq & 0xF))
+
+
+def _decode_jpeg_marker(data: bytes, pos: int, n: int, m: int, w: int, h: int, comps: list[dict[str, Any]], qt: dict[int, list[int]], htab: dict[tuple[int, int], dict[tuple[int, int], int]], ridx: int) -> tuple[int, int, int, list[dict[str, Any]], int, tuple[int, int, list[float]] | None]:
+    ln = (data[pos] << 8) | data[pos + 1]
+    seg = data[pos + 2:pos + ln]
+    pos += ln
+    if m == 0xDD:
+        ridx = (seg[0] << 8) | seg[1]
+    elif m == 0xDB:
+        _parse_dqt(seg, qt)
+    elif m == 0xC4:
+        _parse_dht(seg, htab)
+    elif m in (0xC0, 0xC1):
+        w, h, comps = _parse_sof(seg)
+    elif m == 0xC2:
+        raise ValueError("暂不支持渐进式 JPEG")
+    elif m == 0xDA:
+        _bind_sos_tables(seg, comps, htab)
+        while pos < n and data[pos] == 0xFF:
+            pos += 1
+        return pos, w, h, comps, ridx, _jpeg_scan(data, pos, n, w, h, comps, qt, ridx)
+    return pos, w, h, comps, ridx, None
+
+
+def _decode_jpeg(data: bytes) -> tuple[int, int, list[float]]:
     """返回 (w, h, 行主序灰度 list)。支持 baseline/extended sequential，取第一个分量（Y）。"""
     n = len(data)
     if data[:2] != b"\xff\xd8":
         raise ValueError("不是 JPEG 数据")
     pos = 2
-    qt, htab, comps, w, h, ridx = {}, {}, [], 0, 0, 0
+    qt: dict[int, list[int]] = {}
+    htab: dict[tuple[int, int], dict[tuple[int, int], int]] = {}
+    comps: list[dict[str, Any]] = []
+    w = h = ridx = 0
     while pos + 1 < n:
         if data[pos] != 0xFF:
             pos += 1
@@ -217,68 +304,43 @@ def _decode_jpeg(data):
             continue
         if m == 0xD9:
             break
-        if m == 0xDD:  # DRI
-            ridx = (data[pos + 2] << 8) | data[pos + 3]
-            pos += (data[pos] << 8) | data[pos + 1]
-            continue
-        ln = (data[pos] << 8) | data[pos + 1]
-        seg = data[pos + 2:pos + ln]
-        pos += ln
-        if m == 0xDB:  # DQT
-            i = 0
-            while i < len(seg):
-                prec, tid = seg[i] >> 4, seg[i] & 0xF
-                i += 1
-                size = 2 if prec else 1
-                tab = []
-                for _ in range(64):
-                    tab.append(int.from_bytes(seg[i:i + size], "big") if size == 2 else seg[i])
-                    i += size
-                qt[tid] = tab
-        elif m == 0xC4:  # DHT
-            i = 0
-            while i < len(seg):
-                tc, tid = seg[i] >> 4, seg[i] & 0xF
-                i += 1
-                counts = list(seg[i:i + 16])
-                i += 16
-                vals = seg[i:i + sum(counts)]
-                i += sum(counts)
-                code, k, table = 0, 0, {}
-                for length in range(1, 17):
-                    for _ in range(counts[length - 1]):
-                        table[(length, code)] = vals[k]
-                        k += 1
-                        code += 1
-                    code <<= 1
-                htab[(tc, tid)] = table
-        elif m in (0xC0, 0xC1):  # SOF baseline / extended sequential
-            h = (seg[1] << 8) | seg[2]
-            w = (seg[3] << 8) | seg[4]
-            comps = []
-            for c in range(seg[5]):
-                samp = seg[7 + 3 * c]
-                comps.append({"id": seg[6 + 3 * c], "h": samp >> 4, "v": samp & 0xF,
-                              "q": seg[8 + 3 * c], "dc": None, "ac": None})
-        elif m == 0xC2:
-            raise ValueError("暂不支持渐进式 JPEG")
-        elif m == 0xDA:  # SOS
-            i = 1
-            for _s in range(seg[0]):
-                cs, tq = seg[i], seg[i + 1]
-                i += 2
-                for comp in comps:
-                    if comp["id"] == cs:
-                        comp["dc"] = htab.get((0, tq >> 4))
-                        comp["ac"] = htab.get((1, tq & 0xF))
-            while pos < n and data[pos] == 0xFF:  # 跳过 FFFF 填充
-                pos += 1
-            return _jpeg_scan(data, pos, n, w, h, comps, qt, ridx)
-        # 其它段（注释 / APP 等）已随 ln 跳过
+        pos, w, h, comps, ridx, scanned = _decode_jpeg_marker(data, pos, n, m, w, h, comps, qt, htab, ridx)
+        if scanned is not None:
+            return scanned
     raise ValueError("JPEG 中未找到完整扫描数据")
 
 
-def _jpeg_scan(data, pos, n, w, h, comps, qt, ridx):
+def _paint_y_block(plane: list[float], block: list[float], w: int, h: int, bx: int, by: int, sh: int, sv: int) -> None:
+    for r in range(8):
+        y0 = by + r * sv
+        if y0 >= h:
+            break
+        for c in range(8):
+            x0 = bx + c * sh
+            if x0 >= w:
+                break
+            val = block[r * 8 + c] + 128.0
+            val = 255.0 if val > 255 else (0.0 if val < 0 else val)
+            for dy in range(sv):
+                if y0 + dy >= h:
+                    continue
+                row_off = (y0 + dy) * w + x0
+                for dx in range(sh):
+                    if x0 + dx < w:
+                        plane[row_off + dx] = val
+
+
+def _handle_restart(br: _Bits, data: bytes, n: int, comps: list[dict[str, Any]]) -> None:
+    for comp in comps:
+        comp["pred"] = 0
+    while br.i < n and data[br.i] != 0xFF:
+        br.i += 1
+    if br.i + 1 < n and 0xD0 <= data[br.i + 1] <= 0xD7:
+        br.i += 2
+        br.cur, br.cnt = 0, 0
+
+
+def _jpeg_scan(data: bytes, pos: int, n: int, w: int, h: int, comps: list[dict[str, Any]], qt: dict[int, list[int]], ridx: int) -> tuple[int, int, list[float]]:
     hmax = max(c["h"] for c in comps)
     vmax = max(c["v"] for c in comps)
     mcuw, mcuh = hmax * 8, vmax * 8
@@ -290,38 +352,13 @@ def _jpeg_scan(data, pos, n, w, h, comps, qt, ridx):
         mx, my = (mi % nmw) * mcuw, (mi // nmw) * mcuh
         for comp in comps:
             nwb, nhb = max(1, comp["h"]), max(1, comp["v"])
-            sh = max(1, hmax // comp["h"])
-            sv = max(1, vmax // comp["v"])
+            sh, sv = max(1, hmax // comp["h"]), max(1, vmax // comp["v"])
             for j in range(nwb * nhb):
                 block = _decode_block(br, comp, qt)
-                if comp is not y:
-                    continue
-                bx = mx + (j % nwb) * 8 * sh
-                by = my + (j // nwb) * 8 * sv
-                for r in range(8):
-                    y0 = by + r * sv
-                    if y0 >= h:
-                        break
-                    for c in range(8):
-                        x0 = bx + c * sh
-                        if x0 >= w:
-                            break
-                        val = block[r * 8 + c] + 128.0
-                        val = 255.0 if val > 255 else (0.0 if val < 0 else val)
-                        for dy in range(sv):
-                            if y0 + dy >= h:
-                                continue
-                            for dx in range(sh):
-                                if x0 + dx < w:
-                                    plane[(y0 + dy) * w + x0 + dx] = val
+                if comp is y:
+                    _paint_y_block(plane, block, w, h, mx + (j % nwb) * 8 * sh, my + (j // nwb) * 8 * sv, sh, sv)
         if ridx and (mi + 1) % ridx == 0:
-            for comp in comps:
-                comp["pred"] = 0
-            while br.i < n and data[br.i] != 0xFF:
-                br.i += 1
-            if br.i + 1 < n and 0xD0 <= data[br.i + 1] <= 0xD7:
-                br.i += 2
-                br.cur, br.cnt = 0, 0
+            _handle_restart(br, data, n, comps)
     return w, h, plane
 
 
@@ -374,7 +411,7 @@ def solve_slider(challenge):
     ma = sum(vals[i][j] for i, j in idx) / nn
     ca = [(i, j, vals[i][j] - ma) for i, j in idx]
     best, best_x = -2.0, 0
-    for x in range(0, big_w - pw + 1):
+    for x in range(big_w - pw + 1):
         win = [big[(y0 + i) * big_w + x + j] for i, j, _ in ca]
         mb = sum(win) / nn
         cov = va = vb = 0.0
@@ -515,8 +552,8 @@ def _split_columns(grid, w, h):
             continue
         step = width / k
         for part in range(k):
-            pa = a + int(round(part * step))
-            pb = a + int(round((part + 1) * step)) - 1
+            pa = a + round(part * step)
+            pb = a + round((part + 1) * step) - 1
             if pa <= pb:
                 out.append((pa, min(pb, b)))
     return sorted(out)

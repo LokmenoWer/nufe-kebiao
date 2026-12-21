@@ -261,8 +261,9 @@ def test_assistant_removed_in_multiple_mode_and_finish_preserves_continue(uid, m
 
 
 def test_active_sync_endpoints_and_claim_summary(uid):
-    from app.security import create_session
     from fastapi import Response
+
+    from app.security import create_session
 
     future_plan_id = _plan(uid, mode="multiple")
     with db.tx() as c:

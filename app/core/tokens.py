@@ -14,7 +14,7 @@ log = logging.getLogger("kebiao.tokens")
 
 
 def resolve_bearer_token(token: str, request: Request | None = None) -> str:
-    if request is not None and token == "me":
+    if request is not None and token == "me":  # noqa: S105 - route sentinel, not a secret
         auth = request.headers.get("authorization", "")
         if auth.lower().startswith("bearer "):
             return auth[7:].strip()
@@ -175,8 +175,8 @@ def get_user_refresh_log(uid: int, limit: int = 20) -> list[dict[str, Any]]:
 
 def get_user_me_extra(uid: int, signal_cols: str) -> sqlite3.Row | None:
     return db.connect().execute(
-        f"SELECT status, next_refresh_at, enc_ics_token, enc_widget_token, widget_fetch, "
-        f"{signal_cols} FROM users WHERE id=?",  # noqa: S608 - internal constant column list
+        f"SELECT status, next_refresh_at, enc_ics_token, enc_widget_token, widget_fetch, "  # noqa: S608 - constant column list
+        f"{signal_cols} FROM users WHERE id=?",
         (uid,),
     ).fetchone()
 

@@ -19,6 +19,7 @@ import secrets
 import sys
 import threading
 import time
+from typing import ClassVar
 
 from fastapi import Depends, HTTPException, Request, Response
 
@@ -85,8 +86,8 @@ def clear_login_attempts() -> None:
     try:
         with db.tx() as c:
             c.execute("DELETE FROM admin_login_attempts")
-    except Exception:
-        pass
+    except Exception as exc:
+        log.warning("failed to clear admin login attempts: %s", type(exc).__name__)
 
 
 def login_allowed(ip: str, now: float | None = None) -> bool:
@@ -187,8 +188,8 @@ class RingHandler(logging.Handler):
 
     # 不用 getLevelName：它对没注册的级别名返回 "Level XXX" 这类字符串，筛选两侧都得兜底；
     # 也不用 getLevelNamesMapping：3.11 才有，服务器是 3.10。这张表只有真实级别，查不到当 0
-    _LEVELS = {"DEBUG": logging.DEBUG, "INFO": logging.INFO, "WARNING": logging.WARNING,
-               "ERROR": logging.ERROR, "CRITICAL": logging.CRITICAL}
+    _LEVELS: ClassVar[dict[str, int]] = {"DEBUG": logging.DEBUG, "INFO": logging.INFO, "WARNING": logging.WARNING,
+                                         "ERROR": logging.ERROR, "CRITICAL": logging.CRITICAL}
 
     def since(self, after: int, level: str | None, query: str | None, limit: int) -> list[dict]:
         mapping = self._LEVELS
@@ -250,7 +251,7 @@ def schedule(now: float | None = None) -> dict:
         f"""SELECT id, student_id, name, cred_mode, status, fail_count, last_error, last_refresh_at, next_refresh_at,
                    refresh_request_reason, sso_session_only, keepalive_at, sso_touched_at, sso_lost_at,
                    next_class_slots, current_semester_id, widget_token_hash IS NOT NULL AS linked,
-                   {service._WIDGET_COLS}, {service._SIGNAL_COLS} FROM users""").fetchall()
+                   {service._WIDGET_COLS}, {service._SIGNAL_COLS} FROM users""").fetchall()  # noqa: S608 - constant column list
     queue = {uid: score for score, uid in service.candidates(now=now, limit=1_000_000)}
     devices = dict(conn.execute("SELECT user_id, COUNT(*) FROM mobile_devices GROUP BY user_id").fetchall())
     items = []
@@ -299,7 +300,7 @@ def recent_refreshes(limit: int = 60, trigger: str | None = None, failed_only: b
     clause = f"WHERE {' AND '.join(where)}" if where else ""
     rows = db.connect().execute(
         f"""SELECT l.at, l.trigger, l.ok, l.message, u.student_id FROM refresh_log l
-            JOIN users u ON u.id = l.user_id {clause} ORDER BY l.at DESC LIMIT ?""", (*args, limit)).fetchall()
+            JOIN users u ON u.id = l.user_id {clause} ORDER BY l.at DESC LIMIT ?""", (*args, limit)).fetchall()  # noqa: S608 - parameterized clauses
     return [{"at": r["at"], "trigger": r["trigger"], "ok": bool(r["ok"]), "message": r["message"],
              "student": mask_id(r["student_id"])} for r in rows]
 
@@ -308,7 +309,7 @@ def recent_refreshes(limit: int = 60, trigger: str | None = None, failed_only: b
 
 def _phone_stats(conn, now: float) -> dict:
     """手机代抓只统计生成了只读链接的人：没链接的人 widget_fetch 也默认是 1，但根本没有手机来领任务。"""
-    rows = conn.execute(f"SELECT {service._WIDGET_COLS} FROM users WHERE widget_token_hash IS NOT NULL").fetchall()
+    rows = conn.execute(f"SELECT {service._WIDGET_COLS} FROM users WHERE widget_token_hash IS NOT NULL").fetchall()  # noqa: S608 - constant column list
     enabled = [r for r in rows if r["widget_fetch"]]
     return {
         "linked": len(rows), "enabled": len(enabled),
@@ -356,7 +357,7 @@ def overview() -> dict:
         "SELECT trigger, ok, COUNT(*) AS n FROM refresh_log WHERE at >= ? GROUP BY trigger, ok", (since,))}
     db_bytes = sum(os.path.getsize(p) for p in (DB_PATH, DB_PATH + "-wal") if os.path.exists(p))
     if sys.platform != "win32":     # Windows 没有 resource 模块，概况里省略峰值内存的数据返回
-        import resource
+        import resource  # noqa: PLC0415 - unavailable on Windows
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss   # macOS 是字节，Linux 是 KB
     else:
         rss = None
@@ -395,4 +396,4 @@ if __name__ == "__main__":  # python -m app.admin hash
     pw = getpass.getpass("管理员密码：")
     if len(pw) < 12:
         sys.exit("密码至少 12 位")
-    print(f"ADMIN_PASSWORD_HASH={hash_password(pw)}")
+    sys.stdout.write(f"ADMIN_PASSWORD_HASH={hash_password(pw)}\n")

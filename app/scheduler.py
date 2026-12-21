@@ -15,12 +15,13 @@ import time
 
 from . import polite, service
 from .config import REFRESH_BUDGET_RPS, SCHEDULER_TICK
+from .core.state import preserve
 from .polite import UpstreamYield, background_upstream
 
 log = logging.getLogger("kebiao.scheduler")
-_stop: threading.Event = globals().get("_stop") or threading.Event()
-_threads: list[threading.Thread] = globals().get("_threads") if "_threads" in globals() else []
-_thread_lock: threading.Lock = globals().get("_thread_lock") or threading.Lock()
+_stop: threading.Event = preserve(globals(), "_stop", threading.Event)
+_threads: list[threading.Thread] = preserve(globals(), "_threads", list)
+_thread_lock: threading.Lock = preserve(globals(), "_thread_lock", threading.Lock)
 _refresh_wanted: bool = globals().get("_refresh_wanted", False)
 
 REQUESTS_PER_REFRESH = 2.5      # 一次刷新平均打学校几次（课表页 + 打印数据，偶尔加校历 / 续期）
@@ -137,7 +138,7 @@ def _loop() -> None:
                 return
         try:
             service.housekeeping()
-            from . import assist  # assist 依赖本模块（借用后台预算），只能在这里晚导入
+            from . import assist  # noqa: PLC0415 - assist depends on scheduler
             assist.housekeeping()
         except Exception as e:
             log.error("housekeeping failed: %s", type(e).__name__)
@@ -147,19 +148,23 @@ def _loop() -> None:
             log.error("scheduler tick failed: %s", type(e).__name__)
 
 
+def _safe_pump_qr() -> None:
+    try:
+        if service.qr_waiting():
+            service.pump_qr_once()
+    except Exception as e:
+        log.error("qr pump failed: %s", type(e).__name__)
+
+
 def _qr_loop() -> None:
     # 每秒看一次：有人在扫码就向学校查一次状态（实际频率受全站限速约束）
     while not _stop.wait(1.0):
-        try:
-            if service.qr_waiting():
-                service.pump_qr_once()
-        except Exception as e:
-            log.error("qr pump failed: %s", type(e).__name__)
+        _safe_pump_qr()
 
 
 def start(refresh: bool = True) -> None:
     """扫码轮询与抢课调度总是启动；refresh=False 时不跑课表定时刷新。"""
-    from . import course_selection
+    from . import course_selection  # noqa: PLC0415 - avoids circular import
     course_selection.start()
     global _refresh_wanted
     with _thread_lock:
@@ -185,7 +190,7 @@ def alive() -> dict:
 
 
 def stop() -> None:
-    from . import course_selection
+    from . import course_selection  # noqa: PLC0415 - avoids circular import
     course_selection.stop()
     _stop.set()
     with _thread_lock:

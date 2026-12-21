@@ -281,10 +281,9 @@ def outbox(monkeypatch):
 
 
 def _login(client, sid, remember=False, pw=None, keep=False):
-    r = client.post("/api/login", headers=ORIGIN, json={
+    return client.post("/api/login", headers=ORIGIN, json={
         "student_id": sid, "password": pw or PASSWORDS[sid], "remember_password": remember, "agree_terms": True,
         "keep_login": keep})
-    return r
 
 
 def _csrf(client):
@@ -1413,7 +1412,7 @@ def test_timetable_change_email(up, outbox):
     assert len(outbox) == before
     up.course_override, up.room_override = "高数", "B202"
     assert _scheduled("2023001")["ok"] is True
-    to, subject, body = outbox[-1]
+    _to, subject, body = outbox[-1]
     assert len(outbox) == before + 1 and "课表有变动" in subject
     assert "B202" in body and "A101" in body and "周一" in body
     # 关掉“课表变动”提醒后不再发
@@ -1553,7 +1552,7 @@ def test_widget_token_removed_with_account(up):
 
 def _set_week1(monday_iso, monkeypatch=None):
     if monkeypatch is not None:
-        monkeypatch.setattr(service, "semester_overrides", lambda: {})
+        monkeypatch.setattr(service, "semester_overrides", dict)
     with db.tx() as conn:
         conn.execute("""INSERT INTO semesters(semester_id, name, week1_monday) VALUES(161, '2026-2027-1', ?)
                         ON CONFLICT(semester_id) DO UPDATE SET week1_monday=excluded.week1_monday""", (monday_iso,))
@@ -2335,7 +2334,7 @@ def test_mobile_bind_sends_security_mail(up, outbox):
 
 
 def test_widget_feed_poll_after_only_when_delegating(widget_user, up):
-    c, path = widget_user
+    _c, path = widget_user
     assert _keyed_get(path).json()["poll_after"] >= 60
     assert "poll_after" not in TestClient(app).get(path.replace("/widget/", "/mobile/")).json()  # 安卓 App 不代抓
     service.set_widget_fetch(service_uid("2023001"), False)
