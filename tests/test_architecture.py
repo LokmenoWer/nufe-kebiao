@@ -1,9 +1,25 @@
 """Architecture & contract invariants for the nufe-kebiao backend."""
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 from starlette.routing import Route
 
+from app import reloader, vpn
+from app.academic_ops.cache import AcademicError
+from app.core.errors import AppError
+from app.core.state import preserve, preserve_value
 from app.main import app
+from app.mobile_devices import PairError
+from app.notify import EmailError
+from app.proxy_subscription import ProxySubscriptionError
+from app.selection.models import SelectionError
+from app.vpn import VpnError
+
+ROOT = Path(__file__).resolve().parent.parent
 
 EXPECTED_ROUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("/", ("GET",)),
@@ -165,3 +181,83 @@ def _current_routes() -> tuple[tuple[str, tuple[str, ...]], ...]:
 
 def test_route_contract_exact_parity():
     assert _current_routes() == EXPECTED_ROUTES
+
+
+def test_routers_have_no_direct_db_calls():
+    router_dir = ROOT / "app" / "routers"
+    violations: list[str] = []
+    for path in sorted(router_dir.glob("*.py")):
+        if path.name == "__init__.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if isinstance(node.func.value, ast.Name) and node.func.value.id == "db" and node.func.attr in {"connect", "tx"}:
+                    violations.append(f"{path.name}:{node.lineno} calls db.{node.func.attr}()")
+            elif isinstance(node, ast.ImportFrom) and node.module and node.module.endswith("db"):
+                violations.append(f"{path.name}:{node.lineno} imports from {node.module}")
+    assert not violations, f"Direct DB access found in routers: {violations}"
+
+
+def test_main_py_stays_concise():
+    lines = (ROOT / "app" / "main.py").read_text(encoding="utf-8").splitlines()
+    assert len(lines) < 300, f"app/main.py grew to {len(lines)} lines"
+
+
+def test_domain_errors_subclass_app_error():
+    for exc_cls in (AcademicError, VpnError, SelectionError, ProxySubscriptionError, EmailError, PairError):
+        assert issubclass(exc_cls, AppError), f"{exc_cls.__name__} must subclass AppError"
+    err = EmailError("limit", status=429, retry_after=30)
+    assert err.status == 429
+    assert err.headers == {"Retry-After": "30"}
+
+
+def test_preserve_and_preserve_value():
+    ns: dict[str, object] = {}
+    sentinel = object()
+    assert preserve(ns, "x", lambda: sentinel) is sentinel
+    ns["x"] = None
+    assert preserve(ns, "x", lambda: sentinel) is sentinel
+    existing = object()
+    ns["x"] = existing
+    assert preserve(ns, "x", object) is existing
+
+    assert preserve_value(ns, "missing", 42) == 42
+    for falsy in (0, False, None, ""):
+        ns["f"] = falsy
+        assert preserve_value(ns, "f", 99) is falsy
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b'<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><r>&xxe;</r>',
+        b'<!doctype html><r/>',
+        b'<r><!ENTITY a "b"></r>',
+        b'<r><!entity a "b"></r>',
+    ],
+)
+def test_vpn_xml_rejects_doctype_and_entity(payload: bytes):
+    fake_resp = SimpleNamespace(raise_for_status=lambda: None, content=payload)
+    with pytest.raises(vpn.VpnError) as exc_info:
+        vpn._xml(fake_resp)  # type: ignore[arg-type]
+    assert exc_info.value.status == 502
+
+
+def test_vpn_xml_parses_safe_xml():
+    fake_resp = SimpleNamespace(raise_for_status=lambda: None, content=b"<Root><Ok>1</Ok></Root>")
+    elem = vpn._xml(fake_resp)  # type: ignore[arg-type]
+    assert elem.tag == "Root"
+    assert elem.findtext("Ok") == "1"
+
+
+def test_reloader_order_covers_all_app_modules_recursively():
+    order = reloader._RELOAD_ORDER
+    assert len(order) == len(set(order)), "Duplicate module in reloader._RELOAD_ORDER"
+    app_dir = ROOT / "app"
+    expected = {
+        "app." + ".".join(p.relative_to(app_dir).with_suffix("").parts)
+        for p in app_dir.rglob("*.py")
+        if p.name != "__init__.py"
+    } - {"app.cli", "app.reloader"}
+    assert set(order) == expected
