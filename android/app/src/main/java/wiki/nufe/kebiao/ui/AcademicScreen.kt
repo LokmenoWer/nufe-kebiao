@@ -1924,6 +1924,7 @@ private fun PopupMenuOptionRow(label: String, selected: Boolean, onClick: () -> 
 private fun emptyAcademicMessage(
     module: AcademicModule, query: String, classId: Int?,
 ): String = when (module) {
+    AcademicModule.CourseSelection -> "暂无选课批次"
     AcademicModule.Exams -> "暂无考试记录"
     AcademicModule.Grades -> "该学期暂无成绩"
     AcademicModule.Notices -> "暂无教务通知"
