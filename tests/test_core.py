@@ -1294,7 +1294,12 @@ def test_reload_order_covers_every_app_module():
     from pathlib import Path
 
     from app import reloader
-    names = {p.stem for p in Path(reloader.APP_DIR).glob("*.py")} - {"__init__", "cli", "reloader"}
+    root = Path(reloader.APP_DIR)
+    names = {
+        ".".join(p.relative_to(root).with_suffix("").parts)
+        for p in root.rglob("*.py")
+        if "__pycache__" not in p.parts and p.name != "__init__.py"
+    } - {"cli", "reloader"}
     assert names == {m.removeprefix("app.") for m in reloader._RELOAD_ORDER}
 
 

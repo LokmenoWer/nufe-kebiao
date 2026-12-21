@@ -46,6 +46,8 @@ APP_DIR = Path(__file__).resolve().parent
 # 严格按依赖从底层到顶层排列，确保上层模块 reload 时拿到下层已更新的符号
 _RELOAD_ORDER = (
     "app.config",
+    "app.core.errors",
+    "app.core.state",
     "app.crypto",
     "app.db",
     "app.proxy_formats",
@@ -73,6 +75,27 @@ _RELOAD_ORDER = (
     "app.scheduler",
     "app.assist",
     "app.admin",
+    "app.core.tokens",
+    "app.core.http",
+    "app.schemas.auth",
+    "app.schemas.academic",
+    "app.schemas.vpn",
+    "app.schemas.proxy",
+    "app.schemas.selection",
+    "app.schemas.email",
+    "app.schemas.mobile",
+    "app.schemas.admin",
+    "app.routers.public",
+    "app.routers.auth",
+    "app.routers.timetable",
+    "app.routers.academic",
+    "app.routers.vpn",
+    "app.routers.proxy",
+    "app.routers.selection",
+    "app.routers.email",
+    "app.routers.widget",
+    "app.routers.mobile",
+    "app.routers.admin",
     "app.main",
 )
 
@@ -108,8 +131,24 @@ _sighup_installed = False
 _self_hash = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
 
+def _rel_key(path: Path) -> str:
+    try:
+        return path.relative_to(APP_DIR).as_posix()
+    except ValueError:
+        return path.name
+
+
 def _py_files() -> list[Path]:
-    return sorted(p for p in APP_DIR.glob("*.py") if p.is_file() and not p.name.startswith("."))
+    return sorted(
+        (
+            p
+            for p in APP_DIR.rglob("*.py")
+            if p.is_file()
+            and "__pycache__" not in p.parts
+            and not any(part.startswith(".") for part in p.relative_to(APP_DIR).parts)
+        ),
+        key=_rel_key,
+    )
 
 
 def _files_signature() -> tuple:
@@ -119,22 +158,22 @@ def _files_signature() -> tuple:
     for p in (*files, env):
         try:
             st = p.stat()
-            items.append((p.name, st.st_mtime_ns, st.st_size))
+            items.append((_rel_key(p), st.st_mtime_ns, st.st_size))
         except OSError:
             continue
     return tuple(items)
 
 
 def code_version() -> str:
-    """磁盘上 app/*.py 的整体内容哈希（按文件 mtime 缓存）。注意：不代表正在运行的代码，见 status()。"""
+    """磁盘上 app/**/*.py 的整体内容哈希（按文件 mtime 缓存）。注意：不代表正在运行的代码，见 status()。"""
     global _version_cache
     files = _py_files()
-    sig = tuple((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in files)
+    sig = tuple((_rel_key(p), p.stat().st_mtime_ns, p.stat().st_size) for p in files)
     if _version_cache and _version_cache[0] == sig:
         return _version_cache[1]
     h = hashlib.sha256()
     for p in files:
-        h.update(p.name.encode())
+        h.update(_rel_key(p).encode())
         h.update(p.read_bytes())
     ver = "sha-" + h.hexdigest()[:12]
     _version_cache = (sig, ver)
@@ -228,13 +267,42 @@ def _drain_inflight(timeout: float = 2.0) -> None:
             _inflight_cond.wait(rem)
 
 
-def _swap_modules() -> None:
-    importlib.invalidate_caches()  # 否则运行中新增的模块可能因目录缓存而导入失败
+def _snapshot_modules() -> dict[str, dict]:
     snapshots: dict[str, dict] = {}
     for mod_name in _RELOAD_ORDER:
         mod = sys.modules.get(mod_name)
         if mod is not None:
             snapshots[mod_name] = dict(mod.__dict__)
+    return snapshots
+
+
+def _restore_modules(snapshots: dict[str, dict]) -> None:
+    for mod_name, saved_dict in snapshots.items():
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            # 先写回旧值再删多出来的名字：不能先 clear()，否则别的线程正在跑的函数会在空窗里遇到 NameError
+            mod.__dict__.update(saved_dict)
+            for k in [k for k in mod.__dict__ if k not in saved_dict]:
+                del mod.__dict__[k]
+
+
+def _post_reload_init() -> None:
+    from . import admin, db, mailer, scheduler
+
+    admin.install_log_capture()
+    db.init()
+    mailer.start()
+    # 没启动过（如单测里没走 lifespan）或正在关停时 alive() 为空，不在这里拉起线程
+    if scheduler.alive():
+        scheduler.start(refresh=config.SCHEDULER_ENABLED)
+    start_watcher()
+    for hook in list(_post_reload_hooks):
+        hook()
+
+
+def _swap_modules() -> None:
+    importlib.invalidate_caches()  # 否则运行中新增的模块可能因目录缓存而导入失败
+    snapshots = _snapshot_modules()
     _swapping_done.clear()
     _drain_inflight()
     try:
@@ -246,27 +314,9 @@ def _swap_modules() -> None:
                 else:
                     importlib.import_module(mod_name)
         except Exception:
-            for mod_name, saved_dict in snapshots.items():
-                mod = sys.modules.get(mod_name)
-                if mod is not None:
-                    # 先写回旧值再删多出来的名字：不能先 clear()，否则别的线程正在跑的函数会在空窗里遇到 NameError
-                    mod.__dict__.update(saved_dict)
-                    for k in [k for k in mod.__dict__ if k not in saved_dict]:
-                        del mod.__dict__[k]
+            _restore_modules(snapshots)
             raise
-
-        from . import admin, db, mailer, scheduler
-
-        admin.install_log_capture()
-        db.init()
-        mailer.start()
-        # 没启动过（如单测里没走 lifespan）或正在关停时 alive() 为空，不在这里拉起线程
-        if scheduler.alive():
-            scheduler.start(refresh=config.SCHEDULER_ENABLED)
-        start_watcher()
-
-        for hook in list(_post_reload_hooks):
-            hook()
+        _post_reload_init()
     finally:
         _swapping_done.set()
 

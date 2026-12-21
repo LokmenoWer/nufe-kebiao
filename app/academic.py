@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 import requests
 
 from . import course_selection, crypto, db, jwxt, vpn
+from .core.errors import AppError
 
 JW_BASE = "https://jwxt.nufe.edu.cn"
 MAX_HTML_BYTES = 8 * 1024 * 1024
@@ -27,10 +28,11 @@ CACHE_KINDS = {
 }
 
 
-class AcademicError(Exception):
+class AcademicError(AppError):
+    default_status = 502
+
     def __init__(self, message: str, status: int = 502):
-        super().__init__(message)
-        self.status = status
+        super().__init__(message, status=status)
 
 
 def _session(uid: int):

@@ -16,6 +16,7 @@ from io import BytesIO
 from urllib.parse import quote, unquote, urljoin, urlparse
 
 from . import crypto, db
+from .core.errors import AppError
 from .config import (
     CAMPUS_PROXY_CIDRS,
     CAMPUS_PROXY_DOMAINS,
@@ -35,10 +36,11 @@ _locks: dict[str, threading.Lock] = globals().get("_locks") if "_locks" in globa
 _locks_guard = globals().get("_locks_guard") or threading.Lock()
 
 
-class ProxySubscriptionError(ValueError):
+class ProxySubscriptionError(AppError, ValueError):
+    default_status = 400
+
     def __init__(self, message: str, status: int = 400):
-        super().__init__(message)
-        self.status = status
+        super().__init__(message, status=status)
 
 
 def _hash(value: str) -> str:

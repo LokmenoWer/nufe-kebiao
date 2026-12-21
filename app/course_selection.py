@@ -15,7 +15,8 @@ from zoneinfo import ZoneInfo
 import requests
 
 from . import crypto, db, jwxt, service, vpn
-from .polite import PoliteSession, USER_AGENT, dump_cookies, load_cookies
+from .core.errors import AppError
+from .polite import USER_AGENT, PoliteSession, dump_cookies, load_cookies
 
 log = logging.getLogger("kebiao.course_selection")
 
@@ -34,10 +35,11 @@ WORKERS = 4
 TZ = ZoneInfo("Asia/Shanghai")
 
 
-class SelectionError(Exception):
+class SelectionError(AppError):
+    default_status = 400
+
     def __init__(self, message: str, status: int = 400, retryable: bool = False):
-        super().__init__(message)
-        self.status = status
+        super().__init__(message, status=status)
         self.retryable = retryable
 
 

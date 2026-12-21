@@ -145,13 +145,20 @@ EXPECTED_ROUTES: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 
+def _iter_routes(routes):
+    for r in routes:
+        if isinstance(r, Route):
+            yield r
+        elif hasattr(r, "original_router"):
+            yield from _iter_routes(r.original_router.routes)
+
+
 def _current_routes() -> tuple[tuple[str, tuple[str, ...]], ...]:
     target = getattr(app, "_target", app)
     return tuple(
         sorted(
             (r.path, tuple(sorted(m for m in (r.methods or set()) if m != "HEAD")))
-            for r in target.routes
-            if isinstance(r, Route)
+            for r in _iter_routes(target.routes)
         )
     )
 

@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat,
 
 from . import crypto, db
 from .config import MOBILE_LEGACY_SIGNATURE
+from .core.errors import AppError
 
 PAIR_TTL = 600        # 秒：配对码有效期
 SIG_SKEW = 300        # 秒：签名时间戳允许的误差
@@ -27,8 +28,10 @@ MAX_DEVICES = 5
 NAME_MAX = 64
 
 
-class PairError(Exception):
+class PairError(AppError):
     """配对失败；消息直接给用户看。"""
+
+    default_status = 400
 
 
 class AuthError(Exception):

@@ -13,6 +13,8 @@ import requests
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from . import crypto, db, vpn_tunnel
+from .core.errors import AppError
+from .core.state import preserve
 from .polite import PoliteSession, dump_cookies, load_cookies
 
 log = logging.getLogger("kebiao.vpn")
@@ -43,14 +45,15 @@ class PendingVpnLogin:
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
-_pending: dict[str, PendingVpnLogin] = globals().get("_pending") if "_pending" in globals() else {}
-_pending_lock: threading.RLock = globals().get("_pending_lock") or threading.RLock()
+_pending: dict[str, PendingVpnLogin] = preserve(globals(), "_pending", dict)
+_pending_lock: threading.RLock = preserve(globals(), "_pending_lock", threading.RLock)
 
 
-class VpnError(Exception):
+class VpnError(AppError):
+    default_status = 400
+
     def __init__(self, message: str, status: int = 400):
-        super().__init__(message)
-        self.status = status
+        super().__init__(message, status=status)
 
 
 def _xml(response: requests.Response) -> ET.Element:

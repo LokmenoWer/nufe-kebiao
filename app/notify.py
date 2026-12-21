@@ -16,6 +16,7 @@ import secrets
 
 from . import crypto, db, email_templates, mailer
 from .config import APP_SECRET_KEY, MAIL_ENABLED, PUBLIC_BASE_URL
+from .core.errors import AppError
 from .security import RateLimiter
 
 log = logging.getLogger("kebiao.notify")
@@ -37,11 +38,11 @@ _FOOTER = (
 )
 
 
-class EmailError(Exception):
+class EmailError(AppError):
+    default_status = 400
+
     def __init__(self, message: str, status: int = 400, retry_after: int | None = None):
-        super().__init__(message)
-        self.status = status
-        self.retry_after = retry_after
+        super().__init__(message, status=status, retry_after=retry_after)
 
 
 def normalize_email(raw: str) -> str:
