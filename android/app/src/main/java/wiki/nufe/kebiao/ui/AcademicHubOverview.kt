@@ -20,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -85,6 +86,8 @@ import wiki.nufe.kebiao.data.ProgramSummary
 import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.data.SelectionPlan
 import wiki.nufe.kebiao.data.SelectionTurn
+import wiki.nufe.kebiao.data.cleanTurnTitle
+import wiki.nufe.kebiao.data.formatCompactTurnTime
 import wiki.nufe.kebiao.data.TimetableParser
 import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.widget.parseColor
@@ -1294,6 +1297,9 @@ private fun SelectionHeroCard(
     onClickAll: () -> Unit,
     onClickTurn: (Int) -> Unit,
 ) {
+    val nowSec = System.currentTimeMillis() / 1000.0
+    val hasFailureOnly = openTurns.isEmpty() && plans.isNotEmpty() && plans.all { it.status == "failed" }
+    val badgeColor = if (hasFailureOnly) WarmOrange else SuccessGreen
     val badgeText = when {
         plans.any { it.status in setOf("running", "monitoring") } -> "执行中"
         plans.isNotEmpty() -> "${plans.size} 个计划"
@@ -1312,7 +1318,7 @@ private fun SelectionHeroCard(
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Spacer(Modifier.width(8.dp))
-            Tag(badgeText, MaterialTheme.colorScheme.primary)
+            Tag(badgeText, badgeColor)
             Spacer(Modifier.weight(1f))
             Text(
                 "全部 ›",
@@ -1332,65 +1338,100 @@ private fun SelectionHeroCard(
             openTurns.filter { it.id !in planTurnIds }.forEach { add(null to it) }
         }.take(2)
         rows.forEachIndexed { idx, (plan, turn) ->
-            if (idx > 0) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 8.dp),
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
-                )
-            }
-            if (plan != null) {
-                val firstLesson = plan.lessons.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+            if (idx > 0) Spacer(Modifier.height(8.dp))
+            val accent = if (plan?.status == "failed") WarmOrange else SuccessGreen
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable {
+                        val targetId = plan?.turnId ?: turn?.id ?: return@clickable
+                        onClickTurn(targetId)
+                    },
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onClickTurn(plan.turnId) }
-                        .padding(vertical = 4.dp),
+                        .height(IntrinsicSize.Min)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(plan.turnName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (firstLesson != null) {
-                            Spacer(Modifier.height(2.dp))
-                            Text("第一志愿：$firstLesson", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        when (plan.status) {
-                            "running" -> "抢课中"
-                            "monitoring" -> "监控中"
-                            "success" -> "已成功"
-                            "failed" -> "待重试"
-                            else -> "待执行"
-                        },
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (plan.status == "failed") WarmOrange else MaterialTheme.colorScheme.primary,
+                    Box(
+                        Modifier
+                            .width(3.dp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(50))
+                            .background(accent),
                     )
-                }
-            } else if (turn != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onClickTurn(turn.id) }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(turn.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.width(10.dp))
+                    if (plan != null) {
+                        val inProgress = plan.startAt > 0.0 && nowSec >= plan.startAt && (plan.endAt <= 0.0 || nowSec <= plan.endAt)
+                        val firstLesson = plan.lessons.firstOrNull()?.displayTitle?.takeIf { it.isNotBlank() }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                cleanTurnTitle(plan.turnName),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                when {
+                                    inProgress && plan.status == "scheduled" -> "进行中 · 可立即提交"
+                                    firstLesson != null -> "第一志愿：$firstLesson"
+                                    else -> formatCompactTurnTime(plan.startAt, plan.endAt, "", nowSec)
+                                },
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
                         Text(
-                            turn.startText.ifBlank { "点击查看开放时间" } + " · 限选 ${turn.limitCount} 门",
+                            when {
+                                plan.status == "running" -> "抢课中"
+                                plan.status == "monitoring" -> "监控中"
+                                plan.status == "success" -> "已成功"
+                                plan.status == "failed" -> "待重试"
+                                inProgress && plan.status == "scheduled" -> "待提交"
+                                else -> "待执行"
+                            },
                             fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.Medium,
+                            color = if (plan.status == "failed" || (inProgress && plan.status == "scheduled")) WarmOrange else SuccessGreen,
+                        )
+                    } else if (turn != null) {
+                        val inProgress = turn.startAt > 0.0 && nowSec >= turn.startAt && (turn.endAt <= 0.0 || nowSec <= turn.endAt)
+                        val compact = formatCompactTurnTime(turn.startAt, turn.endAt, turn.startText, nowSec)
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                cleanTurnTitle(turn.name),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                (if (inProgress) "进行中 · $compact" else compact) + " · 限选 ${turn.limitCount} 门",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (inProgress) "立即选课" else "去设志愿",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = SuccessGreen,
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text("去设志愿", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
