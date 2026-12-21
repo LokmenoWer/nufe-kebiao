@@ -1,6 +1,41 @@
 package wiki.nufe.kebiao.data
 
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import org.json.JSONObject
+
+private val SELECTION_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
+private val SELECTION_HM_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+private val SELECTION_MDHM_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+private val SEMESTER_PREFIX_RE = Regex("^\\d{4}-\\d{4}-\\d+\\s*")
+private val GENERIC_LESSON_NAMES = setOf("全校", "仙林", "福建路", "桥头")
+
+internal fun cleanTurnTitle(raw: String): String =
+    raw.replace(SEMESTER_PREFIX_RE, "").trim().ifBlank { raw.trim() }
+
+internal fun formatCompactTurnTime(
+    startAt: Double,
+    endAt: Double,
+    startText: String,
+    nowSec: Double = System.currentTimeMillis() / 1000.0,
+): String {
+    fun shortDate(ts: Double): String {
+        val target = Instant.ofEpochMilli((ts * 1000.0).toLong()).atZone(SELECTION_ZONE)
+        val today = Instant.ofEpochMilli((nowSec * 1000.0).toLong()).atZone(SELECTION_ZONE).toLocalDate()
+        return when (target.toLocalDate()) {
+            today -> "今天 ${target.format(SELECTION_HM_FMT)}"
+            today.plusDays(1) -> "明日 ${target.format(SELECTION_HM_FMT)}"
+            else -> target.format(SELECTION_MDHM_FMT)
+        }
+    }
+    return when {
+        endAt > 0.0 && nowSec > endAt -> "已结束"
+        startAt > 0.0 && nowSec >= startAt -> if (endAt > 0.0) "${shortDate(endAt)} 截止" else "进行中"
+        startAt > 0.0 -> "${shortDate(startAt)} 开抢"
+        else -> startText.ifBlank { "时间待定" }
+    }
+}
 
 private fun JSONObject.optText(key: String): String = if (isNull(key)) "" else optString(key)
 
@@ -52,6 +87,28 @@ data class SelectionLesson(
     val selectedCount: Int? = null,
     val selected: Boolean,
 ) {
+    val displayTitle: String
+        get() = if (
+            courseName.isNotBlank() && (
+                name.isBlank() ||
+                    name == courseName ||
+                    name in GENERIC_LESSON_NAMES ||
+                    name.startsWith("全校") ||
+                    name.endsWith("班")
+                )
+        ) {
+            courseName
+        } else {
+            name.ifBlank { courseName }
+        }
+
+    val displaySubtitle: String
+        get() = when {
+            displayTitle != courseName && courseName.isNotBlank() -> courseName
+            displayTitle != name && name.isNotBlank() -> name
+            else -> ""
+        }
+
     companion object {
         fun parse(raw: JSONObject) = SelectionLesson(
             id = raw.getInt("id"),

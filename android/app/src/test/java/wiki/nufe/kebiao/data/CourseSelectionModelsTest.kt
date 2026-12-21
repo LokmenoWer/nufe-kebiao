@@ -189,4 +189,27 @@ class CourseSelectionModelsTest {
         assertEquals(listOf(SelectionTab("plan", "方案内"), SelectionTab("public", "公选")), catalog.tabs)
         assertEquals(38, catalog.lessons.single().selectedCount)
     }
+
+    @Test fun displayTitleAndCompactTurnHelpers() {
+        val generic = SelectionLesson(
+            id = 1, code = "C1", name = "全校", courseName = "改革开放史",
+            teachers = emptyList(), time = "", campus = "仙林校区", limitCount = 100, selected = false,
+        )
+        assertEquals("改革开放史", generic.displayTitle)
+        assertEquals("全校", generic.displaySubtitle)
+
+        val sport = SelectionLesson(
+            id = 2, code = "S1", name = "瑜伽2", courseName = "体育2",
+            teachers = emptyList(), time = "", campus = "仙林校区", limitCount = 34, selected = false,
+        )
+        assertEquals("瑜伽2", sport.displayTitle)
+        assertEquals("体育2", sport.displaySubtitle)
+
+        assertEquals("四史课选课", cleanTurnTitle("2026-2027-2 四史课选课"))
+
+        val now = 1797834000.0
+        assertEquals("已结束", formatCompactTurnTime(now - 7200, now - 3600, "old", now))
+        assertTrue(formatCompactTurnTime(now - 3600, now + 86400, "running", now).endsWith("截止"))
+        assertTrue(formatCompactTurnTime(now + 3600, now + 86400, "upcoming", now).endsWith("开抢"))
+    }
 }
