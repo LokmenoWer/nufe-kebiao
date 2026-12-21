@@ -456,6 +456,11 @@ internal fun AcademicScreen(
                     enteredFromOverview = true
                     activeModule = mod
                 },
+                onOpenSelectionTurn = { turnId ->
+                    initialSelectionTurnId = turnId
+                    enteredFromOverview = true
+                    activeModule = AcademicModule.CourseSelection
+                },
                 onOpenRoomsWithPreset = { c, d, u ->
                     campus = c
                     date = d

@@ -78,8 +78,12 @@ import wiki.nufe.kebiao.data.AcademicClient
 import wiki.nufe.kebiao.data.AcademicEntry
 import wiki.nufe.kebiao.data.AcademicHubCache
 import wiki.nufe.kebiao.data.AcademicResult
+import wiki.nufe.kebiao.data.CourseSelectionClient
+import wiki.nufe.kebiao.data.Hosting
 import wiki.nufe.kebiao.data.ProgramSummary
 import wiki.nufe.kebiao.data.Repository
+import wiki.nufe.kebiao.data.SelectionPlan
+import wiki.nufe.kebiao.data.SelectionTurn
 import wiki.nufe.kebiao.data.TimetableParser
 import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.widget.parseColor
@@ -162,7 +166,7 @@ internal fun gradeBarFraction(entry: AcademicEntry): Float {
     }
 }
 
-internal enum class HubPriorityCard { Exams, RecentGrades, FreeRooms }
+internal enum class HubPriorityCard { Selection, Exams, RecentGrades, FreeRooms }
 
 internal const val TTL_ROOMS_MS = 5 * 60_000L
 
@@ -177,7 +181,9 @@ internal fun recentCurrentSemesterGrades(gradesResult: AcademicResult?): List<Ac
 internal fun resolveHubCardOrder(
     upcomingExams: List<AcademicEntry>,
     recentGrades: List<AcademicEntry>,
+    hasSelectionActivity: Boolean = false,
 ): List<HubPriorityCard> = buildList {
+    if (hasSelectionActivity) add(HubPriorityCard.Selection)
     if (upcomingExams.isNotEmpty()) add(HubPriorityCard.Exams)
     if (recentGrades.isNotEmpty()) add(HubPriorityCard.RecentGrades)
     add(HubPriorityCard.FreeRooms)
@@ -187,6 +193,7 @@ internal fun resolveHubCardOrder(
 internal fun AcademicHubOverview(
     repo: Repository,
     onOpenModule: (AcademicModule) -> Unit,
+    onOpenSelectionTurn: (Int?) -> Unit = { onOpenModule(AcademicModule.CourseSelection) },
     onOpenRoomsWithPreset: (campus: Int, date: String, units: String) -> Unit,
     onClickExam: (AcademicEntry, Color) -> Unit,
     onClickGrade: (AcademicEntry, Color) -> Unit,
@@ -198,6 +205,10 @@ internal fun AcademicHubOverview(
         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
     }
 
+    val hosted = remember { Hosting.state(context).hosted }
+    var selectionOverview by remember(hosted) {
+        mutableStateOf(if (hosted) CourseSelectionClient.cachedOverview else null)
+    }
     val initialSnap = remember { AcademicHubCache.peek() }
     var hub by remember { mutableStateOf(initialSnap ?: AcademicHubCache.Snapshot()) }
     var refreshing by remember { mutableStateOf(false) }
@@ -238,11 +249,19 @@ internal fun AcademicHubOverview(
                     val noticesJob = if (needNotices) async {
                         runCatching { repo.academicClient().notices() }.getOrNull()
                     } else null
+                    val selectionJob = if (hosted && (force || CourseSelectionClient.cachedOverview == null)) async {
+                        runCatching { CourseSelectionClient.overview(context) }.getOrNull()
+                    } else null
 
                     val newExams = examsJob?.await()
                     val newProgram = programJob?.await()
                     val newGrades = gradesJob?.await()
                     val newNotices = noticesJob?.await()
+                    val newSelection = selectionJob?.await()
+                    if (newSelection != null) {
+                        CourseSelectionClient.cachedOverview = newSelection
+                        withContext(Dispatchers.Main) { selectionOverview = newSelection }
+                    }
                     val ts = System.currentTimeMillis()
                     if (newExams != null || newProgram != null || newGrades != null || newNotices != null) {
                         val updated = AcademicHubCache.update(context) { cur ->
@@ -277,8 +296,20 @@ internal fun AcademicHubOverview(
     val recentGrades = remember(hub.grades) {
         recentCurrentSemesterGrades(hub.grades?.result)
     }
-    val priorityCards = remember(upcomingExams, recentGrades) {
-        resolveHubCardOrder(upcomingExams, recentGrades)
+    val nowSec = System.currentTimeMillis() / 1000.0
+    val activeSelectionPlans = remember(selectionOverview) {
+        selectionOverview?.plans.orEmpty().filterNot { it.status == "cancelled" }
+    }
+    val openSelectionTurns = remember(selectionOverview) {
+        selectionOverview?.turns.orEmpty().filter { it.endAt == 0.0 || it.endAt >= nowSec }
+    }
+    val hasSelectionActivity = hosted && (openSelectionTurns.isNotEmpty() || activeSelectionPlans.isNotEmpty())
+    val priorityCards = remember(hasSelectionActivity, upcomingExams, recentGrades) {
+        resolveHubCardOrder(
+            upcomingExams = upcomingExams,
+            recentGrades = recentGrades,
+            hasSelectionActivity = hasSelectionActivity,
+        )
     }
 
     LaunchedEffect(roomCampus, roomPreset, roomsRefreshNonce) {
@@ -365,7 +396,29 @@ internal fun AcademicHubOverview(
         )
         Spacer(Modifier.height(14.dp))
 
-        // 2. 并列优先级卡片区（优先级：考试 > 近期成绩 > 空教室；空教室始终保留，不再被同位置取代）
+        // 2. 并列优先级卡片区（优先级：选课 > 考试 > 近期成绩 > 空教室；无选课时完全隐藏不占位）
+        AnimatedVisibility(
+            visible = HubPriorityCard.Selection in priorityCards,
+            enter = fadeIn(tween(200)) + expandVertically(tween(240)),
+            exit = fadeOut(tween(150)) + shrinkVertically(tween(200)),
+        ) {
+            Column {
+                SelectionHeroCard(
+                    plans = activeSelectionPlans,
+                    openTurns = openSelectionTurns,
+                    onClickAll = {
+                        haptic()
+                        onOpenSelectionTurn(null)
+                    },
+                    onClickTurn = { turnId ->
+                        haptic()
+                        onOpenSelectionTurn(turnId)
+                    },
+                )
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+
         AnimatedVisibility(
             visible = HubPriorityCard.Exams in priorityCards,
             enter = fadeIn(tween(200)) + expandVertically(tween(240)),
@@ -461,6 +514,7 @@ internal fun AcademicHubOverview(
         // 4. 其余学业工具（2 列紧凑宫格，顺序固定不跳动）
         val secondaryModules = remember {
             listOf(
+                AcademicModule.CourseSelection,
                 AcademicModule.Exams,
                 AcademicModule.Lessons,
                 AcademicModule.Classes,
@@ -489,6 +543,11 @@ internal fun AcademicHubOverview(
                     pair.forEach { mod ->
                         val accent = parseColor(toolColors[mod.label] ?: "#4b63e0")
                         val sub = when (mod) {
+                            AcademicModule.CourseSelection -> when {
+                                !hosted -> "需开启托管"
+                                openSelectionTurns.isNotEmpty() -> "${openSelectionTurns.size} 个批次开放"
+                                else -> "自动选课助手"
+                            }
                             AcademicModule.Exams -> "待考 ${upcomingExams.size} 场"
                             AcademicModule.Rooms -> "自习教室查询"
                             AcademicModule.Lessons -> "全校课程检索"
@@ -1223,6 +1282,116 @@ private fun RecentGradesCard(
                     .clickable(onClick = onClickAll)
                     .padding(vertical = 2.dp),
             )
+        }
+    }
+}
+
+@Composable
+private fun SelectionHeroCard(
+    plans: List<SelectionPlan>,
+    openTurns: List<SelectionTurn>,
+    onClickAll: () -> Unit,
+    onClickTurn: (Int) -> Unit,
+) {
+    val badgeText = when {
+        plans.any { it.status in setOf("running", "monitoring") } -> "执行中"
+        plans.isNotEmpty() -> "${plans.size} 个计划"
+        openTurns.isNotEmpty() -> "${openTurns.size} 个批次开放"
+        else -> "进行中"
+    }
+    SectionCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "选课安排",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.width(8.dp))
+            Tag(badgeText, MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.weight(1f))
+            Text(
+                "全部 ›",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onClickAll)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        val planTurnIds = plans.map { it.turnId }.toSet()
+        val rows = buildList {
+            plans.forEach { add(it to null) }
+            openTurns.filter { it.id !in planTurnIds }.forEach { add(null to it) }
+        }.take(2)
+        rows.forEachIndexed { idx, (plan, turn) ->
+            if (idx > 0) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                )
+            }
+            if (plan != null) {
+                val firstLesson = plan.lessons.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onClickTurn(plan.turnId) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(plan.turnName, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (firstLesson != null) {
+                            Spacer(Modifier.height(2.dp))
+                            Text("第一志愿：$firstLesson", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        when (plan.status) {
+                            "running" -> "抢课中"
+                            "monitoring" -> "监控中"
+                            "success" -> "已成功"
+                            "failed" -> "待重试"
+                            else -> "待执行"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (plan.status == "failed") WarmOrange else MaterialTheme.colorScheme.primary,
+                    )
+                }
+            } else if (turn != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onClickTurn(turn.id) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(turn.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            turn.startText.ifBlank { "点击查看开放时间" } + " · 限选 ${turn.limitCount} 门",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text("去设志愿", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
+                }
+            }
         }
     }
 }
