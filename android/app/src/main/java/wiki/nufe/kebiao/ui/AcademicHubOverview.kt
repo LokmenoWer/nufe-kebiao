@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -209,10 +210,9 @@ internal fun AcademicHubOverview(
         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
     }
 
-    val hosted = remember { Hosting.state(context).hosted }
-    var selectionOverview by remember(hosted) {
-        mutableStateOf(if (hosted) CourseSelectionClient.cachedOverview else null)
-    }
+    var selectionOverview by remember { mutableStateOf(CourseSelectionClient.cachedOverview) }
+    var selectionLoading by remember { mutableStateOf(false) }
+    var selectionRefreshNonce by remember { mutableIntStateOf(0) }
     val initialSnap = remember { AcademicHubCache.peek() }
     var hub by remember { mutableStateOf(initialSnap ?: AcademicHubCache.Snapshot()) }
     var refreshing by remember { mutableStateOf(false) }
@@ -226,7 +226,10 @@ internal fun AcademicHubOverview(
     var roomsLoading by remember { mutableStateOf(false) }
 
     suspend fun refreshHub(force: Boolean) {
-        if (force) roomsRefreshNonce++
+        if (force) {
+            roomsRefreshNonce++
+            selectionRefreshNonce++
+        }
         try {
             val loadedDisk = AcademicHubCache.peek()
                 ?: withContext(Dispatchers.IO) { AcademicHubCache.load(context) }
@@ -253,19 +256,11 @@ internal fun AcademicHubOverview(
                     val noticesJob = if (needNotices) async {
                         runCatching { repo.academicClient().notices() }.getOrNull()
                     } else null
-                    val selectionJob = if (hosted && (force || CourseSelectionClient.cachedOverview == null)) async {
-                        runCatching { CourseSelectionClient.overview(context) }.getOrNull()
-                    } else null
 
                     val newExams = examsJob?.await()
                     val newProgram = programJob?.await()
                     val newGrades = gradesJob?.await()
                     val newNotices = noticesJob?.await()
-                    val newSelection = selectionJob?.await()
-                    if (newSelection != null) {
-                        CourseSelectionClient.cachedOverview = newSelection
-                        withContext(Dispatchers.Main) { selectionOverview = newSelection }
-                    }
                     val ts = System.currentTimeMillis()
                     if (newExams != null || newProgram != null || newGrades != null || newNotices != null) {
                         val updated = AcademicHubCache.update(context) { cur ->
@@ -292,6 +287,26 @@ internal fun AcademicHubOverview(
         refreshHub(force = false)
     }
 
+    LaunchedEffect(selectionRefreshNonce) {
+        if (selectionRefreshNonce == 0 && selectionOverview == null) {
+            val disk = withContext(Dispatchers.IO) { CourseSelectionClient.loadDiskOverview(context) }
+            if (disk != null) selectionOverview = disk
+        }
+        val shouldFetch = selectionRefreshNonce > 0 || !CourseSelectionClient.isOverviewFresh()
+        if (!shouldFetch) return@LaunchedEffect
+        selectionLoading = true
+        try {
+            val fetched = withContext(Dispatchers.IO) {
+                runCatching { CourseSelectionClient.overview(context) }.getOrNull()
+            }
+            if (fetched != null) {
+                selectionOverview = fetched
+            }
+        } finally {
+            selectionLoading = false
+        }
+    }
+
     val upcomingExams = remember(hub.exams) {
         hub.exams?.result?.items.orEmpty()
             .filterNot { it.finished }
@@ -307,7 +322,7 @@ internal fun AcademicHubOverview(
     val openSelectionTurns = remember(selectionOverview) {
         selectionOverview?.turns.orEmpty().filter { it.endAt == 0.0 || it.endAt >= nowSec }
     }
-    val hasSelectionActivity = hosted && (openSelectionTurns.isNotEmpty() || activeSelectionPlans.isNotEmpty())
+    val hasSelectionActivity = openSelectionTurns.isNotEmpty() || activeSelectionPlans.isNotEmpty()
     val priorityCards = remember(hasSelectionActivity, upcomingExams, recentGrades) {
         resolveHubCardOrder(
             upcomingExams = upcomingExams,
@@ -376,9 +391,9 @@ internal fun AcademicHubOverview(
                     haptic()
                     scope.launch { refreshHub(force = true) }
                 },
-                enabled = !refreshing,
+                enabled = !refreshing && !selectionLoading,
             ) {
-                Text(if (refreshing) "刷新中…" else "刷新")
+                Text(if (refreshing || selectionLoading) "同步中…" else "刷新")
             }
         }
         Spacer(Modifier.height(4.dp))
@@ -387,6 +402,21 @@ internal fun AcademicHubOverview(
             fontSize = 15.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        AnimatedVisibility(
+            visible = refreshing || selectionLoading,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(180)),
+        ) {
+            Column {
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .clip(RoundedCornerShape(50)),
+                )
+            }
+        }
         Spacer(Modifier.height(18.dp))
 
         // 1. Hero 可视化卡：毕业学分环形仪表盘
@@ -548,9 +578,9 @@ internal fun AcademicHubOverview(
                         val accent = parseColor(toolColors[mod.label] ?: "#4b63e0")
                         val sub = when (mod) {
                             AcademicModule.CourseSelection -> when {
-                                !hosted -> "需开启托管"
+                                selectionLoading && selectionOverview == null -> "正在查询批次…"
                                 openSelectionTurns.isNotEmpty() -> "${openSelectionTurns.size} 个批次开放"
-                                else -> "自动选课助手"
+                                else -> "查看选课与代抢"
                             }
                             AcademicModule.Exams -> "待考 ${upcomingExams.size} 场"
                             AcademicModule.Rooms -> "自习教室查询"
