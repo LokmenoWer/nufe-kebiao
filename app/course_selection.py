@@ -229,16 +229,43 @@ def turns(uid: int) -> dict:
     return {"students": students, "turns": items, "plans": plans(uid), "server_time": db.now()}
 
 
-def _lesson(raw: dict, selected: set[int]) -> dict | None:
-    if not isinstance(raw.get("id"), int):
+def _int_id(value) -> int | None:
+    if isinstance(value, bool):
         return None
-    groups = [g for g in raw.get("scheduleGroups") or [] if isinstance(g, dict) and isinstance(g.get("id"), int)]
-    default = next((g for g in groups if g.get("default")), groups[0] if groups else None)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit():
+            return int(text)
+    return None
+
+
+def _lesson(raw: dict, selected: set[int]) -> dict | None:
+    lesson_id = _int_id(raw.get("id"))
+    if lesson_id is None:
+        return None
+    groups = []
+    for g in raw.get("scheduleGroups") or []:
+        if not isinstance(g, dict):
+            continue
+        gid = _int_id(g.get("id"))
+        if gid is not None:
+            groups.append({"id": gid, "no": g.get("no"), "default": bool(g.get("default"))})
+    non_default = [g for g in groups if not g["default"]]
+    if len(groups) > 1 and len(non_default) == 1:
+        schedule_group_id = non_default[0]["id"]
+    elif groups:
+        default = next((g for g in groups if g["default"]), groups[0])
+        schedule_group_id = default["id"]
+    else:
+        schedule_group_id = _int_id(raw.get("scheduleGroupAssoc"))
     course = raw.get("course") or {}
     minor = raw.get("minorCourse") or {}
     campus = raw.get("campus") or {}
     return {
-        "id": raw["id"],
+        "id": lesson_id,
+        "course_id": _int_id(course.get("id")),
         "code": str(raw.get("code") or ""),
         "name": str(minor.get("nameZh") or raw.get("nameZh") or course.get("nameZh") or ""),
         "course_name": str(course.get("nameZh") or ""),
@@ -248,48 +275,382 @@ def _lesson(raw: dict, selected: set[int]) -> dict | None:
         "limit_count": raw.get("limitCount"),
         "selected_count": None,
         "credits": course.get("credits"),
-        "schedule_group_id": default.get("id") if default else None,
-        "schedule_groups": [{"id": g["id"], "no": g.get("no"), "default": bool(g.get("default"))} for g in groups],
+        "schedule_group_id": schedule_group_id,
+        "schedule_groups": groups,
         "course_pack": raw.get("coursePackAssoc"),
-        "selected": raw["id"] in selected,
+        "selected": lesson_id in selected,
     }
 
 
-def _lessons(session: PoliteSession, token: str, student_id: int, turn_id: int) -> dict:
+def _turn_tabs(options: dict) -> list[dict]:
+    turn_tab = (options.get("turn") or {}).get("turnTab") or {}
+    if not isinstance(turn_tab, dict):
+        return []
+    tabs = []
+    if turn_tab.get("showPlanTab"):
+        tabs.append({"id": "plan", "label": str(turn_tab.get("planTabName") or "方案内课程")})
+    if turn_tab.get("showPublicCourseTab"):
+        tabs.append({"id": "public", "label": str(turn_tab.get("publicCourseTabName") or "公选课")})
+    if turn_tab.get("showRetakeTab"):
+        tabs.append({"id": "retake", "label": str(turn_tab.get("retakeTabName") or "重修课程")})
+    if turn_tab.get("showAcrossMajorTab"):
+        tabs.append({"id": "cross", "label": str(turn_tab.get("acrossMajorTabName") or "跨专业课程")})
+    if turn_tab.get("showAllCourseTab"):
+        tabs.append({"id": "all", "label": "全部课程"})
+    return tabs
+
+
+def _query_lessons_raw(session: PoliteSession, token: str, student_id: int, turn_id: int, semester_id: int, *,
+                       ids: list[int] | None = None, flag: str | None = None, campus_id: int | None = None,
+                       in_program: bool | None = None, program_id: int | None = None,
+                       page_size: int = MAX_LESSONS) -> tuple[list[dict], int]:
+    base_payload: dict = {
+        "turnId": turn_id,
+        "studentId": student_id,
+        "semesterId": semester_id,
+        "pageNo": 1,
+        "pageSize": page_size,
+        "canSelect": 1,
+    }
+    if flag is not None:
+        base_payload["flag"] = flag
+    if campus_id is not None:
+        base_payload["campusId"] = campus_id
+    if in_program is not None:
+        base_payload["inProgram"] = in_program
+    if program_id is not None:
+        base_payload["programId"] = program_id
+
+    if ids is not None:
+        unique_ids = list(dict.fromkeys(ids))
+        if not unique_ids:
+            return [], 0
+        raw_items: list[dict] = []
+        seen: set[int] = set()
+        total = 0
+        for offset in range(0, len(unique_ids), MAX_LESSONS):
+            batch = unique_ids[offset:offset + MAX_LESSONS]
+            payload = {**base_payload, "ids": batch}
+            data = _api(session, token, "POST", f"/query-lesson/{student_id}/{turn_id}", payload=payload) or {}
+            batch_lessons = [item for item in data.get("lessons") or [] if isinstance(item, dict)]
+            for item in batch_lessons:
+                lid = _int_id(item.get("id"))
+                if lid is None or lid in seen:
+                    continue
+                seen.add(lid)
+                raw_items.append(item)
+            page = data.get("pageInfo") or {}
+            total += int(page.get("totalRows") or len(batch_lessons))
+        return raw_items[:MAX_LESSONS], total
+
+    data = _api(session, token, "POST", f"/query-lesson/{student_id}/{turn_id}", payload=base_payload) or {}
+    raw_items = [item for item in data.get("lessons") or [] if isinstance(item, dict)]
+    page = data.get("pageInfo") or {}
+    total = int(page.get("totalRows") or len(raw_items))
+    return raw_items, total
+
+
+def _extract_plan_course_ids(data) -> tuple[list[int], int | None]:
+    if not isinstance(data, dict):
+        return [], None
+    program_id = _int_id(data.get("programId"))
+    course_ids: list[int] = []
+    seen: set[int] = set()
+
+    def walk(modules) -> None:
+        if not isinstance(modules, list):
+            return
+        for mod in modules:
+            if not isinstance(mod, dict):
+                continue
+            for course in mod.get("planCourses") or []:
+                if not isinstance(course, dict):
+                    continue
+                cid = _int_id(course.get("id"))
+                if cid is not None and cid not in seen:
+                    seen.add(cid)
+                    course_ids.append(cid)
+            walk(mod.get("children"))
+
+    walk(data.get("courseModules"))
+    return course_ids, program_id
+
+
+def _extract_retake_course_ids(data, *, include_substitute: bool = False) -> list[int]:
+    if not isinstance(data, list):
+        return []
+    course_ids: list[int] = []
+    seen: set[int] = set()
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        cid = _int_id(item.get("id"))
+        if cid is not None and cid not in seen:
+            seen.add(cid)
+            course_ids.append(cid)
+        if include_substitute:
+            for sub in item.get("substituteCourseProfileVms") or []:
+                if not isinstance(sub, dict):
+                    continue
+                sub_cid = _int_id((sub.get("substituteCourse") or {}).get("id"))
+                if sub_cid is not None and sub_cid not in seen:
+                    seen.add(sub_cid)
+                    course_ids.append(sub_cid)
+    return course_ids
+
+
+def _simplest_lessons(session: PoliteSession, token: str, turn_id: int) -> list[dict] | None:
+    try:
+        data = _api(session, token, "GET", f"/simplest-lessons/{turn_id}")
+    except (requests.RequestException, SelectionError) as error:
+        log.info("simplest-lessons unavailable for turn=%s: %s", turn_id, type(error).__name__)
+        return None
+    return data if isinstance(data, list) else None
+
+
+def _default_campus_id(session: PoliteSession, token: str, turn_id: int, options: dict) -> int | None:
+    campus_id = _int_id(options.get("campusId"))
+    if campus_id is None:
+        return None
+    try:
+        cond = _api(session, token, "GET", f"/query-condition/{turn_id}")
+    except (requests.RequestException, SelectionError) as error:
+        log.info("query-condition unavailable for turn=%s: %s", turn_id, type(error).__name__)
+        return campus_id
+    if isinstance(cond, dict):
+        campuses = cond.get("campuses")
+        if isinstance(campuses, list) and campuses:
+            valid = {_int_id(c.get("id")) for c in campuses if isinstance(c, dict)}
+            return campus_id if campus_id in valid else None
+    return campus_id
+
+
+def _lessons_by_course_ids(session: PoliteSession, token: str, student_id: int, turn_id: int, semester_id: int,
+                           course_ids: list[int], simplest: list[dict] | None, *,
+                           campus_id: int | None = None) -> tuple[list[dict], int]:
+    if not course_ids:
+        return [], 0
+    course_set = set(course_ids)
+    if simplest is not None:
+        if len(simplest) == 0:
+            return [], 0
+        if any(isinstance(item, dict) and _int_id(item.get("courseId")) is not None for item in simplest):
+            matched_ids = []
+            seen_ids: set[int] = set()
+            for item in simplest:
+                if not isinstance(item, dict):
+                    continue
+                if _int_id(item.get("courseId")) in course_set:
+                    lid = _int_id(item.get("id"))
+                    if lid is not None and lid not in seen_ids:
+                        seen_ids.add(lid)
+                        matched_ids.append(lid)
+            if not matched_ids:
+                return [], 0
+            return _query_lessons_raw(session, token, student_id, turn_id, semester_id, ids=matched_ids)
+    raws, _ = _query_lessons_raw(session, token, student_id, turn_id, semester_id, campus_id=campus_id)
+    filtered = [raw for raw in raws if _int_id((raw.get("course") or {}).get("id")) in course_set]
+    return filtered, len(filtered)
+
+
+def _lessons(session: PoliteSession, token: str, student_id: int, turn_id: int, *,
+             scope: str | None = None) -> dict:
     options = _api(session, token, "GET", f"/{student_id}/turn/{turn_id}/select") or {}
     semester = options.get("semester") or {}
-    semester_id = semester.get("id")
-    if not isinstance(semester_id, int):
+    semester_id = _int_id(semester.get("id"))
+    if semester_id is None:
         raise SelectionError("选课批次缺少学期信息", 502)
     selected_data = _api(session, token, "GET", f"/selected-lessons/{turn_id}/{student_id}") or []
-    selected = {x.get("id") for x in selected_data if isinstance(x, dict) and isinstance(x.get("id"), int)}
-    payload = {"turnId": turn_id, "studentId": student_id, "semesterId": semester_id,
-               "pageNo": 1, "pageSize": MAX_LESSONS, "canSelect": True}
-    data = _api(session, token, "POST", f"/query-lesson/{student_id}/{turn_id}", payload=payload) or {}
-    raw_lessons = data.get("lessons") or []
-    lessons = [item for raw in raw_lessons if isinstance(raw, dict) if (item := _lesson(raw, selected))]
+    selected = {lid for x in selected_data if isinstance(x, dict) if (lid := _int_id(x.get("id"))) is not None}
+
+    tabs = _turn_tabs(options)
+    tab_ids = [t["id"] for t in tabs]
+    if scope is not None:
+        scope = scope.strip()
+        if scope not in ("default", "plan", "public", "retake", "cross", "all"):
+            raise SelectionError("该选课批次未开放所选课程分类", 400)
+        if scope != "default" and tab_ids and scope not in tab_ids:
+            raise SelectionError("该选课批次未开放所选课程分类", 400)
+
+    if scope in (None, "default"):
+        if not tab_ids:
+            target_scopes = ["default"]
+            active_scope = "default"
+        else:
+            personal = [t for t in tab_ids if t in ("plan", "public", "retake")]
+            if personal:
+                target_scopes = personal
+                active_scope = personal[0] if len(personal) == 1 else "default"
+            else:
+                target_scopes = [tab_ids[0]]
+                active_scope = tab_ids[0]
+    else:
+        target_scopes = [scope]
+        active_scope = scope
+
+    _UNSET = object()
+    cached_simplest: list[dict] | None | object = _UNSET
+    cached_major_plan: object = _UNSET
+    cached_campus_id: int | None | object = _UNSET
+
+    def get_simplest() -> list[dict] | None:
+        nonlocal cached_simplest
+        if cached_simplest is _UNSET:
+            cached_simplest = _simplest_lessons(session, token, turn_id)
+        return cached_simplest  # type: ignore[return-value]
+
+    def get_major_plan():
+        nonlocal cached_major_plan
+        if cached_major_plan is _UNSET:
+            cached_major_plan = _api(session, token, "GET", f"/major-plan/{turn_id}/{student_id}")
+        return cached_major_plan
+
+    def get_campus_id() -> int | None:
+        nonlocal cached_campus_id
+        if cached_campus_id is _UNSET:
+            cached_campus_id = _default_campus_id(session, token, turn_id, options)
+        return cached_campus_id  # type: ignore[return-value]
+
+    scope_results: list[tuple[list[dict], int]] = []
+    for target in target_scopes:
+        if target == "plan":
+            try:
+                plan_data = get_major_plan()
+            except (requests.RequestException, SelectionError) as error:
+                if len(target_scopes) == 1:
+                    log.warning("major-plan unavailable for turn=%s: %s", turn_id, type(error).__name__)
+                    raws, t = _query_lessons_raw(session, token, student_id, turn_id, semester_id,
+                                                 campus_id=get_campus_id())
+                    scope_results.append((raws, t))
+                else:
+                    log.warning("major-plan unavailable for turn=%s in multi-scope: %s", turn_id, type(error).__name__)
+                continue
+            course_ids, _ = _extract_plan_course_ids(plan_data)
+            raws, t = _lessons_by_course_ids(session, token, student_id, turn_id, semester_id,
+                                             course_ids, get_simplest(), campus_id=get_campus_id())
+            scope_results.append((raws, t))
+        elif target == "public":
+            raws, t = _query_lessons_raw(session, token, student_id, turn_id, semester_id, flag="PUBLIC")
+            scope_results.append((raws, t))
+        elif target == "retake":
+            retake_data = _api(session, token, "GET", f"/repaired-courses/{turn_id}/{student_id}") or []
+            course_ids = _extract_retake_course_ids(retake_data,
+                                                    include_substitute=bool(options.get("substituteCourseRetake")))
+            raws, t = _lessons_by_course_ids(session, token, student_id, turn_id, semester_id,
+                                             course_ids, get_simplest(), campus_id=get_campus_id())
+            scope_results.append((raws, t))
+        elif target == "cross":
+            program_id = None
+            try:
+                _, program_id = _extract_plan_course_ids(get_major_plan())
+            except (requests.RequestException, SelectionError) as error:
+                log.info("major-plan programId unavailable for cross turn=%s: %s", turn_id, type(error).__name__)
+            raws, t = _query_lessons_raw(session, token, student_id, turn_id, semester_id,
+                                         in_program=False, program_id=program_id)
+            scope_results.append((raws, t))
+        else:
+            raws, t = _query_lessons_raw(session, token, student_id, turn_id, semester_id,
+                                         campus_id=get_campus_id())
+            scope_results.append((raws, t))
+
+    lessons_list: list[dict] = []
+    seen_lesson_ids: set[int] = set()
+    for raws, _ in scope_results:
+        for raw in raws:
+            item = _lesson(raw, selected)
+            if item and item["id"] not in seen_lesson_ids:
+                seen_lesson_ids.add(item["id"])
+                lessons_list.append(item)
+    if len(lessons_list) > MAX_LESSONS:
+        overflow = len(lessons_list) - MAX_LESSONS
+        lessons_list = lessons_list[:MAX_LESSONS]
+    else:
+        overflow = 0
+    total = len(lessons_list) + overflow + sum(max(0, t - len(raws)) for raws, t in scope_results)
     try:
-        counts = _lesson_counts(session, token, [lesson["id"] for lesson in lessons])
+        counts = _lesson_counts(session, token, [lesson["id"] for lesson in lessons_list])
     except (requests.RequestException, SelectionError, jwxt.SessionExpired) as error:
         log.info("lesson counts unavailable for turn=%s: %s", turn_id, type(error).__name__)
         counts = {}
-    for lesson in lessons:
+    for lesson in lessons_list:
         lesson["selected_count"] = counts.get(lesson["id"])
-    page = data.get("pageInfo") or {}
-    total = int(page.get("totalRows") or len(lessons))
-    return {"semester_id": semester_id, "semester_name": str(semester.get("nameZh") or semester_id),
-            "lessons": lessons, "selected_lesson_ids": sorted(selected), "total": total,
-            "truncated": total > len(lessons)}
+    return {
+        "semester_id": semester_id,
+        "semester_name": str(semester.get("nameZh") or semester_id),
+        "lessons": lessons_list,
+        "selected_lesson_ids": sorted(selected),
+        "total": total,
+        "truncated": total > len(lessons_list),
+        "tabs": tabs,
+        "active_scope": active_scope,
+    }
 
 
-def lessons(uid: int, student_id: int, turn_id: int) -> dict:
+def _lookup_plan_lessons(session: PoliteSession, token: str, student_id: int, turn_id: int,
+                         lesson_ids: list[int]) -> dict:
+    options = _api(session, token, "GET", f"/{student_id}/turn/{turn_id}/select") or {}
+    semester = options.get("semester") or {}
+    semester_id = _int_id(semester.get("id"))
+    if semester_id is None:
+        raise SelectionError("选课批次缺少学期信息", 502)
+    selected_data = _api(session, token, "GET", f"/selected-lessons/{turn_id}/{student_id}") or []
+    selected = {lid for x in selected_data if isinstance(x, dict) if (lid := _int_id(x.get("id"))) is not None}
+    tabs = _turn_tabs(options)
+    tab_ids = {t["id"] for t in tabs}
+
+    only_public = tab_ids == {"public"}
+    raws, _ = _query_lessons_raw(session, token, student_id, turn_id, semester_id,
+                                 ids=lesson_ids, flag="PUBLIC" if only_public else None)
+    items = [item for raw in raws if (item := _lesson(raw, selected))]
+
+    if tab_ids and "all" not in tab_ids and "cross" not in tab_ids and not only_public:
+        allowed_course_ids: set[int] = set()
+        public_ids: set[int] = set()
+        check_incomplete = False
+        if "plan" in tab_ids:
+            try:
+                plan_data = _api(session, token, "GET", f"/major-plan/{turn_id}/{student_id}")
+                course_ids, _ = _extract_plan_course_ids(plan_data)
+                allowed_course_ids.update(course_ids)
+            except (requests.RequestException, SelectionError) as error:
+                log.warning("major-plan check skipped for turn=%s: %s", turn_id, type(error).__name__)
+                check_incomplete = True
+        if "retake" in tab_ids:
+            try:
+                retake_data = _api(session, token, "GET", f"/repaired-courses/{turn_id}/{student_id}") or []
+                allowed_course_ids.update(
+                    _extract_retake_course_ids(retake_data,
+                                               include_substitute=bool(options.get("substituteCourseRetake"))))
+            except (requests.RequestException, SelectionError) as error:
+                log.warning("repaired-courses check skipped for turn=%s: %s", turn_id, type(error).__name__)
+                check_incomplete = True
+        if "public" in tab_ids:
+            try:
+                pub_raws, _ = _query_lessons_raw(session, token, student_id, turn_id, semester_id,
+                                                 ids=lesson_ids, flag="PUBLIC")
+                public_ids.update(lid for r in pub_raws if (lid := _int_id(r.get("id"))) is not None)
+            except (requests.RequestException, SelectionError) as error:
+                log.warning("public check skipped for turn=%s: %s", turn_id, type(error).__name__)
+                check_incomplete = True
+        if not check_incomplete:
+            items = [item for item in items
+                     if item["id"] in public_ids or item.get("course_id") in allowed_course_ids]
+
+    return {
+        "semester_id": semester_id,
+        "lessons": items,
+        "selected_lesson_ids": sorted(selected),
+    }
+
+
+def lessons(uid: int, student_id: int, turn_id: int, *, scope: str | None = None) -> dict:
     session = _session(uid)
     session, token = _token(uid, session)
     _require_student(session, token, student_id)
     turn = _turn(session, token, student_id, turn_id)
     if not turn:
         raise SelectionError("选课批次不存在或当前账号不可见", 404)
-    result = _lessons(session, token, student_id, turn_id)
+    result = _lessons(session, token, student_id, turn_id, scope=scope)
     _save_session(uid, session)
     return {**result, "turn": turn}
 
@@ -424,7 +785,7 @@ def save_plan(uid: int, student_id: int, turn_id: int, lesson_ids: list[int],
         raise SelectionError("这个选课批次已经结束")
     if turn["virtual_wallet"]:
         raise SelectionError("该批次需要积分竞价，请前往学校选课系统操作")
-    catalog = _lessons(session, token, student_id, turn_id)
+    catalog = _lookup_plan_lessons(session, token, student_id, turn_id, lesson_ids)
     limit_count = max(1, turn["limit_count"]) if mode == "multiple" else None
     target_count = 1
     if mode == "multiple":
@@ -441,13 +802,13 @@ def save_plan(uid: int, student_id: int, turn_id: int, lesson_ids: list[int],
             raise SelectionError(f"{lesson['name']} 已在教务系统中选中，无需重复抢课")
         if lesson["course_pack"]:
             raise SelectionError("课程包请到学校选课系统操作")
-        if not lesson["schedule_group_id"]:
-            raise SelectionError(f"{lesson['name']} 缺少默认分组，请前往学校选课系统操作")
+        request_dto = {"lessonAssoc": lesson["id"], "virtualCost": None}
+        if lesson["schedule_group_id"] is not None:
+            request_dto["scheduleGroupAssoc"] = lesson["schedule_group_id"]
         chosen.append({
             "id": lesson["id"], "code": lesson["code"], "name": lesson["name"],
             "teachers": lesson["teachers"], "time": lesson["time"], "limit_count": lesson["limit_count"],
-            "request": {"lessonAssoc": lesson["id"], "virtualCost": None,
-                        "scheduleGroupAssoc": lesson["schedule_group_id"]},
+            "request": request_dto,
         })
     if len(chosen) > 10:
         raise SelectionError("最多设置 10 门课程")
@@ -616,7 +977,8 @@ def _lesson_limit(row, session: PoliteSession, token: str, lesson: dict) -> int 
     if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
         return limit
     payload = {"turnId": row["turn_id"], "studentId": row["student_assoc"],
-               "semesterId": row["semester_id"], "pageNo": 1, "pageSize": MAX_LESSONS, "canSelect": True}
+               "semesterId": row["semester_id"], "pageNo": 1, "pageSize": 20,
+               "canSelect": 1, "ids": [lesson["id"]]}
     data = _api(session, token, "POST",
                 f"/query-lesson/{row['student_assoc']}/{row['turn_id']}", payload=payload) or {}
     raw = next((item for item in data.get("lessons") or []

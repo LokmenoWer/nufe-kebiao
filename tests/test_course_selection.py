@@ -77,7 +77,7 @@ def _mock_catalog(monkeypatch, selected=None):
         if path.startswith("/selected-lessons/"):
             return [{"id": x} for x in selected or []]
         if path.startswith("/query-lesson/"):
-            assert payload["canSelect"] is True
+            assert payload["canSelect"] == 1 and not isinstance(payload["canSelect"], bool)
             return {"lessons": [_lesson_raw(), _lesson_raw(118784, 120266, minorCourse={"nameZh": "网球2"})],
                     "pageInfo": {"totalRows": 2}}
         if path == "/std-count":
@@ -821,3 +821,283 @@ def test_entry_token_accepts_only_school_jwt():
             return FakeResponse()
 
     assert cs.entry_token(FakeSession()) == token
+
+
+def test_lesson_schedule_group_parsing():
+    # String ID in scheduleGroups
+    parsed = cs._lesson(_lesson_raw(scheduleGroups=[{"id": "120267", "default": True}]), set())
+    assert parsed["schedule_group_id"] == 120267
+    assert parsed["schedule_groups"] == [{"id": 120267, "no": None, "default": True}]
+
+    # Fallback to scheduleGroupAssoc when scheduleGroups is missing/empty
+    parsed = cs._lesson(_lesson_raw(scheduleGroups=[], scheduleGroupAssoc="888"), set())
+    assert parsed["schedule_group_id"] == 888
+    assert parsed["schedule_groups"] == []
+
+    # Sole non-default sub-group chosen when len(groups) > 1 and len(non_default) == 1
+    parsed = cs._lesson(_lesson_raw(scheduleGroups=[
+        {"id": 1, "no": 0, "default": True},
+        {"id": 2, "no": 1, "default": False},
+    ]), set())
+    assert parsed["schedule_group_id"] == 2
+
+    # Missing both leaves schedule_group_id as None (no longer an error)
+    parsed = cs._lesson(_lesson_raw(scheduleGroups=[]), set())
+    assert parsed["schedule_group_id"] is None
+
+
+def test_save_plan_allows_missing_schedule_group_and_omits_assoc(uid, monkeypatch):
+    session = object()
+    monkeypatch.setattr(cs, "_session", lambda uid: session)
+    monkeypatch.setattr(cs, "_token", lambda uid, s: (s, "token"))
+    monkeypatch.setattr(cs, "_save_session", lambda uid, s: None)
+    queries = []
+
+    def api(_session, token, method, path, *, payload=None, params=None):
+        if path == "/students":
+            return [{"id": 122385, "code": "2120250000"}]
+        if path.startswith("/open-turns/"):
+            return [_turn_raw()]
+        if path.endswith("/select"):
+            return {"semester": {"id": 181, "nameZh": "2026-2027-2"}}
+        if path.startswith("/selected-lessons/"):
+            return []
+        if path.startswith("/query-lesson/"):
+            queries.append(payload)
+            return {"lessons": [_lesson_raw(118785, scheduleGroups=[])], "pageInfo": {"totalRows": 1}}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(cs, "_api", api)
+    plan = cs.save_plan(uid, 122385, 1321, [118785])
+    assert plan["status"] == "scheduled"
+    assert queries[0]["canSelect"] == 1 and not isinstance(queries[0]["canSelect"], bool)
+    assert queries[0]["ids"] == [118785]
+    row = db.connect().execute("SELECT * FROM selection_plans WHERE user_id=?", (uid,)).fetchone()
+    payload = crypto.decrypt_json(row["payload_json"], "selection_plan", uid)
+    assert payload["lessons"][0]["request"] == {"lessonAssoc": 118785, "virtualCost": None}
+
+
+def test_lessons_plan_tab_uses_major_plan_and_simplest_lessons(uid, monkeypatch):
+    session = object()
+    monkeypatch.setattr(cs, "_session", lambda uid: session)
+    monkeypatch.setattr(cs, "_token", lambda uid, s: (s, "token"))
+    monkeypatch.setattr(cs, "_save_session", lambda uid, s: None)
+    calls = []
+
+    def api(_session, token, method, path, *, payload=None, params=None):
+        calls.append((method, path, payload))
+        if path == "/students":
+            return [{"id": 122385, "code": "2120250000"}]
+        if path.startswith("/open-turns/"):
+            return [_turn_raw()]
+        if path.endswith("/select"):
+            return {
+                "semester": {"id": 181, "nameZh": "2026-2027-2"},
+                "turn": {"turnTab": {"showPlanTab": True, "planTabName": "主修计划", "showAllCourseTab": False}},
+            }
+        if path.startswith("/selected-lessons/"):
+            return []
+        if path == "/major-plan/1321/122385":
+            return {
+                "programId": 500,
+                "courseModules": [{
+                    "planCourses": [{"id": 10}],
+                    "children": [{"planCourses": [{"id": 20}, {"id": 10}]}],
+                }],
+            }
+        if path == "/simplest-lessons/1321":
+            return [
+                {"id": 118785, "courseId": 10},
+                {"id": 118786, "courseId": 20},
+                {"id": 999999, "courseId": 999},
+            ]
+        if path.startswith("/query-lesson/"):
+            assert payload["canSelect"] == 1 and not isinstance(payload["canSelect"], bool)
+            assert payload["ids"] == [118785, 118786]
+            return {"lessons": [
+                _lesson_raw(118785, course={"id": 10, "nameZh": "课程A", "credits": 2.0}),
+                _lesson_raw(118786, course={"id": 20, "nameZh": "课程B", "credits": 2.0}),
+            ], "pageInfo": {"totalRows": 2}}
+        if path == "/std-count":
+            return {"118785": "5-0", "118786": "8-0"}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(cs, "_api", api)
+    result = cs.lessons(uid, 122385, 1321)
+    assert [x["id"] for x in result["lessons"]] == [118785, 118786]
+    assert result["active_scope"] == "plan"
+    assert result["tabs"] == [{"id": "plan", "label": "主修计划"}]
+
+
+def test_lessons_public_tab_uses_flag_public(uid, monkeypatch):
+    session = object()
+    monkeypatch.setattr(cs, "_session", lambda uid: session)
+    monkeypatch.setattr(cs, "_token", lambda uid, s: (s, "token"))
+    monkeypatch.setattr(cs, "_save_session", lambda uid, s: None)
+
+    def api(_session, token, method, path, *, payload=None, params=None):
+        if path == "/students":
+            return [{"id": 122385, "code": "2120250000"}]
+        if path.startswith("/open-turns/"):
+            return [_turn_raw()]
+        if path.endswith("/select"):
+            return {
+                "semester": {"id": 181, "nameZh": "2026-2027-2"},
+                "turn": {"turnTab": {"showPublicCourseTab": True, "publicCourseTabName": "通识选修", "showAllCourseTab": False}},
+            }
+        if path.startswith("/selected-lessons/"):
+            return []
+        if path.startswith("/query-lesson/"):
+            assert payload["canSelect"] == 1 and not isinstance(payload["canSelect"], bool)
+            assert payload["flag"] == "PUBLIC"
+            return {"lessons": [_lesson_raw(200001)], "pageInfo": {"totalRows": 1}}
+        if path == "/std-count":
+            return {"200001": "10-0"}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(cs, "_api", api)
+    result = cs.lessons(uid, 122385, 1321)
+    assert [x["id"] for x in result["lessons"]] == [200001]
+    assert result["active_scope"] == "public"
+    assert result["tabs"] == [{"id": "public", "label": "通识选修"}]
+
+
+def test_lessons_default_combines_personal_tabs_and_all_validates_campus(uid, monkeypatch):
+    session = object()
+    monkeypatch.setattr(cs, "_session", lambda uid: session)
+    monkeypatch.setattr(cs, "_token", lambda uid, s: (s, "token"))
+    monkeypatch.setattr(cs, "_save_session", lambda uid, s: None)
+    campus_list = [{"id": 2}]
+    query_payloads = []
+
+    def api(_session, token, method, path, *, payload=None, params=None):
+        if path == "/students":
+            return [{"id": 122385, "code": "2120250000"}]
+        if path.startswith("/open-turns/"):
+            return [_turn_raw()]
+        if path.endswith("/select"):
+            return {
+                "semester": {"id": 181, "nameZh": "2026-2027-2"},
+                "campusId": 2,
+                "turn": {"turnTab": {
+                    "showPlanTab": True, "showPublicCourseTab": True, "showAllCourseTab": True,
+                }},
+            }
+        if path.startswith("/selected-lessons/"):
+            return []
+        if path == "/major-plan/1321/122385":
+            return {"courseModules": [{"planCourses": [{"id": 10}]}]}
+        if path == "/simplest-lessons/1321":
+            return [{"id": 11, "courseId": 10}]
+        if path == "/query-condition/1321":
+            return {"campuses": campus_list}
+        if path.startswith("/query-lesson/"):
+            query_payloads.append(payload)
+            assert payload["canSelect"] == 1 and not isinstance(payload["canSelect"], bool)
+            if payload.get("ids") == [11]:
+                return {"lessons": [_lesson_raw(11, course={"id": 10, "nameZh": "方案课"})], "pageInfo": {"totalRows": 1}}
+            if payload.get("flag") == "PUBLIC":
+                return {"lessons": [_lesson_raw(22, course={"id": 20, "nameZh": "公选课"})], "pageInfo": {"totalRows": 1}}
+            return {"lessons": [_lesson_raw(33)], "pageInfo": {"totalRows": 1}}
+        if path == "/std-count":
+            return {}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(cs, "_api", api)
+    result = cs.lessons(uid, 122385, 1321)
+    assert [x["id"] for x in result["lessons"]] == [11, 22]
+    assert result["active_scope"] == "default"
+    assert [t["id"] for t in result["tabs"]] == ["plan", "public", "all"]
+    assert all("campusId" not in p for p in query_payloads)
+
+    query_payloads.clear()
+    all_res = cs.lessons(uid, 122385, 1321, scope="all")
+    assert [x["id"] for x in all_res["lessons"]] == [33]
+    assert query_payloads[0]["campusId"] == 2
+
+    # When campusId is not in query-condition.campuses, omit it
+    campus_list[:] = [{"id": 3}]
+    query_payloads.clear()
+    cs.lessons(uid, 122385, 1321, scope="all")
+    assert "campusId" not in query_payloads[0]
+
+
+def test_lessons_retake_tab_loads_repaired_courses(uid, monkeypatch):
+    session = object()
+    monkeypatch.setattr(cs, "_session", lambda uid: session)
+    monkeypatch.setattr(cs, "_token", lambda uid, s: (s, "token"))
+    monkeypatch.setattr(cs, "_save_session", lambda uid, s: None)
+
+    def api(_session, token, method, path, *, payload=None, params=None):
+        if path == "/students":
+            return [{"id": 122385, "code": "2120250000"}]
+        if path.startswith("/open-turns/"):
+            return [_turn_raw()]
+        if path.endswith("/select"):
+            return {
+                "semester": {"id": 181, "nameZh": "2026-2027-2"},
+                "substituteCourseRetake": True,
+                "turn": {"turnTab": {"showRetakeTab": True, "retakeTabName": "重修"}},
+            }
+        if path.startswith("/selected-lessons/"):
+            return []
+        if path == "/repaired-courses/1321/122385":
+            return [{"id": 70, "substituteCourseProfileVms": [{"substituteCourse": {"id": 71}}]}]
+        if path == "/simplest-lessons/1321":
+            return [{"id": 700, "courseId": 70}, {"id": 710, "courseId": 71}, {"id": 999, "courseId": 99}]
+        if path.startswith("/query-lesson/"):
+            assert payload["ids"] == [700, 710]
+            return {"lessons": [_lesson_raw(700), _lesson_raw(710)], "pageInfo": {"totalRows": 2}}
+        if path == "/std-count":
+            return {}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(cs, "_api", api)
+    result = cs.lessons(uid, 122385, 1321)
+    assert [x["id"] for x in result["lessons"]] == [700, 710]
+    assert result["active_scope"] == "retake"
+
+
+def test_save_plan_rejects_lesson_outside_plan_tab(uid, monkeypatch):
+    session = object()
+    monkeypatch.setattr(cs, "_session", lambda uid: session)
+    monkeypatch.setattr(cs, "_token", lambda uid, s: (s, "token"))
+    monkeypatch.setattr(cs, "_save_session", lambda uid, s: None)
+
+    def api(_session, token, method, path, *, payload=None, params=None):
+        if path == "/students":
+            return [{"id": 122385, "code": "2120250000"}]
+        if path.startswith("/open-turns/"):
+            return [_turn_raw()]
+        if path.endswith("/select"):
+            return {
+                "semester": {"id": 181, "nameZh": "2026-2027-2"},
+                "turn": {"turnTab": {"showPlanTab": True, "showAllCourseTab": False}},
+            }
+        if path.startswith("/selected-lessons/"):
+            return []
+        if path == "/major-plan/1321/122385":
+            return {"courseModules": [{"planCourses": [{"id": 10}]}]}
+        if path.startswith("/query-lesson/"):
+            assert payload["ids"] == [999]
+            assert payload["canSelect"] == 1 and not isinstance(payload["canSelect"], bool)
+            return {"lessons": [_lesson_raw(999, course={"id": 88, "nameZh": "非方案课"})], "pageInfo": {"totalRows": 1}}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(cs, "_api", api)
+    with pytest.raises(cs.SelectionError, match="不在本批次可选课程中"):
+        cs.save_plan(uid, 122385, 1321, [999])
+
+
+def test_web_lessons_endpoint_forwards_scope(uid, monkeypatch):
+    client, _ = _web_client(uid)
+    seen = {}
+
+    def fake_lessons(user, student_id, turn_id, *, scope=None):
+        seen.update(user=user, student_id=student_id, turn_id=turn_id, scope=scope)
+        return {"lessons": [], "tabs": [], "active_scope": scope or "default"}
+
+    monkeypatch.setattr(cs, "lessons", fake_lessons)
+    response = client.get("/api/course-selection/turns/1321/lessons", params={"student_id": 122385, "scope": "public"})
+    assert response.status_code == 200
+    assert seen == {"user": uid, "student_id": 122385, "turn_id": 1321, "scope": "public"}
