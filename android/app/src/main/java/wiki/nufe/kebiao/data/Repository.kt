@@ -101,6 +101,11 @@ class Repository(context: Context) {
         get() = prefs.getBoolean("academic_exam_alert", true)
         set(value) = prefs.edit().putBoolean("academic_exam_alert", value).apply()
 
+    /** 学业更新通知开关：新选课批次开放提醒（默认开，需开启服务器托管）。 */
+    var academicSelectionAlertEnabled: Boolean
+        get() = prefs.getBoolean("academic_selection_alert", true)
+        set(value) = prefs.edit().putBoolean("academic_selection_alert", value).apply()
+
     /** 学业更新通知开关：教务新公告提醒（默认关，低打扰）。 */
     var academicNoticeAlertEnabled: Boolean
         get() = prefs.getBoolean("academic_notice_alert", false)

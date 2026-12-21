@@ -187,6 +187,14 @@ class LiveUpdateTestActivity : ComponentActivity() {
 
                         OutlinedButton(
                             modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                AcademicAlerts.postTestSelectionAlert(this@LiveUpdateTestActivity)
+                                status = "已发送选课开放测试通知，点击应直达学业 → 抢课页。"
+                            },
+                        ) { Text("测试选课开放通知") }
+
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
                             onClick = { sendExamReminderTest(ExamReminders.Kind.BEFORE) },
                         ) { Text("测试考前临场提醒（震动 + 灵动胶囊）") }
 

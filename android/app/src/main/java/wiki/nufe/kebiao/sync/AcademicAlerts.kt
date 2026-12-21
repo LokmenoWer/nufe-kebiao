@@ -14,7 +14,10 @@ import wiki.nufe.kebiao.R
 import wiki.nufe.kebiao.data.AcademicEntry
 import wiki.nufe.kebiao.data.AcademicHubCache
 import wiki.nufe.kebiao.data.AcademicResult
+import wiki.nufe.kebiao.data.CourseSelectionClient
+import wiki.nufe.kebiao.data.Hosting
 import wiki.nufe.kebiao.data.Repository
+import wiki.nufe.kebiao.data.SelectionTurn
 import wiki.nufe.kebiao.diag.Diag
 import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.remind.Reminders
@@ -30,19 +33,25 @@ object AcademicAlerts {
     const val CHANNEL_GRADES = "academic_grades_v1"
     const val CHANNEL_EXAMS = "academic_exams_v1"
     const val CHANNEL_NOTICES = "academic_notices_v1"
+    const val CHANNEL_SELECTION = "academic_selection_v1"
 
     private const val ID_GRADES = 41_101
     private const val ID_EXAMS = 41_102
     private const val ID_NOTICES = 41_103
+    private const val ID_SELECTION = 41_104
 
     private const val PREFS = "academic_alerts"
     private const val KEY_SEEN_GRADES = "seen_grades"
     private const val KEY_SEEN_EXAMS = "seen_exams"
     private const val KEY_SEEN_NOTICES = "seen_notices"
+    private const val KEY_SEEN_SELECTION = "seen_selection_turns"
+    private const val KEY_SELECTION_CHECKED_AT = "selection_checked_at"
+    private const val KEY_SELECTION_BASELINE_READY = "selection_baseline_ready"
 
     internal const val POLL_GRADES_MS = 2 * 60 * 60_000L
     internal const val POLL_EXAMS_MS = 4 * 60 * 60_000L
     internal const val POLL_NOTICES_MS = 4 * 60 * 60_000L
+    internal const val POLL_SELECTION_MS = 2 * 60 * 60_000L
 
     private val SHANGHAI: ZoneId = ZoneId.of("Asia/Shanghai")
 
@@ -180,6 +189,26 @@ object AcademicAlerts {
         return "有 ${newNotices.size} 条新教务公告" to "${newNotices.first().title} 等，点击查看。"
     }
 
+    internal fun diffNewSelectionTurns(
+        baselineReady: Boolean,
+        current: List<SelectionTurn>,
+        seenTurnIds: Set<String>,
+        nowSec: Double = System.currentTimeMillis() / 1000.0,
+    ): List<SelectionTurn> {
+        val active = current.filter { it.endAt <= 0.0 || it.endAt >= nowSec }
+        if (!baselineReady) return emptyList()
+        return active.filter { it.id.toString() !in seenTurnIds }
+    }
+
+    internal fun formatSelectionNotification(newTurns: List<SelectionTurn>): Pair<String, String> {
+        if (newTurns.size == 1) {
+            val turn = newTurns.first()
+            return "新选课批次开放" to "${turn.name}（${turn.startText.ifBlank { "点击查看开放时间" }}）"
+        }
+        val names = newTurns.take(3).joinToString("、") { it.name }
+        return "有 ${newTurns.size} 个新选课批次" to "$names，点击提前预设志愿。"
+    }
+
     /** 供 SyncWorker 顺路调用：按分频节流检查成绩/考试/公告更新，同步更新缓存并发送差异通知。 */
     suspend fun checkInBackground(context: Context) {
         val app = context.applicationContext
@@ -188,18 +217,20 @@ object AcademicAlerts {
         val wantGrades = repo.academicGradeAlertEnabled
         val wantExams = repo.academicExamAlertEnabled
         val wantNotices = repo.academicNoticeAlertEnabled
-        if (!wantGrades && !wantExams && !wantNotices) return
+        val wantSelection = repo.academicSelectionAlertEnabled && Hosting.state(app).hosted
+        if (!wantGrades && !wantExams && !wantNotices && !wantSelection) return
         if (isQuietHours()) return
 
         val snap = AcademicHubCache.load(app)
         val nowMs = System.currentTimeMillis()
+        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val dueGrades = wantGrades && snap.grades?.isFresh(POLL_GRADES_MS, nowMs) != true
         val dueExams = wantExams && snap.exams?.isFresh(POLL_EXAMS_MS, nowMs) != true
         val dueNotices = wantNotices && snap.notices?.isFresh(POLL_NOTICES_MS, nowMs) != true
-        if (!dueGrades && !dueExams && !dueNotices) return
+        val dueSelection = wantSelection && (nowMs - prefs.getLong(KEY_SELECTION_CHECKED_AT, 0L) >= POLL_SELECTION_MS)
+        if (!dueGrades && !dueExams && !dueNotices && !dueSelection) return
 
         val client = repo.academicClient()
-        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val canNotify = Reminders.canNotify(app)
 
         var newGradesRes: AcademicResult? = null
@@ -258,6 +289,36 @@ object AcademicAlerts {
                     }
                 }
                 .onFailure { Diag.w("academic alert notices check failed: ${it.javaClass.simpleName}") }
+        }
+
+        if (dueSelection) {
+            runCatching { CourseSelectionClient.overview(app) }
+                .onSuccess { fetched ->
+                    CourseSelectionClient.cachedOverview = fetched
+                    val baselineReady = prefs.getBoolean(KEY_SELECTION_BASELINE_READY, false)
+                    val seen = prefs.getStringSet(KEY_SEEN_SELECTION, emptySet()).orEmpty()
+                    val added = diffNewSelectionTurns(baselineReady, fetched.turns, seen)
+                    val updatedSeen = seen + fetched.turns.map { it.id.toString() }
+                    prefs.edit()
+                        .putLong(KEY_SELECTION_CHECKED_AT, nowMs)
+                        .putBoolean(KEY_SELECTION_BASELINE_READY, true)
+                        .putStringSet(KEY_SEEN_SELECTION, updatedSeen)
+                        .apply()
+                    if (added.isNotEmpty() && canNotify) {
+                        val (title, text) = formatSelectionNotification(added)
+                        post(
+                            app,
+                            CHANNEL_SELECTION,
+                            "选课开放提醒",
+                            NotificationManager.IMPORTANCE_HIGH,
+                            ID_SELECTION,
+                            title,
+                            text,
+                            MainActivity.VIEW_ACADEMIC_SELECTION,
+                        )
+                    }
+                }
+                .onFailure { Diag.w("academic alert selection check failed: ${it.javaClass.simpleName}") }
         }
 
         if (newGradesRes != null || newExamsRes != null || newNoticesRes != null) {
@@ -348,12 +409,30 @@ object AcademicAlerts {
         post(context, CHANNEL_NOTICES, "教务公告提醒", NotificationManager.IMPORTANCE_DEFAULT, ID_NOTICES, title, text, MainActivity.VIEW_ACADEMIC_NOTICES)
     }
 
+    internal fun postTestSelectionAlert(context: Context) {
+        val sample = listOf(
+            SelectionTurn(
+                id = 9999,
+                studentId = 0,
+                name = "2026秋通识选修第一轮",
+                startAt = 0.0,
+                endAt = 0.0,
+                startText = "明天 12:30",
+                rules = emptyList(),
+                limitCount = 2,
+            ),
+        )
+        val (title, text) = formatSelectionNotification(sample)
+        post(context, CHANNEL_SELECTION, "选课开放提醒", NotificationManager.IMPORTANCE_HIGH, ID_SELECTION, title, text, MainActivity.VIEW_ACADEMIC_SELECTION)
+    }
+
     fun clear(context: Context) {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
         NotificationManagerCompat.from(context).apply {
             cancel(ID_GRADES)
             cancel(ID_EXAMS)
             cancel(ID_NOTICES)
+            cancel(ID_SELECTION)
         }
     }
 }

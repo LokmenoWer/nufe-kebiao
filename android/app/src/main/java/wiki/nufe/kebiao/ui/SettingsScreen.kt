@@ -79,6 +79,7 @@ internal fun SettingsScreen(
     var gradeAlertEnabled by remember { mutableStateOf(repo.academicGradeAlertEnabled) }
     var gradeAlertHideScore by remember { mutableStateOf(repo.academicGradeAlertHideScore) }
     var examAlertEnabled by remember { mutableStateOf(repo.academicExamAlertEnabled) }
+    var selectionAlertEnabled by remember { mutableStateOf(repo.academicSelectionAlertEnabled) }
     var noticeAlertEnabled by remember { mutableStateOf(repo.academicNoticeAlertEnabled) }
     var examReminderEnabled by remember { mutableStateOf(repo.examReminderEnabled) }
     var examLeadMinutes by remember { mutableIntStateOf(repo.examRemindLeadMinutes) }
@@ -207,6 +208,16 @@ internal fun SettingsScreen(
                     view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                     examAlertEnabled = checked
                     repo.academicExamAlertEnabled = checked
+                },
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+            AcademicAlertSwitchRow(
+                title = "选课开放提醒",
+                checked = selectionAlertEnabled,
+                onCheckedChange = { checked ->
+                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    selectionAlertEnabled = checked
+                    repo.academicSelectionAlertEnabled = checked
                 },
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
