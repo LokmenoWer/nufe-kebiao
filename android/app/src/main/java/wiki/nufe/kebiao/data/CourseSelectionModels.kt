@@ -28,6 +28,18 @@ data class SelectionTurn(
     }
 }
 
+data class SelectionTab(
+    val id: String,
+    val label: String,
+) {
+    companion object {
+        fun parse(raw: JSONObject) = SelectionTab(
+            id = raw.optText("id"),
+            label = raw.optText("label"),
+        )
+    }
+}
+
 data class SelectionLesson(
     val id: Int,
     val code: String,
@@ -37,6 +49,7 @@ data class SelectionLesson(
     val time: String,
     val campus: String,
     val limitCount: Int?,
+    val selectedCount: Int? = null,
     val selected: Boolean,
 ) {
     companion object {
@@ -49,6 +62,7 @@ data class SelectionLesson(
             time = raw.optText("time"),
             campus = raw.optText("campus"),
             limitCount = if (raw.has("limit_count") && !raw.isNull("limit_count")) raw.optInt("limit_count") else null,
+            selectedCount = if (raw.has("selected_count") && !raw.isNull("selected_count")) raw.optInt("selected_count") else null,
             selected = raw.optBoolean("selected"),
         )
     }
@@ -108,4 +122,6 @@ data class SelectionCatalog(
     val lessons: List<SelectionLesson>,
     val total: Int,
     val truncated: Boolean,
+    val tabs: List<SelectionTab> = emptyList(),
+    val activeScope: String = "",
 )

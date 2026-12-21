@@ -146,4 +146,47 @@ class CourseSelectionModelsTest {
         assertEquals(2001, savePayload.getInt("turn_id"))
         assertEquals(listOf(3001, 3002), List(2) { savePayload.getJSONArray("lesson_ids").getInt(it) })
     }
+
+    @Test fun parsesCatalogScopeTabsAndSelectedCount() {
+        val turn = SelectionTurn(
+            id = 2002,
+            studentId = 122385,
+            name = "2026秋选课",
+            startAt = 1781000000.0,
+            endAt = 1781100000.0,
+            startText = "今天 12:30",
+            rules = emptyList(),
+            limitCount = 2,
+        )
+        val json = JSONObject("""
+            {
+              "active_scope": "public",
+              "tabs": [
+                {"id": "plan", "label": "方案内"},
+                {"id": "public", "label": "公选"},
+                {"id": "", "label": "忽略"}
+              ],
+              "lessons": [
+                {
+                  "id": 4001,
+                  "code": "PUB.01",
+                  "name": "设计思维",
+                  "course_name": "设计思维",
+                  "teachers": ["赵老师"],
+                  "time": "星期五 3~4节",
+                  "campus": "仙林校区",
+                  "limit_count": 40,
+                  "selected_count": 38,
+                  "selected": false
+                }
+              ],
+              "total": 1,
+              "truncated": false
+            }
+        """.trimIndent())
+        val catalog = CourseSelectionClient.parseCatalog(turn, json)
+        assertEquals("public", catalog.activeScope)
+        assertEquals(listOf(SelectionTab("plan", "方案内"), SelectionTab("public", "公选")), catalog.tabs)
+        assertEquals(38, catalog.lessons.single().selectedCount)
+    }
 }

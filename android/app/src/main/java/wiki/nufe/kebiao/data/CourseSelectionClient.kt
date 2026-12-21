@@ -27,8 +27,19 @@ object CourseSelectionClient {
     fun plans(context: Context): List<SelectionPlan> =
         parsePlans(request(context, "/mobile/me/course-selection/plans", "GET"))
 
-    fun lessons(context: Context, turn: SelectionTurn): SelectionCatalog =
-        parseCatalog(turn, request(context, "/mobile/me/course-selection/turns/${turn.id}/lessons?student_id=${turn.studentId}", "GET"))
+    fun lessons(context: Context, turn: SelectionTurn, scope: String? = null): SelectionCatalog {
+        val scopeQuery = scope?.takeIf { it.isNotBlank() }?.let {
+            "&scope=${java.net.URLEncoder.encode(it, "UTF-8")}"
+        }.orEmpty()
+        return parseCatalog(
+            turn,
+            request(
+                context,
+                "/mobile/me/course-selection/turns/${turn.id}/lessons?student_id=${turn.studentId}$scopeQuery",
+                "GET",
+            ),
+        )
+    }
 
     fun save(context: Context, turn: SelectionTurn, lessonIds: List<Int>, mode: String = "single"): SelectionPlan {
         val body = buildSaveBody(turn, lessonIds, mode)
@@ -54,7 +65,19 @@ object CourseSelectionClient {
         val lessons = body.optJSONArray("lessons")?.let { array ->
             List(array.length()) { SelectionLesson.parse(array.getJSONObject(it)) }
         }.orEmpty()
-        return SelectionCatalog(turn, lessons, body.optInt("total"), body.optBoolean("truncated"))
+        val tabs = body.optJSONArray("tabs")?.let { array ->
+            List(array.length()) { SelectionTab.parse(array.getJSONObject(it)) }
+                .filter { it.id.isNotBlank() && it.label.isNotBlank() }
+        }.orEmpty()
+        val activeScope = if (body.isNull("active_scope")) "" else body.optString("active_scope")
+        return SelectionCatalog(
+            turn = turn,
+            lessons = lessons,
+            total = body.optInt("total"),
+            truncated = body.optBoolean("truncated"),
+            tabs = tabs,
+            activeScope = activeScope,
+        )
     }
 
     internal fun buildSaveBody(turn: SelectionTurn, lessonIds: List<Int>, mode: String = "single"): JSONObject {
