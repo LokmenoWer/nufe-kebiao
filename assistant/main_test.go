@@ -859,3 +859,89 @@ func TestSchoolRunMultipleModeReselectsManuallyDroppedCourse(t *testing.T) {
 		t.Fatalf("expected selected IDs cleared, got %v", plan.SelectedLessonIDs)
 	}
 }
+
+func TestWorkerSyncNowLogsUpcomingPlansAndUpdatesSeq(t *testing.T) {
+	var buf strings.Builder
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/assistant/sync" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":          true,
+			"sync_seq":    7,
+			"server_time": 1000,
+			"plans": []map[string]any{{
+				"id":             12,
+				"turn_name":      "体育选课",
+				"status":         "scheduled",
+				"start_at":       1125,
+				"lesson_count":   3,
+				"selected_count": 0,
+			}},
+		})
+	}))
+	defer server.Close()
+	worker := &Worker{
+		config:    Config{Server: server.URL, Token: "test"},
+		http:      server.Client(),
+		log:       log.New(&buf, "", 0),
+		refreshCh: make(chan struct{}, 1),
+	}
+	if err := worker.syncNow(true); err != nil {
+		t.Fatalf("syncNow failed: %v", err)
+	}
+	if worker.syncSeq.Load() != 7 {
+		t.Fatalf("expected syncSeq=7, got %d", worker.syncSeq.Load())
+	}
+	out := buf.String()
+	if !strings.Contains(out, "主动刷新") || !strings.Contains(out, "体育选课") || !strings.Contains(out, "2分5秒") {
+		t.Fatalf("unexpected log output: %q", out)
+	}
+}
+
+func TestSchoolRunReloadsDuringPreStartWaitWhenSyncSeqChanges(t *testing.T) {
+	var submitted atomic.Int32
+	schoolServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		submitted.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer schoolServer.Close()
+	var finishOutcome string
+	rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/assistant/heartbeat" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "sync_seq": 5})
+			return
+		}
+		if r.URL.Path == "/assistant/finish" {
+			var input map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&input)
+			finishOutcome, _ = input["outcome"].(string)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "continue": false})
+	}))
+	defer rpcServer.Close()
+	worker := &Worker{
+		config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000, RetryMilliseconds: 200},
+		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6),
+	}
+	worker.syncSeq.Store(2)
+	plan := &Plan{
+		ID: 9, StudentID: 1, TurnID: 2,
+		StartAt: float64(time.Now().Add(30 * time.Second).Unix()),
+		EndAt:   float64(time.Now().Add(60 * time.Second).Unix()),
+		Lessons: []Lesson{{ID: 1, Name: "瑜伽2"}},
+	}
+	school := &School{worker: worker, plan: plan, client: schoolServer.Client(), base: schoolServer.URL, authToken: "jwt"}
+	school.run(context.Background())
+	if submitted.Load() != 0 {
+		t.Fatalf("expected no school submission before StartAt, got %d", submitted.Load())
+	}
+	if finishOutcome != "retry" {
+		t.Fatalf("expected retry outcome on sync reload, got %q", finishOutcome)
+	}
+	if worker.syncSeq.Load() != 5 {
+		t.Fatalf("expected syncSeq updated to 5, got %d", worker.syncSeq.Load())
+	}
+}

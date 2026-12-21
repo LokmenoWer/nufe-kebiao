@@ -67,7 +67,10 @@ CREATE TABLE IF NOT EXISTS users (
     selection_assistant_hash TEXT UNIQUE,
     selection_assistant_at REAL,
     selection_assistant_last_seen REAL,
-    selection_assistant_features TEXT NOT NULL DEFAULT '[]'
+    selection_assistant_features TEXT NOT NULL DEFAULT '[]',
+    selection_assistant_sync_seq INTEGER NOT NULL DEFAULT 0,
+    selection_assistant_synced_seq INTEGER NOT NULL DEFAULT 0,
+    selection_assistant_synced_at REAL
 );
 -- 谁上同一节课：一个人发现调课，同班其他人立刻排到队首
 CREATE TABLE IF NOT EXISTS lesson_slots (
@@ -336,6 +339,9 @@ def init() -> None:
                      ("webvpn_updated_at", "REAL"), ("selection_assistant_hash", "TEXT"),
                      ("selection_assistant_at", "REAL"), ("selection_assistant_last_seen", "REAL"),
                      ("selection_assistant_features", "TEXT NOT NULL DEFAULT '[]'"),
+                     ("selection_assistant_sync_seq", "INTEGER NOT NULL DEFAULT 0"),
+                     ("selection_assistant_synced_seq", "INTEGER NOT NULL DEFAULT 0"),
+                     ("selection_assistant_synced_at", "REAL"),
                      ("person_id", "INTEGER")):
         if col not in cols:
             conn.execute(f"ALTER TABLE users ADD COLUMN {col} {typ}")

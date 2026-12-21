@@ -14,7 +14,7 @@ from .config import PUBLIC_BASE_URL, ROOT
 
 TOKEN_PREFIX = "nsa_"
 TOKEN_RE = re.compile(r"nsa_[A-Za-z0-9_-]{40,50}")
-PLAN_FEATURES = {"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap"}
+PLAN_FEATURES = {"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync"}
 PLATFORMS = {
     "windows-amd64": ("selection-helper-windows-amd64.exe", "selection-helper.exe"),
     "macos-arm64": ("selection-helper-macos-arm64", "selection-helper"),
@@ -27,7 +27,7 @@ README = """南财课表本地抢课助手
 1. 解压本压缩包。
 2. 保持 selection-helper.json 与程序在同一目录。
 3. Windows 双击 selection-helper.exe；macOS/Linux 可运行“启动助手.command”，或在终端进入本目录后执行 ./selection-helper。
-4. 程序运行期间会持续领取并执行你的抢课计划，关闭窗口即可停止。
+4. 程序运行期间会持续领取并执行你的抢课计划，按 r + 回车可随时主动刷新方案（也可在网页端点击“立即同步抢课方案”），无需重启。关闭窗口即可停止。
 5. 普通计划停止后由服务器接管；自动退备选并抢第一志愿需重新运行本助手。达到限选门数或批次结束后可删除本目录。
 6. 只有你在网页明确授权后，助手才会在检测到第一志愿空位时退掉备选；未抢到会自动恢复备选，恢复失败会立即报错。
 
@@ -64,20 +64,26 @@ def assistant_features(value) -> set[str]:
 
 
 def status(uid: int) -> dict:
-    row = db.connect().execute("""SELECT selection_assistant_at,selection_assistant_last_seen,selection_assistant_features
+    row = db.connect().execute("""SELECT selection_assistant_at,selection_assistant_last_seen,
+                               selection_assistant_features,selection_assistant_sync_seq,
+                               selection_assistant_synced_seq,selection_assistant_synced_at
                                FROM users WHERE id=?""", (uid,)).fetchone()
     return {
         "enabled": bool(row and row["selection_assistant_at"]),
         "paired_at": row["selection_assistant_at"] if row else None,
         "last_seen_at": row["selection_assistant_last_seen"] if row else None,
         "features": sorted(assistant_features(row["selection_assistant_features"])) if row else [],
+        "sync_seq": int(row["selection_assistant_sync_seq"] or 0) if row else 0,
+        "synced_seq": int(row["selection_assistant_synced_seq"] or 0) if row else 0,
+        "synced_at": row["selection_assistant_synced_at"] if row else None,
     }
 
 
 def revoke(uid: int) -> None:
     with db.tx() as c:
         c.execute("""UPDATE users SET selection_assistant_hash=NULL,selection_assistant_at=NULL,
-                     selection_assistant_last_seen=NULL,selection_assistant_features='[]' WHERE id=?""", (uid,))
+                     selection_assistant_last_seen=NULL,selection_assistant_features='[]',
+                     selection_assistant_synced_seq=0,selection_assistant_synced_at=NULL WHERE id=?""", (uid,))
 
 
 def package(uid: int, platform: str) -> bytes:
@@ -94,7 +100,8 @@ def package(uid: int, platform: str) -> bytes:
     now = db.now()
     with db.tx() as c:
         changed = c.execute("""UPDATE users SET selection_assistant_hash=?,selection_assistant_at=?,
-                             selection_assistant_last_seen=NULL WHERE id=?""", (_hash(token), now, uid)).rowcount
+                             selection_assistant_last_seen=NULL,selection_assistant_synced_seq=0,
+                             selection_assistant_synced_at=NULL WHERE id=?""", (_hash(token), now, uid)).rowcount
     if not changed:
         raise cs.SelectionError("本站登录态已失效，请重新登录", 401)
     config = {
@@ -124,11 +131,70 @@ def _running_plan(uid: int, plan_id: int):
     return row
 
 
+def _sync_state(uid: int) -> tuple[int, list[dict]]:
+    user_row = db.connect().execute("SELECT selection_assistant_sync_seq FROM users WHERE id=?", (uid,)).fetchone()
+    sync_seq = int(user_row["selection_assistant_sync_seq"] or 0) if user_row else 0
+    rows = db.connect().execute("""SELECT * FROM selection_plans
+                                WHERE user_id=? AND status IN ('scheduled','running','monitoring')
+                                ORDER BY start_at,id LIMIT 20""", (uid,)).fetchall()
+    summaries: list[dict] = []
+    for row in rows:
+        try:
+            payload = cs._payload(row)
+        except cs.SelectionError:
+            continue
+        summaries.append({
+            "id": row["id"],
+            "turn_name": payload.get("turn_name") or f"批次 {row['turn_id']}",
+            "status": row["status"],
+            "mode": cs._mode(payload),
+            "monitor_first": bool(payload.get("monitor_first")),
+            "start_at": row["start_at"],
+            "end_at": row["end_at"],
+            "next_attempt_at": row["next_attempt_at"],
+            "lesson_count": len(payload.get("lessons") or []),
+            "selected_count": len(cs._selected_ids(row)),
+        })
+    return sync_seq, summaries
+
+
+def _ack_sync(uid: int, sync_seq: int, *, force: bool = False) -> None:
+    now = db.now()
+    with db.tx() as c:
+        if force:
+            c.execute("""UPDATE users SET selection_assistant_synced_seq=MAX(selection_assistant_synced_seq, ?),
+                         selection_assistant_synced_at=?,selection_assistant_last_seen=? WHERE id=?""",
+                      (sync_seq, now, now, uid))
+        else:
+            c.execute("""UPDATE users SET selection_assistant_synced_seq=MAX(selection_assistant_synced_seq, ?),
+                         selection_assistant_synced_at=? WHERE id=? AND selection_assistant_synced_seq<?""",
+                      (sync_seq, now, uid, sync_seq))
+
+
+def request_sync(uid: int) -> dict:
+    with db.tx() as c:
+        c.execute("UPDATE users SET selection_assistant_sync_seq=selection_assistant_sync_seq+1 WHERE id=?", (uid,))
+    return status(uid)
+
+
+def sync(uid: int, features: list[str] | None = None) -> dict:
+    now = db.now()
+    if features is not None:
+        supported = assistant_features(json.dumps(features))
+        with db.tx() as c:
+            c.execute("UPDATE users SET selection_assistant_features=? WHERE id=?", (json.dumps(sorted(supported)), uid))
+    sync_seq, plans = _sync_state(uid)
+    _ack_sync(uid, sync_seq, force=True)
+    return {"ok": True, "sync_seq": sync_seq, "plans": plans, "server_time": now}
+
+
 def claim(uid: int, features: list[str] | None = None) -> dict:
     now = db.now()
     supported = assistant_features(json.dumps(features or []))
     with db.tx() as c:
         c.execute("UPDATE users SET selection_assistant_features=? WHERE id=?", (json.dumps(sorted(supported)), uid))
+    sync_seq, upcoming = _sync_state(uid)
+    _ack_sync(uid, sync_seq)
     rows = db.connect().execute("""SELECT * FROM selection_plans WHERE user_id=? AND status IN ('scheduled','monitoring')
                                 AND start_at<=? AND end_at>=? AND (next_attempt_at IS NULL OR next_attempt_at<=?)
                                 ORDER BY start_at,id LIMIT 20""", (uid, now + cs.PREPARE_SECONDS, now, now)).fetchall()
@@ -143,7 +209,7 @@ def claim(uid: int, features: list[str] | None = None) -> dict:
             payload = candidate_payload
             break
     if not row:
-        return {"plan": None, "server_time": now}
+        return {"plan": None, "server_time": now, "sync_seq": sync_seq, "upcoming": upcoming}
     try:
         cookies = service._stored_cookies(uid)
         if not cookies:
@@ -168,12 +234,17 @@ def claim(uid: int, features: list[str] | None = None) -> dict:
         "entry_url": cs.ENTRY_URL,
         "api_base": cs.API_BASE,
         "server_time": now,
+        "sync_seq": sync_seq,
+        "upcoming": upcoming,
     }
 
 
-def heartbeat(uid: int, plan_id: int) -> None:
+def heartbeat(uid: int, plan_id: int) -> dict:
     _running_plan(uid, plan_id)
     cs._touch_running(plan_id)
+    row = db.connect().execute("SELECT selection_assistant_sync_seq FROM users WHERE id=?", (uid,)).fetchone()
+    sync_seq = int(row["selection_assistant_sync_seq"] or 0) if row else 0
+    return {"ok": True, "sync_seq": sync_seq}
 
 
 def pending(uid: int, plan_id: int, lesson_id: int, request_id: str, operation: str = "add") -> None:

@@ -331,13 +331,21 @@ function Assistant() {
   const [status, setStatus] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [downloading, setDownloading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const mounted = useRef(true);
   const { toast, confirm } = useFeedback();
   const load = useCallback(async () => {
-    try { setStatus(await api.get("api/course-selection/assistant")); }
-    catch (err) { toast((err as Error).message, "error"); }
-    finally { setLoading(false); }
+    try {
+      const next = await api.get("api/course-selection/assistant");
+      if (mounted.current) setStatus(next);
+    } catch (err) { if (mounted.current) toast((err as Error).message, "error"); }
+    finally { if (mounted.current) setLoading(false); }
   }, [toast]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    mounted.current = true;
+    void load();
+    return () => { mounted.current = false; };
+  }, [load]);
   const online = Boolean(status?.last_seen_at && Date.now() / 1000 - status.last_seen_at < 45);
   const outdated = online && !["multiple", "preference_limit", "seat_swap"].every((feature) => (status.features || []).includes(feature));
   const download = async () => {
@@ -352,5 +360,35 @@ function Assistant() {
     } catch (err) { toast((err as Error).message, "error"); }
     finally { setDownloading(false); }
   };
-  return <div className="assistant-layout"><section className="assistant-hero"><div className="assistant-illustration"><Laptop /><span><Zap /></span><i /><i /></div><span className="eyebrow">本地助手</span><h2>在自己的电脑上运行抢课</h2><p>本地助手使用你的电脑网络访问学校系统，适合需要通过校园网或学校 VPN 选课的情况。下载的配对文件仅供本人使用。</p><div className="assistant-features"><span><ShieldCheck /> 使用本人网络</span><span><RefreshCw /> 断线后继续</span><span><ListChecks /> 查看选课记录</span></div></section><section className="assistant-setup"><div className="assistant-status"><span className={online && !outdated ? "online" : ""} /><div><strong>{outdated ? "助手需要更新" : online ? "本地助手运行中" : status?.enabled ? "已配对，当前离线" : "尚未配对本地助手"}</strong><p>{status?.last_seen_at ? `最近在线 ${T.formatDateTime(status.last_seen_at)}` : "下载个人配对包，解压并运行即可开始"}</p></div></div><label className="field"><span>选择操作系统</span><select className="select" value={platform} onChange={(e) => setPlatform(e.target.value)}><option value="windows-amd64">Windows 64 位</option><option value="macos-arm64">macOS · Apple 芯片</option><option value="macos-amd64">macOS · Intel</option><option value="linux-amd64">Linux · x86_64</option><option value="linux-arm64">Linux · ARM64</option></select></label><button className="button primary full" disabled={downloading || loading} onClick={download}>{downloading ? <Spinner /> : <Download />}{downloading ? "正在生成配对包…" : "下载本地助手"}</button><p className="form-hint">解压后运行，并保持窗口开启。配置文件包含你的账号凭证，请勿分享。</p>{status?.enabled && <button className="button ghost full" onClick={async () => { if (!await confirm({ title: "解绑本地助手？", message: "已下载的配置将立即失效。", confirmText: "解绑", danger: true })) return; try { await api.post("api/course-selection/assistant/revoke"); await load(); toast("本地助手已解绑", "success"); } catch (err) { toast((err as Error).message, "error"); } }}>解绑当前助手</button>}</section></div>;
+  const syncAssistant = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      const requested = await api.post<any>("api/course-selection/assistant/sync");
+      if (!mounted.current) return;
+      setStatus(requested);
+      const targetSeq = Number(requested?.sync_seq || 0);
+      let acked = Number(requested?.synced_seq || 0) >= targetSeq;
+      for (let attempt = 0; !acked && attempt < 10 && mounted.current; attempt++) {
+        await new Promise((resolve) => window.setTimeout(resolve, 500));
+        if (!mounted.current) return;
+        const next = await api.get<any>("api/course-selection/assistant");
+        if (!mounted.current) return;
+        setStatus(next);
+        acked = Number(next?.synced_seq || 0) >= targetSeq;
+      }
+      if (!mounted.current) return;
+      if (acked) toast("本地助手已同步最新抢课方案", "success");
+      else toast(online ? "已发送同步请求，如使用旧版助手请重新下载或等待 1 秒自动同步" : "已记录同步请求，启动本地助手后将自动获取最新方案", "info");
+    } catch (err) {
+      if (mounted.current) toast((err as Error).message, "error");
+    } finally {
+      if (mounted.current) setSyncing(false);
+    }
+  };
+  const statusDetail = [
+    status?.last_seen_at ? `最近在线 ${T.formatDateTime(status.last_seen_at)}` : "下载个人配对包，解压并运行即可开始",
+    status?.synced_at ? `已同步 ${T.formatDateTime(status.synced_at)}` : "",
+  ].filter(Boolean).join(" · ");
+  return <div className="assistant-layout"><section className="assistant-hero"><div className="assistant-illustration"><Laptop /><span><Zap /></span><i /><i /></div><span className="eyebrow">本地助手</span><h2>在自己的电脑上运行抢课</h2><p>本地助手使用你的电脑网络访问学校系统，适合需要通过校园网或学校 VPN 选课的情况。下载的配对文件仅供本人使用。</p><div className="assistant-features"><span><ShieldCheck /> 使用本人网络</span><span><RefreshCw /> 断线后继续</span><span><ListChecks /> 查看选课记录</span></div></section><section className="assistant-setup"><div className="assistant-status"><span className={online && !outdated ? "online" : ""} /><div><strong>{outdated ? "助手需要更新" : online ? "本地助手运行中" : status?.enabled ? "已配对，当前离线" : "尚未配对本地助手"}</strong><p>{statusDetail}</p></div></div><label className="field"><span>选择操作系统</span><select className="select" value={platform} onChange={(e) => setPlatform(e.target.value)}><option value="windows-amd64">Windows 64 位</option><option value="macos-arm64">macOS · Apple 芯片</option><option value="macos-amd64">macOS · Intel</option><option value="linux-amd64">Linux · x86_64</option><option value="linux-arm64">Linux · ARM64</option></select></label><button className="button primary full" disabled={downloading || loading} onClick={download}>{downloading ? <Spinner /> : <Download />}{downloading ? "正在生成配对包…" : "下载本地助手"}</button>{status?.enabled && <button className="button secondary full" disabled={syncing || loading} onClick={() => void syncAssistant()}>{syncing ? <Spinner /> : <RefreshCw />}{syncing ? "正在通知本地助手…" : "立即同步抢课方案"}</button>}<p className="form-hint">运行中按 r + 回车，或点上方按钮即可主动刷新方案，无需重启助手。配置文件包含你的账号凭证，请勿分享。</p>{status?.enabled && <button className="button ghost full" onClick={async () => { if (!await confirm({ title: "解绑本地助手？", message: "已下载的配置将立即失效。", confirmText: "解绑", danger: true })) return; try { await api.post("api/course-selection/assistant/revoke"); await load(); toast("本地助手已解绑", "success"); } catch (err) { toast((err as Error).message, "error"); } }}>解绑当前助手</button>}</section></div>;
 }

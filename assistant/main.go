@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -19,11 +20,14 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
-const version = "1.3.0"
+const version = "1.4.0"
+
+var assistantFeatures = []string{"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync"}
 
 var errAuthentication = errors.New("学校登录态已失效，请在网页重新登录后下载新配对包")
 
@@ -74,12 +78,33 @@ type Plan struct {
 	Lessons           []Lesson `json:"lessons"`
 }
 
+type UpcomingPlan struct {
+	ID            int     `json:"id"`
+	TurnName      string  `json:"turn_name"`
+	Status        string  `json:"status"`
+	Mode          string  `json:"mode"`
+	MonitorFirst  bool    `json:"monitor_first"`
+	StartAt       float64 `json:"start_at"`
+	EndAt         float64 `json:"end_at"`
+	LessonCount   int     `json:"lesson_count"`
+	SelectedCount int     `json:"selected_count"`
+}
+
+type SyncResponse struct {
+	OK         bool           `json:"ok"`
+	SyncSeq    int64          `json:"sync_seq"`
+	Plans      []UpcomingPlan `json:"plans"`
+	ServerTime float64        `json:"server_time"`
+}
+
 type Claim struct {
-	Plan       *Plan    `json:"plan"`
-	Cookies    []Cookie `json:"cookies"`
-	EntryURL   string   `json:"entry_url"`
-	APIBase    string   `json:"api_base"`
-	ServerTime float64  `json:"server_time"`
+	Plan       *Plan          `json:"plan"`
+	Cookies    []Cookie       `json:"cookies"`
+	EntryURL   string         `json:"entry_url"`
+	APIBase    string         `json:"api_base"`
+	ServerTime float64        `json:"server_time"`
+	SyncSeq    int64          `json:"sync_seq"`
+	Upcoming   []UpcomingPlan `json:"upcoming"`
 }
 
 type Worker struct {
@@ -90,6 +115,10 @@ type Worker struct {
 	rateMu        sync.Mutex
 	nextCall      time.Time
 	cooldownUntil time.Time
+	refreshCh     chan struct{}
+	syncSeq       atomic.Int64
+	summaryMu     sync.Mutex
+	lastSummary   string
 }
 
 type School struct {
@@ -131,19 +160,21 @@ func main() {
 	}
 	defer logFile.Close()
 	logger := log.New(io.MultiWriter(os.Stdout, logFile), "", log.LstdFlags)
-	logger.Printf("南财课表本地抢课助手 %s 已启动", version)
+	logger.Printf("南财课表本地抢课助手 %s 已启动（按 r + 回车可随时主动刷新方案，按 Ctrl+C 退出）", version)
 	config, err := loadConfig(*configPath)
 	if err != nil {
 		logger.Fatal(err)
 	}
 	worker := &Worker{
-		config: config,
-		http:   &http.Client{Timeout: 12 * time.Second},
-		log:    logger,
-		sem:    make(chan struct{}, 6),
+		config:    config,
+		http:      &http.Client{Timeout: 12 * time.Second},
+		log:       logger,
+		sem:       make(chan struct{}, 6),
+		refreshCh: make(chan struct{}, 1),
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	worker.startRefreshInput(ctx)
 	worker.run(ctx)
 	logger.Print("助手已退出")
 }
@@ -189,17 +220,138 @@ func loadConfig(path string) (Config, error) {
 	return config, nil
 }
 
+func (w *Worker) observeSyncSeq(seq int64) bool {
+	for {
+		current := w.syncSeq.Load()
+		if seq <= current {
+			return false
+		}
+		if w.syncSeq.CompareAndSwap(current, seq) {
+			return true
+		}
+	}
+}
+
+func (w *Worker) startRefreshInput(ctx context.Context) {
+	if w.refreshCh == nil {
+		return
+	}
+	go func() {
+		scanner := bufio.NewScanner(os.Stdin)
+		for scanner.Scan() {
+			if ctx.Err() != nil {
+				return
+			}
+			line := strings.ToLower(strings.TrimSpace(scanner.Text()))
+			if line == "" || line == "r" || line == "refresh" || line == "sync" {
+				select {
+				case w.refreshCh <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+}
+
+func formatCountdown(seconds float64) string {
+	total := int(seconds)
+	if total <= 0 {
+		return "已开放"
+	}
+	if total >= 3600 {
+		return fmt.Sprintf("还有 %d小时%d分 开放", total/3600, (total%3600)/60)
+	}
+	if total >= 60 {
+		return fmt.Sprintf("还有 %d分%d秒 开放", total/60, total%60)
+	}
+	return fmt.Sprintf("还有 %d秒 开放", total)
+}
+
+func planStatusLabel(status string) string {
+	switch status {
+	case "scheduled":
+		return "待开放"
+	case "running":
+		return "执行中"
+	case "monitoring":
+		return "监控第一志愿"
+	default:
+		return status
+	}
+}
+
+func (w *Worker) formatSummary(plans []UpcomingPlan, serverTime float64) string {
+	if len(plans) == 0 {
+		return "当前没有待执行或监控中的抢课计划"
+	}
+	parts := make([]string, 0, len(plans))
+	for _, p := range plans {
+		name := p.TurnName
+		if name == "" {
+			name = fmt.Sprintf("计划 #%d", p.ID)
+		}
+		state := planStatusLabel(p.Status)
+		if p.Status == "scheduled" && serverTime > 0 && p.StartAt > serverTime {
+			state = formatCountdown(p.StartAt - serverTime)
+		}
+		parts = append(parts, fmt.Sprintf("%s（%s，%d 门志愿，已选 %d）", name, state, p.LessonCount, p.SelectedCount))
+	}
+	return fmt.Sprintf("共 %d 个计划：%s", len(plans), strings.Join(parts, "；"))
+}
+
+func (w *Worker) logSummary(source string, plans []UpcomingPlan, serverTime float64, force bool) {
+	summary := w.formatSummary(plans, serverTime)
+	w.summaryMu.Lock()
+	unchanged := summary == w.lastSummary
+	w.lastSummary = summary
+	w.summaryMu.Unlock()
+	if !force && unchanged {
+		return
+	}
+	w.rateMu.Lock()
+	coolLeft := time.Until(w.cooldownUntil)
+	w.rateMu.Unlock()
+	extra := ""
+	if coolLeft > 0 {
+		extra = fmt.Sprintf("（限流冷却剩余 %.0f 秒）", coolLeft.Seconds())
+	}
+	if w.log != nil {
+		w.log.Printf("%s：%s%s", source, summary, extra)
+	}
+}
+
+func (w *Worker) syncNow(forceLog bool) error {
+	var resp SyncResponse
+	if err := w.rpc("sync", map[string]any{"features": assistantFeatures}, &resp); err != nil {
+		return err
+	}
+	w.observeSyncSeq(resp.SyncSeq)
+	w.logSummary("主动刷新", resp.Plans, resp.ServerTime, forceLog)
+	return nil
+}
+
 func (w *Worker) run(ctx context.Context) {
+	if err := w.syncNow(true); err != nil {
+		w.log.Printf("初始同步方案失败：%v", err)
+	}
 	active := 0
 	done := make(chan struct{})
 	for {
 		for active < w.config.Workers && ctx.Err() == nil {
 			var claim Claim
-			err := w.rpc("claim", map[string]any{"features": []string{"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap"}}, &claim)
+			err := w.rpc("claim", map[string]any{"features": assistantFeatures}, &claim)
 			if err != nil {
 				w.log.Printf("领取计划失败：%v", err)
 				time.Sleep(time.Second)
 				continue
+			}
+			advanced := w.observeSyncSeq(claim.SyncSeq)
+			if claim.Upcoming != nil || advanced {
+				source := "方案更新"
+				if advanced {
+					source = "同步最新方案"
+				}
+				w.logSummary(source, claim.Upcoming, claim.ServerTime, advanced)
 			}
 			if claim.Plan == nil {
 				break
@@ -229,6 +381,10 @@ func (w *Worker) run(ctx context.Context) {
 		if active == 0 {
 			select {
 			case <-ctx.Done():
+			case <-w.refreshCh:
+				if err := w.syncNow(true); err != nil {
+					w.log.Printf("主动刷新失败：%v", err)
+				}
 			case <-time.After(time.Second):
 			}
 			continue
@@ -237,6 +393,10 @@ func (w *Worker) run(ctx context.Context) {
 		case <-done:
 			active--
 		case <-ctx.Done():
+		case <-w.refreshCh:
+			if err := w.syncNow(true); err != nil {
+				w.log.Printf("主动刷新失败：%v", err)
+			}
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
@@ -752,8 +912,14 @@ func (s *School) heartbeat() {
 	if time.Since(s.lastBeat) < 5*time.Second {
 		return
 	}
-	if err := s.worker.rpc("heartbeat", map[string]any{"plan_id": s.plan.ID}, nil); err == nil {
+	var resp struct {
+		SyncSeq int64 `json:"sync_seq"`
+	}
+	if err := s.worker.rpc("heartbeat", map[string]any{"plan_id": s.plan.ID}, &resp); err == nil {
 		s.lastBeat = time.Now()
+		if resp.SyncSeq > 0 {
+			s.worker.observeSyncSeq(resp.SyncSeq)
+		}
 	}
 }
 
@@ -935,6 +1101,7 @@ func (s *School) recoveryLesson() *Lesson {
 
 func (s *School) run(ctx context.Context) {
 	plan := s.plan
+	startSeq := s.worker.syncSeq.Load()
 	for {
 		if float64(time.Now().Unix()) >= plan.EndAt {
 			s.worker.finish(plan.ID, "failed", nil, "选课批次已结束，未能选中全部目标", "")
@@ -956,6 +1123,12 @@ func (s *School) run(ctx context.Context) {
 			}
 		}
 		if delay := timeUntil(plan.StartAt); delay > 0 {
+			s.heartbeat()
+			if s.worker.syncSeq.Load() != startSeq && plan.PendingRequestID == "" {
+				s.worker.log.Printf("计划 %d 检测到方案已更新，重新同步最新计划", plan.ID)
+				s.worker.finish(plan.ID, "retry", nil, "已触发重新同步，将重新领取最新计划", "")
+				return
+			}
 			time.Sleep(minDuration(delay, 200*time.Millisecond))
 			continue
 		}

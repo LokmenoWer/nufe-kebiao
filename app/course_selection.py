@@ -917,6 +917,7 @@ def save_plan(uid: int, student_id: int, turn_id: int, lesson_ids: list[int],
                    crypto.encrypt_json(payload, "selection_plan", uid), now, now))
         c.execute("""DELETE FROM selection_events WHERE plan_id=(
                      SELECT id FROM selection_plans WHERE user_id=? AND turn_id=?)""", (uid, turn_id))
+        c.execute("UPDATE users SET selection_assistant_sync_seq=selection_assistant_sync_seq+1 WHERE id=?", (uid,))
     _save_session(uid, session)
     row = db.connect().execute("SELECT * FROM selection_plans WHERE user_id=? AND turn_id=?", (uid, turn_id)).fetchone()
     return _plan(row, payload)
@@ -928,6 +929,8 @@ def cancel_plan(uid: int, plan_id: int) -> None:
                              WHERE id=? AND user_id=? AND status IN ('scheduled','failed','cancelled','monitoring','success')
                              AND pending_request_id IS NULL""",
                             (db.now(), db.now(), plan_id, uid)).rowcount
+        if changed:
+            c.execute("UPDATE users SET selection_assistant_sync_seq=selection_assistant_sync_seq+1 WHERE id=?", (uid,))
     if not changed:
         raise SelectionError("计划正在执行或已经结束，不能取消", 409)
 

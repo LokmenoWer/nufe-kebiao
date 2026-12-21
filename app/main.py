@@ -1075,6 +1075,11 @@ def selection_assistant_revoke(sess=Depends(csrf_protected)):
     return {"ok": True}
 
 
+@app.post("/api/course-selection/assistant/sync")
+def selection_assistant_sync(sess=Depends(csrf_protected)):
+    return _selection_result(lambda: selection_assistant.request_sync(sess["id"]))
+
+
 @app.get("/assistant/ping")
 def assistant_ping(request: Request):
     uid = _selection_result(lambda: _assistant_user(request))
@@ -1089,11 +1094,18 @@ def assistant_claim(body: AssistantClaimIn, request: Request):
     return _selection_result(lambda: selection_assistant.claim(uid, body.features))
 
 
+@app.post("/assistant/sync")
+def assistant_sync(body: AssistantClaimIn, request: Request):
+    uid = _selection_result(lambda: _assistant_user(request))
+    if any(len(feature) > 30 for feature in body.features):
+        raise HTTPException(422, "助手能力参数不正确")
+    return _selection_result(lambda: selection_assistant.sync(uid, body.features))
+
+
 @app.post("/assistant/heartbeat")
 def assistant_heartbeat(body: AssistantPlanIn, request: Request):
     uid = _selection_result(lambda: _assistant_user(request))
-    _selection_result(lambda: selection_assistant.heartbeat(uid, body.plan_id))
-    return {"ok": True}
+    return _selection_result(lambda: selection_assistant.heartbeat(uid, body.plan_id))
 
 
 @app.post("/assistant/pending")

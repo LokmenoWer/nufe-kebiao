@@ -258,3 +258,72 @@ def test_assistant_removed_in_multiple_mode_and_finish_preserves_continue(uid, m
     assert resp_removed.json() == {"ok": True, "continue": True}
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
     assert cs._selected_ids(fresh) == set()
+
+
+def test_active_sync_endpoints_and_claim_summary(uid):
+    from app.security import create_session
+    from fastapi import Response
+
+    future_plan_id = _plan(uid, mode="multiple")
+    with db.tx() as c:
+        c.execute("UPDATE selection_plans SET start_at=? WHERE id=?", (NOW + 120, future_plan_id))
+    token = sa.TOKEN_PREFIX + "c" * 43
+    with db.tx() as c:
+        c.execute("UPDATE users SET selection_assistant_hash=?,selection_assistant_at=? WHERE id=?",
+                  (sa._hash(token), NOW, uid))
+    client = TestClient(app)
+    assistant_headers = {"Authorization": f"Bearer {token}"}
+
+    # Web sync requires CSRF
+    web_client = TestClient(app)
+    resp = Response()
+    csrf = create_session(resp, uid, keep_login=False)
+    cookie = resp.headers["set-cookie"].split(";", 1)[0]
+    name, value = cookie.split("=", 1)
+    web_client.cookies.set(name, value)
+    assert web_client.post("/api/course-selection/assistant/sync", headers={"Origin": "http://testserver"}).status_code == 403
+    sync_req = web_client.post(
+        "/api/course-selection/assistant/sync",
+        headers={"Origin": "http://testserver", "X-CSRF-Token": csrf},
+    )
+    assert sync_req.status_code == 200
+    target_seq = sync_req.json()["sync_seq"]
+    assert target_seq == 1
+    assert sync_req.json()["synced_seq"] == 0
+
+    # Claim returns summary & sync_seq even when plan is >20s in future, and acknowledges sync_seq
+    claim_resp = client.post("/assistant/claim", headers=assistant_headers, json={"features": ["active_sync", "multiple"]})
+    assert claim_resp.status_code == 200
+    claim_body = claim_resp.json()
+    assert claim_body["plan"] is None
+    assert claim_body["sync_seq"] == target_seq
+    assert len(claim_body["upcoming"]) == 1
+    assert claim_body["upcoming"][0]["id"] == future_plan_id
+    assert sa.status(uid)["synced_seq"] == target_seq
+    assert sa.status(uid)["synced_at"] is not None
+
+    # Explicit /assistant/sync also returns summary and updates synced_at
+    sync_req2 = web_client.post(
+        "/api/course-selection/assistant/sync",
+        headers={"Origin": "http://testserver", "X-CSRF-Token": csrf},
+    )
+    target_seq2 = sync_req2.json()["sync_seq"]
+    assert target_seq2 == 2
+    assistant_sync_resp = client.post("/assistant/sync", headers=assistant_headers, json={"features": ["active_sync"]})
+    assert assistant_sync_resp.status_code == 200
+    assert assistant_sync_resp.json()["sync_seq"] == target_seq2
+    assert assistant_sync_resp.json()["plans"][0]["id"] == future_plan_id
+    assert sa.status(uid)["synced_seq"] == target_seq2
+
+    # Heartbeat returns current sync_seq
+    with db.tx() as c:
+        c.execute("UPDATE selection_plans SET status='running' WHERE id=?", (future_plan_id,))
+    hb = client.post("/assistant/heartbeat", headers=assistant_headers, json={"plan_id": future_plan_id})
+    assert hb.status_code == 200
+    assert hb.json() == {"ok": True, "sync_seq": target_seq2}
+
+    # Cancelling a plan increments sync_seq
+    with db.tx() as c:
+        c.execute("UPDATE selection_plans SET status='scheduled' WHERE id=?", (future_plan_id,))
+    cs.cancel_plan(uid, future_plan_id)
+    assert sa.status(uid)["sync_seq"] == target_seq2 + 1
