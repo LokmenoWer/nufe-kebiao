@@ -14,7 +14,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
-from . import config, course_selection, crypto, db, node_refresh, node_selection, polite
+from . import config, course_selection, crypto, db, node_probe, node_refresh, node_selection, polite
 
 log = logging.getLogger("kebiao.worker")
 _stop = threading.Event()
@@ -83,22 +83,53 @@ def cancel(job_id: str) -> dict:
         return {"cancelled": True}
 
 
+def _purge_released(c: sqlite3.Connection, job_id: str, local_id: int) -> None:
+    if node_selection.purge_released(c, local_id):
+        c.execute("UPDATE node_jobs SET local_id=NULL WHERE job_id=?", (job_id,))
+
+
+def withdraw(job_id: str) -> dict:
+    """只有节点确认已放弃执行权，主站或本地助手才能接手同一份计划。"""
+    with db.tx() as c:
+        job = c.execute("SELECT * FROM node_jobs WHERE job_id=?", (job_id,)).fetchone()
+        if not job:
+            # 投递可能仍在路上。先占住任务号，防止后到的 put 再次创建计划。
+            now = db.now()
+            c.execute("""INSERT INTO node_jobs(job_id,kind,execute_at,expires_at,state,finished_at)
+                         VALUES(?,'selection',?,?,'released',?)""", (job_id, now, now, now))
+            return {"released": True}
+        if job["state"] == "released":
+            return {"released": True}
+        if job["kind"] != "selection" or job["state"] != "waiting":
+            return {"released": False}
+        if not node_selection.withdraw(c, job["local_id"]):
+            return {"released": False}
+        c.execute("UPDATE node_jobs SET state='released',finished_at=? WHERE job_id=?", (db.now(), job_id))
+        # 若预热线程尚未退出，暂留临时用户，避免新的计划复用其行号。
+        _purge_released(c, job_id, job["local_id"])
+        return {"released": True}
+
+
 def _poll(job_id: str) -> dict:
     job = db.connect().execute("SELECT * FROM node_jobs WHERE job_id=?", (job_id,)).fetchone()
     if not job or job["state"] in ("ack", "cancelled"):
         return {"gone": True}
+    if job["state"] == "released":
+        return {"released": True}
     if job["state"] == "done":
         return {"result": crypto.decrypt_json(job["enc_result"], "result-" + job_id, 0)}
     if job["kind"] == "selection":
         progress = node_selection.progress(job["local_id"])
         if progress:
             return {"progress": progress}
+        if probe := node_probe.read(job_id):
+            return {"probe": probe}
     return {}
 
 
 def dispatch(action: str, data: dict) -> dict:
     if action == "ping":
-        return {"protocol": 1, "now": db.now()}
+        return {"protocol": 1, "now": db.now(), "cooldown": polite.cooldown_remaining()}
     if action == "acquire":
         return polite.remote_acquire(data)
     if action == "release":
@@ -107,6 +138,8 @@ def dispatch(action: str, data: dict) -> dict:
         return put(data)
     if action == "cancel":
         return cancel(_check_id(data["id"]))
+    if action == "withdraw":
+        return withdraw(_check_id(data["id"]))
     if action not in ("poll", "ack") or not isinstance(data["ids"], list) or len(data["ids"]) > 32:
         raise ValueError
     ids = [_check_id(key) for key in data["ids"]]
@@ -163,10 +196,15 @@ def harvest() -> None:
                 c.execute("DELETE FROM users WHERE id=?", (row["local_id"],))
     now = db.now()
     with db.tx() as c:
+        released = c.execute(
+            "SELECT job_id,local_id FROM node_jobs WHERE state='released' AND local_id IS NOT NULL"
+        ).fetchall()
+        for row in released:
+            _purge_released(c, row["job_id"], row["local_id"])
         c.execute("UPDATE node_jobs SET enc_result=NULL,state='ack' WHERE state='done' AND finished_at<?",
                   (now - _RETENTION,))
-        c.execute("DELETE FROM node_jobs WHERE state IN ('ack','cancelled') AND finished_at<? AND expires_at<?",
-                  (now - _RETENTION, now))
+        c.execute("""DELETE FROM node_jobs WHERE state IN ('ack','cancelled','released')
+                     AND local_id IS NULL AND finished_at<? AND expires_at<?""", (now - _RETENTION, now))
 
 
 def _loop(refresh: bool) -> None:
@@ -182,6 +220,15 @@ def _loop(refresh: bool) -> None:
         _stop.wait(0.5)
 
 
+def _probe_loop() -> None:
+    while not _stop.is_set():
+        try:
+            node_probe.run_once()
+        except Exception as exc:
+            log.warning("节点开抢预检失败 %s", type(exc).__name__)
+        _stop.wait(1)
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     if not config.SCHOOL_NODE_WORKER or not config.SCHOOL_NODE_TOKEN:
@@ -194,6 +241,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     _stop.clear()
     course_selection.start()
     threads = [threading.Thread(target=_loop, args=(refresh,), daemon=True) for refresh in (False, True)]
+    threads.append(threading.Thread(target=_probe_loop, name="node-probe", daemon=True))
     for t in threads:
         t.start()
     try:

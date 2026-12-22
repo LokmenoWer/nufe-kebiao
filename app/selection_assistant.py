@@ -6,10 +6,13 @@ import json
 import re
 import secrets
 import zipfile
+from collections.abc import Callable
+from functools import wraps
+from typing import ParamSpec, TypeVar
 from urllib.parse import urlparse
 
 from . import course_selection as cs
-from . import db, service
+from . import db, node_selection, service
 from .config import PUBLIC_BASE_URL, ROOT
 from .selection import store
 
@@ -46,14 +49,9 @@ def _hash(token: str) -> str:
 def authenticate(token: str) -> int:
     if not TOKEN_RE.fullmatch(token):
         raise cs.SelectionError("本地助手配对已失效，请重新下载配对包", 401)
-    row = db.connect().execute("SELECT id,selection_assistant_last_seen FROM users WHERE selection_assistant_hash=?",
-                               (_hash(token),)).fetchone()
+    row = db.connect().execute("SELECT id FROM users WHERE selection_assistant_hash=?", (_hash(token),)).fetchone()
     if not row:
         raise cs.SelectionError("本地助手配对已失效，请重新下载配对包", 401)
-    now = db.now()
-    if row["selection_assistant_last_seen"] is None or now - row["selection_assistant_last_seen"] > 30:
-        with db.tx() as c:
-            c.execute("UPDATE users SET selection_assistant_last_seen=? WHERE id=?", (now, row["id"]))
     return row["id"]
 
 
@@ -102,7 +100,7 @@ def package(uid: int, platform: str) -> bytes:
     now = db.now()
     with db.tx() as c:
         changed = c.execute("""UPDATE users SET selection_assistant_hash=?,selection_assistant_at=?,
-                             selection_assistant_last_seen=NULL,selection_assistant_synced_seq=0,
+                             selection_assistant_last_seen=NULL,selection_assistant_features='[]',selection_assistant_synced_seq=0,
                              selection_assistant_synced_at=NULL WHERE id=?""", (_hash(token), now, uid)).rowcount
     if not changed:
         raise cs.SelectionError("本站登录态已失效，请重新登录", 401)
@@ -126,9 +124,25 @@ def package(uid: int, platform: str) -> bytes:
     return buffer.getvalue()
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _guard_report(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    """从检查归属到写入回报期间，不允许超时回收和新一轮认领插队。"""
+    @wraps(fn)
+    def guarded(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with node_selection.dispatch_lock:
+            return fn(*args, **kwargs)
+
+    return guarded
+
+
 def _running_plan(uid: int, plan_id: int):
+    # 兼容升级前已在执行、尚未记录 executor 的本地助手。
     row = db.connect().execute(
-        """SELECT * FROM selection_plans WHERE id=? AND user_id=? AND NOT EXISTS
+        """SELECT * FROM selection_plans WHERE id=? AND user_id=?
+           AND (executor='assistant' OR executor IS NULL) AND NOT EXISTS
            (SELECT 1 FROM node_dispatch WHERE kind='selection' AND plan_id=selection_plans.id)""",
         (plan_id, uid),
     ).fetchone()
@@ -169,8 +183,7 @@ def _ack_sync(uid: int, sync_seq: int, *, force: bool = False) -> None:
     with db.tx() as c:
         if force:
             c.execute("""UPDATE users SET selection_assistant_synced_seq=MAX(selection_assistant_synced_seq, ?),
-                         selection_assistant_synced_at=?,selection_assistant_last_seen=? WHERE id=?""",
-                      (sync_seq, now, now, uid))
+                         selection_assistant_synced_at=? WHERE id=?""", (sync_seq, now, uid))
         else:
             c.execute("""UPDATE users SET selection_assistant_synced_seq=MAX(selection_assistant_synced_seq, ?),
                          selection_assistant_synced_at=? WHERE id=? AND selection_assistant_synced_seq<?""",
@@ -183,22 +196,28 @@ def request_sync(uid: int) -> dict:
     return status(uid)
 
 
+def _announce(uid: int, supported: set[str] | None) -> None:
+    # 只有领取、同步和有效的执行心跳证明助手可用。能力与在线时间一起提交，
+    # 避免旧助手重连时沿用上一次配对或上一版本的能力，误撤回它无法处理的计划。
+    encoded = json.dumps(sorted(supported)) if supported is not None else None
+    with db.tx() as c:
+        c.execute("""UPDATE users SET selection_assistant_last_seen=?,
+                     selection_assistant_features=COALESCE(?,selection_assistant_features) WHERE id=?""",
+                  (db.now(), encoded, uid))
+    node_selection.prefer_local(uid)
+
+
 def sync(uid: int, features: list[str] | None = None) -> dict:
-    now = db.now()
-    if features is not None:
-        supported = assistant_features(json.dumps(features))
-        with db.tx() as c:
-            c.execute("UPDATE users SET selection_assistant_features=? WHERE id=?", (json.dumps(sorted(supported)), uid))
+    _announce(uid, assistant_features(json.dumps(features)) if features is not None else None)
     sync_seq, plans = _sync_state(uid)
     _ack_sync(uid, sync_seq, force=True)
-    return {"ok": True, "sync_seq": sync_seq, "plans": plans, "server_time": now}
+    return {"ok": True, "sync_seq": sync_seq, "plans": plans, "server_time": db.now()}
 
 
 def claim(uid: int, features: list[str] | None = None) -> dict:
-    now = db.now()
     supported = assistant_features(json.dumps(features or []))
-    with db.tx() as c:
-        c.execute("UPDATE users SET selection_assistant_features=? WHERE id=?", (json.dumps(sorted(supported)), uid))
+    _announce(uid, supported)
+    now = db.now()
     sync_seq, upcoming = _sync_state(uid)
     _ack_sync(uid, sync_seq)
     rows = db.connect().execute("""SELECT * FROM selection_plans WHERE user_id=? AND status IN ('scheduled','monitoring')
@@ -252,14 +271,18 @@ def claim(uid: int, features: list[str] | None = None) -> dict:
     }
 
 
+@_guard_report
 def heartbeat(uid: int, plan_id: int) -> dict:
     _running_plan(uid, plan_id)
     cs._touch_running(plan_id)
+    with db.tx() as c:
+        c.execute("UPDATE users SET selection_assistant_last_seen=? WHERE id=?", (db.now(), uid))
     row = db.connect().execute("SELECT selection_assistant_sync_seq FROM users WHERE id=?", (uid,)).fetchone()
     sync_seq = int(row["selection_assistant_sync_seq"] or 0) if row else 0
     return {"ok": True, "sync_seq": sync_seq}
 
 
+@_guard_report
 def pending(uid: int, plan_id: int, lesson_id: int, request_id: str, operation: str = "add") -> None:
     payload = cs._payload(_running_plan(uid, plan_id))
     if not request_id or len(request_id) > 256:
@@ -274,6 +297,7 @@ def pending(uid: int, plan_id: int, lesson_id: int, request_id: str, operation: 
     cs._set_pending(plan_id, lesson_id, request_id, operation)
 
 
+@_guard_report
 def clear_pending(uid: int, plan_id: int, lesson_id: int | None = None, request_id: str | None = None) -> None:
     payload = cs._payload(_running_plan(uid, plan_id))
     if cs._mode(payload) == "race":
@@ -284,6 +308,7 @@ def clear_pending(uid: int, plan_id: int, lesson_id: int | None = None, request_
     cs._clear_pending(plan_id)
 
 
+@_guard_report
 def event(uid: int, plan_id: int, lesson_id: int | None, stage: str, outcome: str,
           message: str, request_id: str | None) -> None:
     _running_plan(uid, plan_id)
@@ -294,6 +319,7 @@ def event(uid: int, plan_id: int, lesson_id: int | None, stage: str, outcome: st
     cs._record_event(plan_id, stage, outcome, lesson_id=lesson_id, message=message, request_id=request_id)
 
 
+@_guard_report
 def finish(uid: int, plan_id: int, outcome: str, lesson_id: int | None, message: str,
            request_id: str | None, *, turn_full: bool = False, uncertain_submission: bool = False) -> dict:
     row = _running_plan(uid, plan_id)

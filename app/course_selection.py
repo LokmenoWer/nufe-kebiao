@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from . import config, crypto, db, jwxt, node_selection, service, vpn
+from . import config, crypto, db, jwxt, node_alerts, node_client, node_selection, polite, service, vpn
 from .core.state import preserve, preserve_value
 from .polite import PoliteSession, dump_cookies, load_cookies
 from .selection import race, store
@@ -725,7 +725,7 @@ def _upsert_plan(uid: int, student_id: int, turn_id: int, semester_id: int, turn
                ON CONFLICT(user_id,turn_id) DO UPDATE SET
                    student_assoc=excluded.student_assoc,semester_id=excluded.semester_id,
                    start_at=excluded.start_at,end_at=excluded.end_at,payload_json=excluded.payload_json,
-                   status='scheduled',attempts=0,selected_lesson_id=NULL,selected_lesson_ids='[]',
+                   status='scheduled',executor=NULL,direct_backup=0,attempts=0,selected_lesson_id=NULL,selected_lesson_ids='[]',
                    result_text=NULL,last_error=NULL,updated_at=excluded.updated_at,started_at=NULL,
                    finished_at=NULL,next_attempt_at=NULL,pending_lesson_id=NULL,pending_request_id=NULL,
                    pending_operation=NULL,monitor_started=0,recovery_lesson_id=NULL,race_uncertain=0""",
@@ -755,35 +755,48 @@ def _claim(plan_id: int, uid: int | None, manual: bool, assistant: bool = False,
     allowed = ("scheduled", "failed", "monitoring") if assistant else ("scheduled", "failed")
     with node_selection.dispatch_lock, db.tx() as c:
         now = db.now()
-        row = c.execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
+        row = c.execute(
+            """SELECT p.*,u.selection_assistant_last_seen,u.selection_assistant_features,u.webvpn_enabled
+               FROM selection_plans p JOIN users u ON u.id=p.user_id WHERE p.id=?""", (plan_id,)
+        ).fetchone()
         if not row or (uid is not None and row["user_id"] != uid) or row["status"] not in allowed:
             return None
-        if node_selection.delegated(c, plan_id):
+        if node_selection.delegated(c, plan_id) or (expected_payload is not None and row["payload_json"] != expected_payload):
             return None
-        if expected_payload is not None and row["payload_json"] != expected_payload:
+        if not assistant and not _server_eligible(row, now, manual):
             return None
-        if not assistant and _monitoring(row):
-            if manual:
-                raise SelectionError("第一志愿监控仅可由本地助手执行", 409)
+        if not manual and (row["start_at"] > now + PREPARE_SECONDS or row["end_at"] < now
+                           or (row["next_attempt_at"] is not None and row["next_attempt_at"] > now)):
             return None
-        if manual and not row["start_at"] <= now <= row["end_at"]:
-            raise SelectionError("当前不在选课时间内，计划会在开放时自动执行")
-        if not manual and (row["start_at"] > now + PREPARE_SECONDS or row["end_at"] < now):
-            return None
-        if not manual and row["next_attempt_at"] is not None and row["next_attempt_at"] > now:
-            return None
-        # 新保存的计划可能已经到点，不能在节点调度器的两次扫描之间被主站抢先执行。
         if config.SCHOOL_NODE_PLANS and not (assistant or manual) and node_selection.reserve(c, plan_id, now):
             return None
-        sql = (
-            "UPDATE selection_plans SET status='running',attempts=attempts+1,started_at=?,updated_at=?,finished_at=NULL,next_attempt_at=NULL "
-            "WHERE id=? AND status IN ('scheduled','failed','monitoring')"
-            if assistant
-            else "UPDATE selection_plans SET status='running',attempts=attempts+1,started_at=?,updated_at=?,finished_at=NULL,next_attempt_at=NULL "
-            "WHERE id=? AND status IN ('scheduled','failed')"
-        )
-        changed = c.execute(sql, (now, now, plan_id)).rowcount
-        return c.execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone() if changed else None
+        backup = bool(not assistant and not row["webvpn_enabled"] and (config.SCHOOL_NODE_HOST or config.SCHOOL_NODE_PLANS)
+                      and (row["direct_backup"] or not node_client.connected()))
+        owner = "assistant" if assistant else ("preparing" if now < row["start_at"] else "server")
+        c.execute(
+            """UPDATE selection_plans SET status='running',attempts=attempts+1,started_at=?,updated_at=?,
+                      finished_at=NULL,next_attempt_at=NULL,executor=?,direct_backup=?
+               WHERE id=?""", (now, now, owner, int(backup), plan_id))
+        if backup:
+            node_alerts.report(f"selection:{plan_id}", "节点不可用，已由主站直连执行抢课")
+        elif assistant:
+            node_alerts.clear(f"selection:{plan_id}")
+        return c.execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
+
+
+def _server_eligible(row: sqlite3.Row, now: float, manual: bool) -> bool:
+    # 在认领事务里复查，覆盖“调度扫描刚结束，助手同时上线”和手动运行两条路径。
+    if _monitoring(row):
+        if manual:
+            raise SelectionError("第一志愿监控仅可由本地助手执行", 409)
+        return False
+    if manual and not row["start_at"] <= now <= row["end_at"]:
+        raise SelectionError("当前不在选课时间内，计划会在开放时自动执行")
+    if _assistant_covers_plan(row, now):
+        if manual:
+            raise SelectionError("本地助手已在线，将优先由它执行此计划", 409)
+        return False
+    return True
 
 
 _executor: ThreadPoolExecutor = preserve(
@@ -795,7 +808,27 @@ _inflight: set[int] = preserve(globals(), "_inflight", set)
 _inflight_lock: threading.Lock = preserve(globals(), "_inflight_lock", threading.Lock)
 
 
+def _queue_local_retry(plan_id: int, uid: int) -> dict[str, Any] | None:
+    """用户手动重试失败计划时让助手可以领取，保留已经发出的请求编号。"""
+    with node_selection.dispatch_lock, db.tx() as c:
+        now = db.now()
+        row = c.execute(
+            """SELECT p.*,u.selection_assistant_last_seen,u.selection_assistant_features FROM selection_plans p
+               JOIN users u ON u.id=p.user_id WHERE p.id=? AND p.user_id=? AND p.status='failed'
+               AND p.start_at<=? AND p.end_at>?""", (plan_id, uid, now, now),
+        ).fetchone()
+        if not row or node_selection.delegated(c, plan_id) or not _assistant_covers_plan(row, now):
+            return None
+        c.execute("""UPDATE selection_plans SET status=?, executor=NULL, started_at=NULL,
+                     finished_at=NULL,next_attempt_at=NULL,updated_at=? WHERE id=?""",
+                  ("monitoring" if _monitoring(row) else "scheduled", now, plan_id))
+        c.execute("UPDATE users SET selection_assistant_sync_seq=selection_assistant_sync_seq+1 WHERE id=?", (uid,))
+        return _plan(c.execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone())
+
+
 def enqueue(plan_id: int, uid: int | None = None, manual: bool = False) -> dict[str, Any] | None:
+    if manual and uid is not None and (queued := _queue_local_retry(plan_id, uid)):
+        return queued
     with _inflight_lock:
         if plan_id in _inflight:
             return None
@@ -814,7 +847,12 @@ def enqueue(plan_id: int, uid: int | None = None, manual: bool = False) -> dict[
     except Exception:
         _inflight.discard(plan_id)
         if row is not None:
-            _retry(plan_id, "执行队列暂时不可用，将自动重试")
+            try:
+                _seal_execution(row)
+            except _HandedOff:
+                pass
+            else:
+                _retry(plan_id, "执行队列暂时不可用，将自动重试")
         raise
     future.add_done_callback(lambda _: _inflight.discard(plan_id))
     return _plan(row)
@@ -1126,7 +1164,13 @@ def _succeed(row: sqlite3.Row, session: PoliteSession, lesson: dict[str, Any], r
 
 def _execute(row: sqlite3.Row) -> None:
     try:
-        _execute_guarded(row)
+        if row["direct_backup"]:
+            with polite.direct_selection():
+                _execute_guarded(row)
+        else:
+            _execute_guarded(row)
+    except _HandedOff:
+        return
     except SelectionUncertain as error:
         _retry(row["id"], str(error))
     except SelectionFailed as error:
@@ -1395,6 +1439,7 @@ class _RaceRound:
         # 旧计划没有批次目录，只能确认志愿属于本批次。
         self.turn_lesson_ids = set(payload.get("turn_lesson_ids") or ()) | {item["id"] for item in self.lessons}
         self.turn_full = False
+        self.check_error = ""
         self.stop_adding = threading.Event()
         self.known = _selected_ids(row)
         if self.known:
@@ -1403,27 +1448,36 @@ class _RaceRound:
     def can_submit(self) -> bool:
         return not self.stop_adding.is_set() and not _stop.is_set() and db.now() < self.row["end_at"]
 
-    def reconcile(self, session: PoliteSession, pending: dict[int, str], *, resume: bool) -> None:
-        """首轮尽量提前核对，后续轮次先核对再允许任何新提交。"""
+    def read_selected(self, session: PoliteSession, resume: bool) -> set[int] | None:
+        """预热只读。已选记录和事件等执行权最终确认后再写。"""
         lead = self.row["start_at"] - db.now()
         if not resume and lead < 1:
-            # 保存计划时已核对。首轮临近开放时，不让额外的 GET 挡住提交。
-            return
+            return None
         timeout = getattr(session, "request_timeout", None)
+        self.check_error = ""
         try:
             if timeout is not None and not resume:
                 session.request_timeout = min(timeout, lead / 3, 3.0)
             elif timeout is not None and self.known:
                 session.request_timeout = min(timeout, 2.0)
-            selected = _school_selected_ids(session, self.token, self.row["student_assoc"], self.row["turn_id"])
+            return _school_selected_ids(session, self.token, self.row["student_assoc"], self.row["turn_id"])
         except (requests.RequestException, SelectionError) as error:
             if resume:
                 self.stop_adding.set()
-            _record_event(self.plan_id, "reconcile", "retry", message=f"已选课程暂时无法核对：{error}")
-            return
+            self.check_error = f"已选课程暂时无法核对：{error}"
+            return None
         finally:
             if timeout is not None:
                 session.request_timeout = timeout
+
+    def reconcile(self, session: PoliteSession, pending: dict[int, str], *, resume: bool) -> None:
+        self._merge_selected(self.read_selected(session, resume), pending)
+
+    def _merge_selected(self, selected: set[int] | None, pending: dict[int, str]) -> None:
+        if self.check_error:
+            _record_event(self.plan_id, "reconcile", "retry", message=self.check_error)
+        if selected is None:
+            return
         if self.limit and len(selected & self.turn_lesson_ids) >= self.limit:
             self.turn_full = True
             self.stop_adding.set()
@@ -1435,12 +1489,14 @@ class _RaceRound:
                 _record_event(self.plan_id, "reconcile", "success", lesson_id=lid, message="教务系统已包含该课程")
                 _record_success(self.row, lesson, pending.get(lid))
 
+    def prepare(self, session: PoliteSession) -> None:
+        self.pending = store.race_pending(self.plan_id)
+        resume = self.row["attempts"] > 1 or bool(self.pending) or bool(self.known)
+        self.checked = self.read_selected(session, resume)
+
     def run(self, session: PoliteSession) -> None:
-        pending = store.race_pending(self.plan_id)
-        resume = self.row["attempts"] > 1 or bool(pending) or bool(self.known)
-        self.reconcile(session, pending, resume=resume)
-        while (remaining := self.row["start_at"] - db.now()) > 0:
-            time.sleep(min(remaining, 0.5))
+        pending = self.pending
+        self._merge_selected(self.checked, pending)
         _touch_running(self.plan_id)
         choices = [
             race.Choice(item, pending.get(item["id"]), resumed=item["id"] in pending)
@@ -1507,24 +1563,73 @@ class _RaceRound:
         return False
 
 
-def _execute_guarded(row: sqlite3.Row) -> None:
-    plan_id, uid = row["id"], row["user_id"]
-    payload = _payload(row)
-    lesson_list = payload.get("lessons") or []
-    session = _session(uid)
-    getattr(session, "enable_selection_burst", lambda: None)()
+class _HandedOff(Exception):
+    """预热被本地助手或主站接管，旧线程不再写入或提交。"""
+
+
+def _seal_execution(row: sqlite3.Row) -> None:
+    """与撤回抢同一个写事务。只有获胜者可以进入选课、回写和错误处理。"""
+    if row["executor"] != "preparing":
+        return
+    with db.tx() as c:
+        # 助手的上线信息和实际领取分两步写入。若恰在其间到点，也要先让位。
+        user = c.execute(
+            """SELECT p.*,u.selection_assistant_last_seen,u.selection_assistant_features FROM users u
+               JOIN selection_plans p ON p.user_id=u.id WHERE p.id=? AND p.payload_json=?""",
+            (row["id"], row["payload_json"]),
+        ).fetchone()
+        if user and user["selection_assistant_last_seen"] and _assistant_covers_plan(user, db.now()):
+            node_selection.yield_preparing(c, row)
+            changed = 0
+        else:
+            changed = c.execute(
+                """UPDATE selection_plans SET executor='server' WHERE id=? AND status='running'
+                   AND executor='preparing' AND payload_json=? AND attempts=? AND started_at=?""",
+                (row["id"], row["payload_json"], row["attempts"], row["started_at"]),
+            ).rowcount
+    if not changed:
+        raise _HandedOff()
+
+
+def _prepare_execution(row: sqlite3.Row, payload: dict) -> tuple[PoliteSession, str, _RaceRound | None]:
+    uid = row["user_id"]
     try:
-        if not lesson_list:
+        session = _session(uid)
+        if not payload.get("lessons"):
             raise SelectionError("抢课计划没有目标课程", 409)
+        getattr(session, "enable_selection_burst", lambda: None)()
         session, token = _token(uid, session)
         if isinstance(session, PoliteSession):
             session.selection_start_at = row["start_at"]
             session.enable_selection_burst()
-        if _mode(payload) == "race":
-            _RaceRound(row, token, payload).run(session)
-            return
+        runner = _RaceRound(row, token, payload) if _mode(payload) == "race" else None
+        if runner:
+            runner.prepare(session)
         while (remaining := row["start_at"] - db.now()) > 0:
-            time.sleep(min(remaining, 0.5))
+            time.sleep(min(remaining, 0.25))
+            if row["executor"] == "preparing" and not db.connect().execute(
+                "SELECT 1 FROM selection_plans WHERE id=? AND executor='preparing' AND status='running'",
+                (row["id"],),
+            ).fetchone():
+                raise _HandedOff()
+    except _HandedOff:
+        raise
+    except Exception:
+        _seal_execution(row)
+        raise
+    _seal_execution(row)
+    return session, token, runner
+
+
+def _execute_guarded(row: sqlite3.Row) -> None:
+    plan_id, uid = row["id"], row["user_id"]
+    payload = _payload(row)
+    lesson_list = payload.get("lessons") or []
+    session, token, runner = _prepare_execution(row, payload)
+    try:
+        if runner:
+            runner.run(session)
+            return
         _touch_running(plan_id)
         stop_plan, selected, school_selected = _reconcile(row, session, token, lesson_list)
         if stop_plan:
@@ -1595,7 +1700,7 @@ def _close_expired_plans(now: float) -> None:
     for row in rows:
         with db.tx() as c:
             changed = c.execute(
-                """UPDATE selection_plans SET status='running',started_at=?
+                """UPDATE selection_plans SET status='running',executor='server',started_at=?
                    WHERE id=? AND status IN ('scheduled','failed') AND end_at<=? AND NOT EXISTS
                    (SELECT 1 FROM node_dispatch WHERE kind='selection' AND plan_id=selection_plans.id)""",
                 (now, row["id"], now),
@@ -1612,6 +1717,8 @@ def _close_expired_plans(now: float) -> None:
 
 def run_due() -> int:
     now = db.now()
+    if config.SCHOOL_NODE_PLANS:
+        node_selection.check_dispatches(now)
     stale_rows = db.connect().execute(
         """SELECT * FROM selection_plans WHERE status='running' AND started_at<? AND NOT EXISTS
            (SELECT 1 FROM node_dispatch WHERE kind='selection' AND plan_id=selection_plans.id)""",
@@ -1621,9 +1728,9 @@ def run_due() -> int:
         if stale["id"] in _inflight:
             continue
         status = "monitoring" if _monitoring(stale) else "scheduled"
-        with db.tx() as c:
+        with node_selection.dispatch_lock, db.tx() as c:
             c.execute(
-                """UPDATE selection_plans SET status=? WHERE id=? AND status='running' AND started_at=? AND NOT EXISTS
+                """UPDATE selection_plans SET status=?,executor=NULL WHERE id=? AND status='running' AND started_at=? AND NOT EXISTS
                    (SELECT 1 FROM node_dispatch WHERE kind='selection' AND plan_id=selection_plans.id)""",
                 (status, stale["id"], stale["started_at"]),
             )

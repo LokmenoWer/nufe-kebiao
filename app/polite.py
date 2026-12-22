@@ -7,7 +7,7 @@
 - 429 / 503 带 Retry-After：全站暂停到指定时间（上限 10 分钟）；不带则暂停 30 秒；
 - 5xx / 超时 / 连接失败：在最小间隔上再加一段惩罚间隔，连续出错翻倍（上限 60 秒），正常响应后逐步减半。
 暂停期间后台刷新直接让路；交互请求最多等 INTERACTIVE_MAX_WAIT 秒，再久就报“学校繁忙”。
-主站和出口节点各只跑 1 个 worker。启用节点计划后，主站每一跳还须借用节点进程的同一组名额。
+主站和出口节点各只跑 1 个 worker。启用节点计划后，经节点转发的每一跳还须借用节点进程的同一组名额。
 """
 from __future__ import annotations
 
@@ -88,6 +88,9 @@ _selection_last_request_at: float = globals().get("_selection_last_request_at", 
 _role: contextvars.ContextVar[str] = (
     globals().get("_role") or contextvars.ContextVar("upstream_role", default="interactive")
 )
+_direct_selection: contextvars.ContextVar[bool] = (
+    globals().get("_direct_selection") or contextvars.ContextVar("direct_selection", default=False)
+)
 _interactive_waiters: int = globals().get("_interactive_waiters", 0)
 _waiters_lock: threading.Lock = globals().get("_waiters_lock") or threading.Lock()
 _rpc_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar("rpc_deadline", default=None)
@@ -157,6 +160,14 @@ def cooldown_remaining() -> float:
         return max(0.0, _cooldown_until - time.monotonic())
 
 
+def observe_cooldown(seconds: float) -> None:
+    """同步节点收到的学校暂停要求。重复心跳不叠加处罚，也不能缩短主站已有的暂停。"""
+    global _cooldown_until
+    if math.isfinite(seconds) and seconds > 0:
+        with _health_lock:
+            _cooldown_until = max(_cooldown_until, time.monotonic() + min(seconds, MAX_COOLDOWN))
+
+
 def reset_health() -> None:
     """测试用：清空退避状态。"""
     global _penalty, _cooldown_until
@@ -172,6 +183,16 @@ def background_upstream():
         yield
     finally:
         _role.reset(token)
+
+
+@contextmanager
+def direct_selection():
+    """主站取得执行权后，在执行线程内为本轮选课及续期创建直连会话。"""
+    token = _direct_selection.set(True)
+    try:
+        yield
+    finally:
+        _direct_selection.reset(token)
 
 
 def interactive_waiting() -> bool:
@@ -368,22 +389,25 @@ class _PoliteAdapter(HTTPAdapter):
     """单跳网络请求：占名额、排队限速、记录健康度。每跳结束即释放名额。"""
 
     def __init__(self, *args, selection: bool = False, can_submit: Callable[[], bool] | None = None,
-                 node_proxy: str = "", **kwargs):
+                 node_proxy: str = "", direct: bool = False, **kwargs):
         super().__init__(*args, **kwargs)
         self.node_proxy = node_proxy
+        self.direct = direct
         self.selection = selection
         self.can_submit = can_submit
         self.start_at: float | None = None
 
     def _via_node(self, url: str, kwargs: dict) -> bool:
         """仅修改本跳的参数。VPN 或调用方显式指定的代理优先，手机中继使用独立适配器。"""
-        if not self.node_proxy or select_proxy(url, kwargs.get("proxies")):
+        if not (self.node_proxy or self.direct) or select_proxy(url, kwargs.get("proxies")):
             return False
         target = urlsplit(url)
         if target.hostname not in _SCHOOL_HOSTS:
             return False
         if target.scheme != "https" or target.port not in (None, 443):
-            raise requests.ConnectionError("教务节点只允许 HTTPS 443")
+            raise requests.ConnectionError("教务出口只允许 HTTPS 443")
+        if self.direct:
+            return False
         kwargs["proxies"] = {"https": self.node_proxy}
         return True
 
@@ -421,11 +445,13 @@ class PoliteSession(requests.Session):
 
     def __init__(self) -> None:
         super().__init__()
-        self.node_proxy = config.SCHOOL_NODE_PROXY
-        if self.node_proxy:
+        # 线路随会话固定，重定向和并发志愿使用同一路径，不依赖线程池传播 ContextVar。
+        self._direct = _direct_selection.get()
+        self.node_proxy = "" if self._direct else config.SCHOOL_NODE_PROXY
+        if self._direct or self.node_proxy:
             self.trust_env = False
-        self.mount("https://", _PoliteAdapter(node_proxy=self.node_proxy))
-        self.mount("http://", _PoliteAdapter(node_proxy=self.node_proxy))
+        self.mount("https://", _PoliteAdapter(node_proxy=self.node_proxy, direct=self._direct))
+        self.mount("http://", _PoliteAdapter(node_proxy=self.node_proxy, direct=self._direct))
         self.headers.update({
             "User-Agent": USER_AGENT,
             "Accept-Language": "zh-CN,zh;q=0.9",
@@ -438,7 +464,8 @@ class PoliteSession(requests.Session):
                 # 开放时沿用准备阶段的连接池。
                 adapter.can_submit = can_submit
             else:
-                adapter = _PoliteAdapter(selection=True, can_submit=can_submit, node_proxy=self.node_proxy)
+                adapter = _PoliteAdapter(selection=True, can_submit=can_submit, node_proxy=self.node_proxy,
+                                         direct=self._direct)
                 self.mount(scheme, adapter)
             adapter.start_at = self.selection_start_at
 
@@ -449,6 +476,7 @@ class PoliteSession(requests.Session):
         worker.headers = self.headers.copy()
         worker.proxies = self.proxies.copy()
         worker.node_proxy = self.node_proxy
+        worker._direct = self._direct
         worker.adapters = {}
         worker.selection_start_at = self.selection_start_at
         worker.enable_selection_burst(can_submit)

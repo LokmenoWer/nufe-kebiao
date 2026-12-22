@@ -8,7 +8,7 @@ from contextlib import contextmanager
 import pytest
 import requests
 
-from app import config, crypto, db, node_client, node_selection, node_server, selection_assistant, service
+from app import config, crypto, db, node_alerts, node_client, node_selection, node_server, selection_assistant, service
 from app import course_selection as cs
 from app.selection import store
 
@@ -49,6 +49,9 @@ def sites(monkeypatch, tmp_path):
     monkeypatch.setattr(db, "_local", threading.local())
     monkeypatch.setattr(config, "SCHOOL_NODE_PLANS", True)
     monkeypatch.setattr(config, "SCHOOL_NODE_WORKER", False)
+    monkeypatch.setattr(node_client, "connected", lambda: True)
+    monkeypatch.setattr(node_alerts, "_active", {})
+    monkeypatch.setattr(node_alerts, "_probe", None)
     monkeypatch.setattr(cs, "_stop", threading.Event())
     monkeypatch.setattr(cs, "_executor", InlinePool())
     monkeypatch.setattr(cs, "_inflight", set())
@@ -90,6 +93,168 @@ def _dispatch():
 
 def _plan():
     return db.connect().execute("SELECT * FROM selection_plans").fetchone()
+
+
+def _run_direct(now, worker, monkeypatch):
+    """检查正式认领及提交路径，防止只改执行标志却仍走故障节点。"""
+    submissions = []
+
+    def submit(session, token, student, turn, request):
+        submissions.append((session.node_proxy, session.trust_env, request["lessonAssoc"]))
+        return "direct-1"
+
+    monkeypatch.setattr(config, "SCHOOL_NODE_PROXY", "socks5h://127.0.0.1:18972")
+    monkeypatch.setattr(node_client, "call", lambda *a, **kw: pytest.fail("主站直连不能等待节点"))
+    monkeypatch.setattr(cs, "_submit", submit)
+    monkeypatch.setattr(cs, "_wait_result", lambda *args: {"success": True})
+    monkeypatch.setattr(service, "refresh_user", lambda *a, **kw: {"ok": True})
+    now[0] = START
+    assert cs.run_due() == 1 and cs.run_due() == 0
+    assert submissions == [("", False, 101)]
+    assert _plan()["status"] == "success" and not _dispatch()
+    with worker():
+        assert not _plan() and cs.run_due() == 0
+
+
+def test_disconnected_before_reservation_executes_directly(sites, monkeypatch):
+    now, worker = sites
+    monkeypatch.setattr(node_client, "connected", lambda: False)
+    node_selection.schedule()
+    assert not _dispatch()
+    _run_direct(now, worker, monkeypatch)
+
+
+@pytest.mark.parametrize("connected", [False, True], ids=["disconnected", "stalled"])
+def test_reclaim_unsent_job_blocks_delayed_delivery(sites, monkeypatch, connected):
+    now, worker = sites
+    node_selection.schedule()
+    stale = _dispatch()
+    assert stale["sent"] == -1
+    with monkeypatch.context() as patch:
+        patch.setattr(node_client, "connected", lambda: connected)
+        now[0] = START if connected else stale["execute_at"]
+        node_selection.check_dispatches(db.now())
+    assert not _dispatch() and _plan()["direct_backup"] and node_alerts.snapshot()["alerts"]
+    # 投递线程稍后恢复连接，手中的快照仍是收回前读取的。
+    monkeypatch.setattr(node_client, "call", lambda *a, **kw: pytest.fail("已收回的计划不能再下发"))
+    node_client._deliver(stale)
+    node_selection.schedule()
+    assert not _dispatch()
+    _run_direct(now, worker, monkeypatch)
+
+
+def test_lost_put_reply_cannot_cause_double_submission(sites, monkeypatch):
+    now, worker = sites
+    node_selection.schedule()
+    job = _dispatch()
+    rpc = node_client.call
+
+    def lose_reply(action, data, **kwargs):
+        assert action == "put" and rpc(action, data, **kwargs)["accepted"]
+        raise requests.ConnectionError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(node_client, "call", lose_reply)
+        with pytest.raises(requests.ConnectionError):
+            node_client._deliver(job)
+        assert _dispatch()["sent"] == 0
+        patch.setattr(node_client, "connected", lambda: False)
+        now[0] = START
+        node_selection.check_dispatches(db.now())
+        assert _dispatch()["sent"] == 0 and not _plan()["direct_backup"]
+        assert node_alerts.snapshot()["alerts"][0]["critical"]
+        assert cs.run_due() == 0 and cs._claim(1, 1, manual=True) is None
+    with worker():
+        assert _plan()["status"] == "scheduled"
+    node_client.sync_once()
+    assert _dispatch()["job_id"] == job["job_id"] and _dispatch()["sent"] == 1
+    with worker():
+        assert db.connect().execute("SELECT COUNT(*) FROM selection_plans").fetchone()[0] == 1
+
+
+def _probe_job(now, code):
+    node_client.sync_once()
+    job = _dispatch()
+    assert job["sent"] == 1
+    now[0] = START - 100
+    return job, {"code": code, "checked_at": db.now(), "latency_ms": 3200 if code == "slow" else 100}
+
+
+@pytest.mark.parametrize("code", ["slow", "session", "network"])
+def test_failed_probe_switches_to_direct_after_confirmed_release(sites, monkeypatch, code):
+    now, worker = sites
+    job, probe = _probe_job(now, code)
+    node_selection.observe_probe(job, probe)
+    snapshot = node_alerts.snapshot()
+    assert snapshot["alerts"] and not snapshot["probe"]["ok"]
+    assert snapshot["probe"]["latency_ms"] == probe["latency_ms"]
+    assert not _dispatch() and _plan()["direct_backup"]
+    with worker():
+        assert not _plan()
+        assert node_server.dispatch("poll", {"ids": [job["job_id"]]})[job["job_id"]] == {"released": True}
+    node_selection.schedule()
+    assert not _dispatch()
+    _run_direct(now, worker, monkeypatch)
+
+
+@pytest.mark.parametrize("response", [{"released": False}, {}, {"released": "false"}])
+def test_failed_probe_without_release_keeps_node_ownership(sites, monkeypatch, response):
+    now, worker = sites
+    job, probe = _probe_job(now, "network")
+    requested = []
+
+    def refuse(job_id):
+        requested.append(job_id)
+        return response
+
+    monkeypatch.setattr(node_server, "withdraw", refuse)
+    node_selection.observe_probe(job, probe)
+    assert requested == [job["job_id"]] and node_alerts.snapshot()["alerts"][0]["critical"]
+    assert _dispatch()["job_id"] == job["job_id"] and not _plan()["direct_backup"]
+    now[0] = START
+    assert cs.run_due() == 0
+    with worker():
+        assert _plan()["status"] == "scheduled"
+
+
+def test_withdraw_reply_lost_requires_release_via_poll(sites, monkeypatch):
+    now, worker = sites
+    job, probe = _probe_job(now, "network")
+    rpc = node_client.call
+
+    def lose_reply(action, data, **kwargs):
+        assert rpc(action, data, **kwargs) == {"released": True}
+        raise requests.ConnectionError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(node_client, "call", lose_reply)
+        node_selection.observe_probe(job, probe)
+    assert _dispatch()["job_id"] == job["job_id"] and not _plan()["direct_backup"]
+    assert node_alerts.snapshot()["alerts"][0]["critical"]
+    with worker():
+        assert not _plan()
+    node_client._collect([job])
+    assert not _dispatch() and _plan()["direct_backup"]
+    _run_direct(now, worker, monkeypatch)
+
+
+def test_school_cooldown_alert_does_not_change_route(sites, monkeypatch):
+    now, worker = sites
+    job, probe = _probe_job(now, "cooldown")
+    with monkeypatch.context() as patch:
+        patch.setattr(node_client, "call", lambda *a, **kw: pytest.fail("学校要求暂停时不能改道"))
+        node_selection.observe_probe(job, probe)
+    assert node_alerts.snapshot()["alerts"]
+    assert _dispatch()["job_id"] == job["job_id"] and not _plan()["direct_backup"]
+    now[0] += 30
+    with worker():
+        assert _plan()["status"] == "scheduled"
+        db.connect().execute("INSERT INTO node_checks(job_id,code,latency_ms,checked_at) VALUES(?,'ok',120,?)",
+                             (job["job_id"], db.now()))
+    node_client.sync_once()
+    snapshot = node_alerts.snapshot()
+    assert snapshot["probe"]["ok"] and snapshot["probe"]["at"] == db.now() and not snapshot["alerts"]
+    assert _dispatch()["job_id"] == job["job_id"] and not _plan()["direct_backup"]
 
 
 @pytest.mark.parametrize("new_login", [True, False])

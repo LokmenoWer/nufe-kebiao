@@ -1141,3 +1141,64 @@ func TestSequentialOpeningDoesNotWaitForReportingRPCs(t *testing.T) {
 		t.Fatal("result was not checked")
 	}
 }
+
+func TestSequentialLeaseLossStopsSchoolRequests(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			var beats, schoolCalls, finishes atomic.Int32
+			rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/assistant/heartbeat":
+					beats.Add(1)
+					w.WriteHeader(status)
+					return
+				case "/assistant/finish":
+					finishes.Add(1)
+				}
+				_, _ = io.WriteString(w, `{"ok":true}`)
+			}))
+			defer rpcServer.Close()
+			school := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				schoolCalls.Add(1)
+				_, _ = io.WriteString(w, `{"data":{"success":true}}`)
+			}))
+			defer school.Close()
+			w := &Worker{
+				config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 12},
+				http:   rpcServer.Client(), log: log.New(io.Discard, "", 0),
+			}
+			plan := &Plan{ID: 10, StudentID: 1, TurnID: 2, EndAt: float64(time.Now().Unix() + 60),
+				Mode: "single", Lessons: []Lesson{{ID: 1}, {ID: 2}}}
+			s := &School{worker: w, plan: plan, client: school.Client(), base: school.URL, authToken: "jwt"}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			plan.StartAt = float64(time.Now().Unix() + 10)
+			s.run(ctx)
+			plan.StartAt = float64(time.Now().Unix() - 10)
+			s.run(ctx)
+			plan.PendingLessonID, plan.PendingRequestID, plan.PendingOperation = testLimit(2), "saved", "drop_predicate"
+			if outcome, err := s.dropFallback(&plan.Lessons[1]); err != nil || outcome != "stop" {
+				t.Fatalf("lost lease should stop pending drop, got %q %v", outcome, err)
+			}
+			if beats.Load() != 3 || schoolCalls.Load() != 0 || finishes.Load() != 0 {
+				t.Fatalf("beats=%d school=%d finishes=%d", beats.Load(), schoolCalls.Load(), finishes.Load())
+			}
+		})
+	}
+}
+
+func TestTransientHeartbeatFailureKeepsLocalExecution(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer server.Close()
+	w := &Worker{config: Config{Server: server.URL, Token: "test"}, http: server.Client()}
+	s := &School{worker: w, plan: &Plan{ID: 4, Mode: "single"}}
+	if !s.heartbeat() {
+		t.Fatal("gateway failure incorrectly revoked the plan")
+	}
+	server.Close()
+	if !s.heartbeat() {
+		t.Fatal("connection failure incorrectly revoked the plan")
+	}
+}

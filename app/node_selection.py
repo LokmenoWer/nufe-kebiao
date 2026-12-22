@@ -9,7 +9,9 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from . import config, crypto, db, node_client, service
+import requests
+
+from . import config, crypto, db, node_alerts, node_client, service
 from . import course_selection as cs
 from .core.state import preserve
 from .selection import store
@@ -47,32 +49,38 @@ def delegated(c: sqlite3.Connection, plan_id: int) -> bool:
 @contextmanager
 def edit(uid: int, *, turn_id: int | None = None, plan_id: int | None = None) -> Iterator[sqlite3.Connection]:
     """撤回后才允许改动。即便节点暂时失联，也不能把原计划当作已经取消。"""
-    with dispatch_lock:
-        job = db.connect().execute(
-            """SELECT d.job_id, d.fingerprint, p.payload_json FROM node_dispatch d
+    query = """SELECT d.job_id, d.fingerprint, d.sent, p.payload_json FROM node_dispatch d
                JOIN selection_plans p ON p.id=d.plan_id AND p.user_id=d.user_id
-               WHERE d.kind='selection' AND d.user_id=? AND (p.id=? OR p.turn_id=?)""",
-            (uid, plan_id, turn_id),
-        ).fetchone()
-        if job and (not _matches(job["fingerprint"], job) or not node_client.cancel(job["job_id"])):
-            raise SelectionError("抢课节点已开始执行或暂时无法确认撤回，请稍后查看计划结果", 409)
-        with db.tx() as c:
-            if job:
-                # 节点可能已进入两轮重试的间隙，主站仍显示上一秒的 running。
-                c.execute(
-                    """UPDATE selection_plans SET status='scheduled' WHERE user_id=? AND (id=? OR turn_id=?)
-                       AND status='running' AND payload_json=?""",
-                    (uid, plan_id, turn_id, job["payload_json"]),
-                )
-            yield c
+               WHERE d.kind='selection' AND d.user_id=? AND (p.id=? OR p.turn_id=?)"""
+    args = (uid, plan_id, turn_id)
+    job = db.connect().execute(query, args).fetchone()
+    # 不在网络等待期间阻塞其他账号的助手认领与心跳。
+    if job and (not _matches(job["fingerprint"], job) or
+                (job["sent"] != node_client.UNSENT and not node_client.confirm_cancel(job["job_id"]))):
+        raise SelectionError("抢课节点已开始执行或暂时无法确认撤回，请稍后查看计划结果", 409)
+    with dispatch_lock, db.tx() as c:
+        current = c.execute(query, args).fetchone()
+        if current:
+            if (not job or job["job_id"] != current["job_id"] or
+                    (job["sent"] == node_client.UNSENT and current["sent"] != node_client.UNSENT)):
+                raise SelectionError("抢课计划正在下发，请稍后重试", 409)
+            c.execute("DELETE FROM node_dispatch WHERE job_id=?", (job["job_id"],))
+            c.execute(
+                """UPDATE selection_plans SET status='scheduled',executor=NULL WHERE user_id=? AND (id=? OR turn_id=?)
+                   AND status='running' AND payload_json=? AND (executor='node' OR executor IS NULL)""",
+                (*args, job["payload_json"]),
+            )
+        yield c
 
 
 def reserve(c: sqlite3.Connection, plan_id: int, now: float) -> bool:
     """与主站和助手认领共用写事务。同一时刻只有一个执行方能成功。"""
+    if not node_client.connected():
+        return False
     row = c.execute(
         """SELECT p.*, u.selection_assistant_last_seen, u.selection_assistant_features, u.enc_cookies
            FROM selection_plans p JOIN users u ON u.id=p.user_id
-           WHERE p.id=? AND p.status='scheduled' AND u.webvpn_enabled=0
+           WHERE p.id=? AND p.status='scheduled' AND u.webvpn_enabled=0 AND p.direct_backup=0
            AND p.start_at<=? AND p.end_at>?""",
         (plan_id, now + LEAD_SECONDS, now),
     ).fetchone()
@@ -96,33 +104,148 @@ def reserve(c: sqlite3.Connection, plan_id: int, now: float) -> bool:
     return True
 
 
+def _release(job: sqlite3.Row, *, unsent: bool) -> bool:
+    # 仅凭主站的过期快照不能判断任务是否进入网络。和 _deliver 的状态变更互斥。
+    with dispatch_lock, db.tx() as c:
+        if not _owned(c, job):
+            return False
+        if not c.execute("DELETE FROM node_dispatch WHERE job_id=? AND (?=0 OR sent=?)",
+                         (job["job_id"], int(unsent), node_client.UNSENT)).rowcount:
+            return False
+        c.execute(
+            """UPDATE selection_plans SET status='scheduled', executor=NULL, direct_backup=1,
+               attempts=CASE WHEN status='running' THEN MAX(0,attempts-1) ELSE attempts END,
+               started_at=NULL,updated_at=? WHERE id=?""", (db.now(), job["plan_id"]),
+        )
+    return True
+
+
+def accept_release(job: sqlite3.Row) -> bool:
+    """节点已持久化撤回凭据，允许主站在撤回回执丢失后通过 poll 恢复。"""
+    if not _release(job, unsent=False):
+        return False
+    node_alerts.clear(f"selection:{job['plan_id']}")
+    return True
+
+
+def _withdraw(job: sqlite3.Row) -> bool:
+    if job["sent"] == node_client.UNSENT and _release(job, unsent=True):
+        return True
+    try:
+        reply = node_client.call("withdraw", {"id": job["job_id"]}, timeout=1.0)
+    except requests.RequestException:
+        node_alerts.report(f"selection:{job['plan_id']}", "节点撤回未确认，保留原执行方，等待核对", critical=True)
+        return False
+    return reply.get("released") is True and accept_release(job)
+
+
+def yield_preparing(c: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    """本地助手可接手主站尚未提交的预热，释放后旧线程无法通过开抢时的写入检查。"""
+    return c.execute(
+        """UPDATE selection_plans SET status='scheduled',executor=NULL,started_at=NULL,
+           attempts=MAX(0,attempts-1),updated_at=? WHERE id=? AND payload_json=?
+           AND status='running' AND executor='preparing' AND started_at=? AND attempts=?""",
+        (db.now(), row["id"], row["payload_json"], row["started_at"], row["attempts"]),
+    ).rowcount == 1
+
+
+def prefer_local(uid: int) -> None:
+    now = db.now()
+    rows = db.connect().execute(
+        """SELECT p.*,u.selection_assistant_last_seen,u.selection_assistant_features,
+                  d.job_id,d.plan_id,d.fingerprint,d.sent
+           FROM selection_plans p JOIN users u ON u.id=p.user_id
+           LEFT JOIN node_dispatch d ON d.plan_id=p.id AND d.kind='selection'
+           WHERE p.user_id=? AND p.status IN ('scheduled','running') AND p.end_at>?
+             AND (d.job_id IS NOT NULL OR p.executor='preparing') ORDER BY p.start_at""",
+        (uid, now),
+    ).fetchall()
+    for row in rows:
+        if not cs._assistant_covers_plan(row, now):
+            continue
+        if row["job_id"]:
+            if _matches(row["fingerprint"], row):
+                _withdraw(row)
+        else:
+            with dispatch_lock, db.tx() as c:
+                yield_preparing(c, row)
+
+
+_DISCONNECTED = "已下发计划暂时失联，等待节点回报，避免重复提交"
+
+
+def clear_disconnect(job: sqlite3.Row) -> None:
+    node_alerts.clear(f"selection:{job['plan_id']}", matching=_DISCONNECTED)
+
+
+def check_dispatches(now: float) -> None:
+    """从抢课调度器执行，完全不等待 SSH 或 RPC，同步线程卡住也能接管未发出的计划。"""
+    connected = node_client.connected()
+    rows = db.connect().execute(
+        """SELECT p.id,p.start_at,d.* FROM selection_plans p
+           LEFT JOIN node_dispatch d ON d.plan_id=p.id AND d.kind='selection'
+           WHERE p.status IN ('scheduled','running') OR (p.status='failed' AND p.finished_at>?)""",
+        (now - 300,),
+    ).fetchall()
+    node_alerts.retain_plans({r["id"] for r in rows})
+    for job in rows:
+        if not job["job_id"]:
+            continue
+        key = f"selection:{job['id']}"
+        if job["sent"] == node_client.UNSENT:
+            if (not connected or job["start_at"] <= now + cs.PREPARE_SECONDS - 2) and _release(job, unsent=True):
+                node_alerts.report(key, "节点计划未发出，已收回，优先等待本地助手，主站直连备用")
+        elif not connected:
+            node_alerts.report(key, _DISCONNECTED, critical=True)
+
+
+_PROBE_MESSAGES = {
+    "ok": "教务会话可用", "slow": "节点访问教务系统较慢", "session": "节点教务会话不可用",
+    "network": "节点访问教务系统失败", "cooldown": "教务系统要求暂停，等待恢复",
+}
+
+
+def observe_probe(job: sqlite3.Row, probe: dict) -> None:
+    code = probe.get("code")
+    if code not in _PROBE_MESSAGES or not _owned(db.connect(), job):
+        return
+    key = f"selection:{job['plan_id']}"
+    message = _PROBE_MESSAGES[code]
+    node_alerts.record_probe(code == "ok", probe.get("latency_ms"), message, checked_at=probe.get("checked_at"))
+    if code == "ok":
+        node_alerts.clear(key)
+    elif code == "cooldown":
+        node_alerts.report(key, message)
+    elif _withdraw(job):
+        node_alerts.report(key, message + "，已撤回，优先等待本地助手，主站直连备用")
+    elif _owned(db.connect(), job):
+        node_alerts.report(key, message + "，撤回未确认，保留原执行方", critical=True)
+
+
 def schedule() -> None:
-    if not config.SCHOOL_NODE_PLANS:
+    if not config.SCHOOL_NODE_PLANS or not node_client.connected():
         return
     now = db.now()
     rows = db.connect().execute(
-        """SELECT p.*, d.job_id, d.fingerprint, u.webvpn_enabled, u.selection_assistant_last_seen,
+        """SELECT p.*, d.job_id,d.fingerprint,d.sent,d.plan_id,u.webvpn_enabled,u.selection_assistant_last_seen,
                   u.selection_assistant_features
            FROM selection_plans p JOIN users u ON u.id=p.user_id
            LEFT JOIN node_dispatch d ON d.kind='selection' AND d.plan_id=p.id
-           WHERE p.status='scheduled' AND p.start_at<=? AND p.end_at>? AND u.enc_cookies IS NOT NULL
-           AND ((d.job_id IS NULL AND u.webvpn_enabled=0) OR (d.execute_at>?
-               AND (u.webvpn_enabled=1 OR u.selection_assistant_last_seen>=?)))
+           WHERE p.status IN ('scheduled','running') AND p.start_at<=? AND p.end_at>? AND u.enc_cookies IS NOT NULL
+           AND ((d.job_id IS NULL AND p.status='scheduled' AND p.direct_backup=0 AND u.webvpn_enabled=0)
+             OR (d.job_id IS NOT NULL AND (u.webvpn_enabled=1 OR u.selection_assistant_last_seen>=?)))
            ORDER BY p.start_at,p.id""",
-        (now + LEAD_SECONDS, now, now, now - cs.ASSISTANT_ONLINE_SECONDS),
+        (now + LEAD_SECONDS, now, now - cs.ASSISTANT_ONLINE_SECONDS),
     ).fetchall()
     for row in rows:
         try:
-            # 下发后、预热前用户改用助手或学校 VPN，也要由节点确认撤回后才能交接。
             if row["webvpn_enabled"] or cs._assistant_covers_plan(row, now):
                 if row["job_id"] and _matches(row["fingerprint"], row):
-                    with dispatch_lock:
-                        node_client.cancel(row["job_id"])
+                    _withdraw(row)
                 continue
-            if row["job_id"]:
-                continue
-            with dispatch_lock, db.tx() as c:
-                reserve(c, row["id"], db.now())
+            if not row["job_id"]:
+                with dispatch_lock, db.tx() as c:
+                    reserve(c, row["id"], db.now())
         except SelectionError:
             log.warning("selection plan=%s unreadable", row["id"])
 
@@ -172,6 +295,29 @@ def recover() -> None:
                WHERE status='running' AND user_id IN
                (SELECT local_id FROM node_jobs WHERE kind='selection' AND state='waiting')"""
         )
+
+
+def withdraw(c: sqlite3.Connection, local_id: int) -> bool:
+    """节点与开抢动作在同一写锁上竞争。已提交、恢复中或无法判断的任务绝不交给另一端。"""
+    return c.execute(
+        """UPDATE selection_plans SET status='cancelled',executor=NULL WHERE user_id=? AND (
+             (status='scheduled' AND started_at IS NULL AND attempts=0) OR
+             (status='running' AND executor='preparing' AND attempts=1))
+           AND pending_request_id IS NULL AND pending_lesson_id IS NULL AND recovery_lesson_id IS NULL
+           AND race_uncertain=0 AND selected_lesson_id IS NULL AND selected_lesson_ids='[]'
+           AND NOT EXISTS (SELECT 1 FROM selection_race_pending WHERE plan_id=selection_plans.id)""",
+        (local_id,),
+    ).rowcount == 1
+
+
+def purge_released(c: sqlite3.Connection, local_id: int) -> bool:
+    row = c.execute("SELECT id,status FROM selection_plans WHERE user_id=?", (local_id,)).fetchone()
+    if not row:
+        return True
+    if row["status"] != "cancelled" or row["id"] in cs._inflight:
+        return False
+    c.execute("DELETE FROM users WHERE id=?", (local_id,))
+    return True
 
 
 def cancel(c: sqlite3.Connection, local_id: int) -> bool:
@@ -233,7 +379,7 @@ def apply_progress(job: sqlite3.Row, progress: dict) -> None:
     with db.tx() as c:
         if _owned(c, job):
             c.execute(
-                """UPDATE selection_plans SET status=:status, attempts=:attempts, started_at=:started_at,
+                """UPDATE selection_plans SET status=:status,executor='node',attempts=:attempts,started_at=:started_at,
                        updated_at=:updated_at, next_attempt_at=:next_attempt_at, last_error=:last_error,
                        result_text=:result_text, selected_lesson_id=:selected_lesson_id,
                        selected_lesson_ids=:selected_lesson_ids
@@ -269,17 +415,19 @@ def apply(job: sqlite3.Row, result: dict) -> bool:
     """终态写入和释放执行权同事务完成，重复收取、取消后迟到、账号 ID 重用均不覆盖新计划。"""
     with db.tx() as c:
         if _owned(c, job):
+            key = f"selection:{job['plan_id']}"
             fields = result.get("fields", {})
             if result.get("error"):
                 now = db.now()
+                node_alerts.report(key, "节点未能返回完整选课结果，请到教务系统核对", critical=True)
                 c.execute(
-                    """UPDATE selection_plans SET status='failed',updated_at=?,finished_at=?,
+                    """UPDATE selection_plans SET status='failed',executor='node',updated_at=?,finished_at=?,
                            next_attempt_at=NULL,last_error=? WHERE id=?""",
                     (now, now, str(result["error"])[:500], job["plan_id"]),
                 )
             elif fields.get("status") in _TERMINAL:
                 c.execute(
-                    """UPDATE selection_plans SET status=:status,attempts=:attempts,
+                    """UPDATE selection_plans SET status=:status,executor='node',attempts=:attempts,
                            selected_lesson_id=:selected_lesson_id,selected_lesson_ids=:selected_lesson_ids,
                            result_text=:result_text,last_error=:last_error,started_at=:started_at,
                            finished_at=:finished_at,updated_at=:updated_at,next_attempt_at=:next_attempt_at,
@@ -289,6 +437,10 @@ def apply(job: sqlite3.Row, result: dict) -> bool:
                        WHERE id=:id""",
                     {**fields, "id": job["plan_id"]},
                 )
+                if fields["status"] == "failed":
+                    node_alerts.report(key, "节点抢课未成功，请查看计划详情并核对教务系统")
+                else:
+                    node_alerts.clear(key)
                 _save_pending(c, job["plan_id"], result["pending"])
                 _save_events(c, job["plan_id"], result["events"])
                 _save_cookies(c, job, result)

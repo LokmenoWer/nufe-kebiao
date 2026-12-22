@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-const version = "1.6.1"
+const version = "1.6.2"
 const resultPolls = 8
 
 var assistantFeatures = []string{"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync", "race", "parallel_first", "turn_limit_scope"}
@@ -1096,7 +1096,9 @@ func (s *School) dropFallback(lesson *Lesson) (string, error) {
 		s.event(&lesson.ID, "drop", "resume", "继续查询上次退课请求", requestID)
 	}
 	for {
-		s.heartbeat()
+		if !s.heartbeat() {
+			return "stop", nil
+		}
 		result, err := s.resultOperation(requestID, operation)
 		if err != nil {
 			return "", err
@@ -1279,7 +1281,9 @@ func (s *School) run(ctx context.Context) {
 			}
 		}
 		if delay := timeUntil(plan.StartAt); delay > 0 {
-			s.heartbeat()
+			if !s.heartbeat() {
+				return
+			}
 			if s.worker.syncSeq.Load() != startSeq && plan.PendingRequestID == "" {
 				s.worker.log.Printf("计划 %d 检测到方案已更新，重新同步最新计划", plan.ID)
 				s.worker.finish(plan.ID, "retry", nil, "已触发重新同步，将重新领取最新计划", "")
@@ -1288,7 +1292,9 @@ func (s *School) run(ctx context.Context) {
 			time.Sleep(minDuration(delay, 200*time.Millisecond))
 			continue
 		}
-		s.heartbeat()
+		if !s.heartbeat() {
+			return
+		}
 		selected, reconcileErr := s.selected()
 		schoolSelected := selected
 		selected = make(map[int]bool, len(schoolSelected))
@@ -1437,7 +1443,9 @@ func (s *School) run(ctx context.Context) {
 					s.worker.finish(plan.ID, "retry", nil, "本地助手已暂停，将等待继续执行", currentID)
 					return
 				}
-				s.heartbeat()
+				if !s.heartbeat() {
+					return
+				}
 				var result map[string]any
 				var err error
 				if currentID == "" {

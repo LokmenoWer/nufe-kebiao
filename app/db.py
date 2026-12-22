@@ -201,6 +201,8 @@ CREATE TABLE IF NOT EXISTS selection_plans (
     monitor_started INTEGER NOT NULL DEFAULT 0,
     recovery_lesson_id INTEGER,
     race_uncertain INTEGER NOT NULL DEFAULT 0,
+    executor TEXT,                     -- preparing（只读预热）| server | assistant | node
+    direct_backup INTEGER NOT NULL DEFAULT 0,
     UNIQUE (user_id, turn_id)
 );
 CREATE INDEX IF NOT EXISTS idx_selection_plans_due ON selection_plans(status, start_at);
@@ -233,7 +235,7 @@ CREATE TABLE IF NOT EXISTS node_dispatch (
     expires_at REAL NOT NULL,
     fingerprint TEXT NOT NULL,
     enc_payload BLOB,
-    sent INTEGER NOT NULL DEFAULT 0
+    sent INTEGER NOT NULL DEFAULT 0  -- -1 首次投递前，0 可能已发出但未确认（含旧版），1 已确认
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_dispatch_refresh ON node_dispatch(user_id) WHERE kind='refresh';
 -- 回收结果的事务提交后才能通知节点销毁，崩溃后仍可补发确认。
@@ -255,6 +257,12 @@ CREATE TABLE IF NOT EXISTS node_jobs (
     finished_at REAL
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_due ON node_jobs(state,kind,execute_at);
+CREATE TABLE IF NOT EXISTS node_checks (
+    job_id TEXT PRIMARY KEY REFERENCES node_jobs(job_id) ON DELETE CASCADE,
+    code TEXT NOT NULL,
+    latency_ms INTEGER NOT NULL,
+    checked_at REAL NOT NULL
+);
 -- 学习助手：按用户、模块和查询键隔离的规范化数据，内容使用 AES-GCM 加密
 CREATE TABLE IF NOT EXISTS academic_cache (
     user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -383,6 +391,7 @@ _USER_COLUMN_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("person_id", "INTEGER"),
 )
 _SELECTION_COLUMN_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("executor", "TEXT"), ("direct_backup", "INTEGER NOT NULL DEFAULT 0"),
     ("next_attempt_at", "REAL"), ("pending_lesson_id", "INTEGER"),
     ("pending_request_id", "TEXT"), ("selected_lesson_ids", "TEXT NOT NULL DEFAULT '[]'"),
     ("pending_operation", "TEXT"), ("monitor_started", "INTEGER NOT NULL DEFAULT 0"),

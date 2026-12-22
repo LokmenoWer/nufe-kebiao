@@ -150,9 +150,38 @@ function showLogin() {
 
 // ---------- 概况 ----------
 
+function nodeAlerts(node) {
+  const items = (node?.alerts || []).map((a) => [
+    a.critical ? "danger" : "warn",
+    `${a.message}${a.count > 1 ? `（共 ${a.count} 项）` : ""} · 自 ${fmtTime(a.since)} 起`,
+  ]);
+  if (!items.length && node?.enabled && !node.connected) {
+    items.push(["danger", "教务节点暂未连接，请检查隧道。已下发的计划仍可能在节点执行，勿重复提交。"]);
+  }
+  return items;
+}
+
+function nodeDetails(node) {
+  if (!node?.enabled) return [["教务出口", "主站直连"]];
+  const link = node.connected ? `已连接 · 往返 ${node.rtt_ms} ms` : "正在重连";
+  const details = [
+    ["节点连接", node.last_sync_at ? `${link} · 上次通信 ${fmtTime(node.last_sync_at)}` : link],
+    ["节点计划", node.plans ? `本地助手优先 · 节点待回收抢课 ${node.selection} 项、刷新 ${node.refresh} 项` : "未开启"],
+  ];
+  const p = node.probe;
+  if (p || node.plans) {
+    const timing = p?.latency_ms == null ? "" : ` · ${p.latency_ms} ms`;
+    details.push(["最近开抢预检", p ? [
+      p.ok ? pill("通过", "pill-ok") : pill("异常", "pill-danger"),
+      ` ${fmtTime(p.at)}${timing}${p.message ? ` · ${p.message}` : ""}`,
+    ] : "尚未预检"]);
+  }
+  return details;
+}
+
 function attention(o) {
-  const out = [];
   const sc = o.scheduler;
+  const out = nodeAlerts(sc.node);
   const st = o.user_status;
   if (!sc.enabled) out.push(["warn", "后台刷新已在配置中关闭（SCHEDULER_ENABLED=false）"]);
   else if (!sc.alive["refresh-scheduler"]) out.push(["danger", "后台刷新线程未运行，请重启服务"]);
@@ -173,13 +202,15 @@ function attention(o) {
   return out;
 }
 
-function attentionBox(o) {
-  const items = attention(o);
-  if (!items.length) {
-    return h("div", { class: "adm-alert adm-alert-ok", attrs: { role: "status" } }, icon("check"), "系统运行正常，暂无待处理事项");
-  }
+function alertRows(items) {
   return h("div", { class: "adm-alerts", attrs: { role: "status" } }, items.map(([kind, text]) =>
     h("div", { class: `adm-alert adm-alert-${kind}` }, icon("alert"), text)));
+}
+
+function attentionBox(o) {
+  const items = attention(o);
+  return items.length ? alertRows(items) :
+    h("div", { class: "adm-alert adm-alert-ok", attrs: { role: "status" } }, icon("check"), "系统运行正常，暂无待处理事项");
 }
 
 function refreshBars(r) {
@@ -226,6 +257,7 @@ function renderOverview(o) {
   const count = (suffix) => Object.entries(r).filter(([k]) => k.endsWith(suffix)).reduce((a, [, v]) => a + v, 0);
   return [
     attentionBox(o),
+    o.scheduler.node?.enabled ? [section("教务节点"), kv(...nodeDetails(o.scheduler.node))] : null,
     section(`在线（${Math.round(on.window_seconds / 60)} 分钟内有请求）`),
     tiles(
       tile("在线用户", on.users, via || "—"),
@@ -357,11 +389,10 @@ function buildSchedule() {
     const threads = Object.entries(sc.alive).map(([k, a]) => `${k} ${a ? "运行中" : "已停止"}`).join(" · ") || "未启动";
     const lt = sc.last_tick;
     const node = sc.node;
-    const link = node?.connected ? `已连接 · 往返 ${node.rtt_ms} ms` : "等待重连";
-    replace(summary, kv(
+    const alerts = nodeAlerts(node);
+    replace(summary, alerts.length ? [alertRows(alerts), h("div", { class: "adm-gap" })] : null, kv(
       ["后台刷新", sc.enabled ? threads : "已在配置中关闭（SCHEDULER_ENABLED=false）"],
-      ["教务出口", node?.enabled ? `节点 · ${link}` : "主站直连"],
-      ["节点计划", node?.plans ? `待回收 · 抢课 ${node.selection} 项 · 刷新 ${node.refresh} 项` : "未开启"],
+      ...nodeDetails(node),
       ["预算", `${sc.budget_rps} 次/秒（上限 ${sc.max_rps}）· 令牌 ${sc.tokens} · 每 ${sc.tick_seconds} 秒一轮`],
       ["学校健康", sc.upstream_cooldown > 0 ? `暂停中，还剩 ${sc.upstream_cooldown} 秒`
         : sc.upstream_penalty > 0 ? `额外间隔 ${sc.upstream_penalty} 秒` : "正常"],

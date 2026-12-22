@@ -18,7 +18,7 @@ from pathlib import Path
 
 import requests
 
-from . import config, crypto, db
+from . import config, crypto, db, node_alerts, polite
 from .core.errors import AppError
 from .core.state import preserve, preserve_value
 
@@ -30,6 +30,7 @@ _last_ok: float = preserve_value(globals(), "_last_ok", 0.0)
 _rtt: float = preserve_value(globals(), "_rtt", 0.0)
 _MAX_RESPONSE = 16 * 1024 * 1024
 _BATCH = 32
+UNSENT = -1  # 可安全收回。0 包含升级前的在途任务，一律视作可能已到达节点。
 
 
 class _TunnelHTTP(http.client.HTTPConnection):
@@ -77,18 +78,25 @@ def reserve(c: sqlite3.Connection, *, kind: str, user_id: int, plan_id: int | No
     """与业务校验共用 BEGIN IMMEDIATE，先持久化唯一所有者，再允许网络操作。"""
     job_id = secrets.token_hex(16)
     encrypted = crypto.encrypt_json(payload, "dispatch-" + job_id, user_id)
-    c.execute("""INSERT INTO node_dispatch(job_id,kind,user_id,plan_id,execute_at,expires_at,fingerprint,enc_payload)
-                 VALUES(?,?,?,?,?,?,?,?)""",
-              (job_id, kind, user_id, plan_id, execute_at, expires_at, fingerprint, encrypted))
+    c.execute("""INSERT INTO node_dispatch(job_id,kind,user_id,plan_id,execute_at,expires_at,fingerprint,enc_payload,sent)
+                 VALUES(?,?,?,?,?,?,?,?,?)""",
+              (job_id, kind, user_id, plan_id, execute_at, expires_at, fingerprint, encrypted, UNSENT))
     return job_id
+
+
+def confirm_cancel(job_id: str) -> bool:
+    try:
+        return bool(call("cancel", {"id": job_id}).get("cancelled"))
+    except requests.RequestException:
+        return False
 
 
 def cancel(job_id: str) -> bool:
     """先拿到节点的撤销确认。即使 sent=0，也可能只是投递回执丢失。"""
-    try:
-        if not call("cancel", {"id": job_id}).get("cancelled"):
-            return False
-    except requests.RequestException:
+    with db.tx() as c:
+        if c.execute("DELETE FROM node_dispatch WHERE job_id=? AND sent=?", (job_id, UNSENT)).rowcount:
+            return True
+    if not confirm_cancel(job_id):
         return False
     with db.tx() as c:
         c.execute("DELETE FROM node_dispatch WHERE job_id=?", (job_id,))
@@ -100,18 +108,22 @@ def revoke(uid: int) -> Iterator[sqlite3.Connection]:
     """先撤销远程任务，再在无新委派的事务内删除用户或清空会话。"""
     from . import node_selection  # noqa: PLC0415
 
-    with node_selection.dispatch_lock:
-        jobs = db.connect().execute("SELECT job_id FROM node_dispatch WHERE user_id=?", (uid,)).fetchall()
-        if any(not cancel(job["job_id"]) for job in jobs):
-            raise AppError("教务节点尚未确认停止任务，请稍后重试", 409)
-        with db.tx() as c:
-            if c.execute("SELECT 1 FROM node_dispatch WHERE user_id=?", (uid,)).fetchone():
-                raise AppError("有新的教务计划正在下发，请稍后重试", 409)
-            yield c
+    jobs = db.connect().execute("SELECT job_id FROM node_dispatch WHERE user_id=?", (uid,)).fetchall()
+    if any(not cancel(job["job_id"]) for job in jobs):
+        raise AppError("教务节点尚未确认停止任务，请稍后重试", 409)
+    with node_selection.dispatch_lock, db.tx() as c:
+        if c.execute("SELECT 1 FROM node_dispatch WHERE user_id=?", (uid,)).fetchone():
+            raise AppError("有新的教务计划正在下发，请稍后重试", 409)
+        yield c
 
 
 def _deliver(job: sqlite3.Row) -> None:
     job_id = job["job_id"]
+    # 网络操作前先持久化“不确定”。另一线程已撤销或收回的旧快照不能再发。
+    with db.tx() as c:
+        if not c.execute("UPDATE node_dispatch SET sent=0 WHERE job_id=? AND sent IN (?,0)",
+                         (job_id, UNSENT)).rowcount:
+            return
     try:
         payload = crypto.decrypt_json(job["enc_payload"], "dispatch-" + job_id, job["user_id"])
         response = call("put", {"id": job_id, "kind": job["kind"], "execute_at": job["execute_at"],
@@ -134,7 +146,9 @@ def _collect(jobs: list[sqlite3.Row]) -> None:
     for job in jobs:
         state = states.get(job["job_id"], {})
         try:
-            if state.get("gone"):
+            if state.get("released") is True and job["kind"] == "selection":
+                node_selection.accept_release(job)
+            elif state.get("gone"):
                 with node_selection.dispatch_lock:
                     if job["kind"] == "selection":
                         node_selection.apply(job, {"error": "节点上已无此任务，请到教务系统核对选课结果"})
@@ -145,6 +159,10 @@ def _collect(jobs: list[sqlite3.Row]) -> None:
                 handler.apply(job, state["result"])
             elif "progress" in state:
                 node_selection.apply_progress(job, state["progress"])
+            if job["kind"] == "selection" and job["job_id"] in states:
+                node_selection.clear_disconnect(job)
+            if "probe" in state and job["kind"] == "selection":
+                node_selection.observe_probe(job, state["probe"])
         except Exception as exc:
             log.error("node %s result rejected: %s", job["kind"], type(exc).__name__)
 
@@ -170,7 +188,7 @@ def sync_once() -> None:
                 if not cancel(job["job_id"]):
                     sent.append(job)  # 可能已经执行，只收取并丢弃旧结果，绝不重新下发旧会话
                 continue
-        if job["sent"]:
+        if job["sent"] == 1:
             sent.append(job)
         else:
             pending.append(job)
@@ -201,6 +219,7 @@ def status() -> dict:
 def _sync_loop(proc: subprocess.Popen) -> None:
     global _last_ok, _rtt
     online = False
+    failures = 0
     while not _stop.is_set() and proc.poll() is None:
         try:
             start_at = time.monotonic()
@@ -208,14 +227,20 @@ def _sync_loop(proc: subprocess.Popen) -> None:
             _rtt = (time.monotonic() - start_at) * 1000
             if ping.get("protocol") != 1 or abs(ping["now"] - db.now()) > 5:
                 raise RuntimeError("教务节点时钟或协议异常")
+            polite.observe_cooldown(ping.get("cooldown", 0))
             _last_ok = db.now()
             if not online:
                 log.info("教务节点已连接，计划模式=%s", config.SCHOOL_NODE_PLANS)
                 online = True
             if config.SCHOOL_NODE_PLANS or db.connect().execute("SELECT 1 FROM node_dispatch LIMIT 1").fetchone():
                 sync_once()
+            failures = 0
+            node_alerts.clear("node-link")
         except Exception as exc:
-            if online or not isinstance(exc, requests.ConnectionError):
+            _last_ok = 0
+            failures += 1
+            if online or failures == 3 or not isinstance(exc, requests.ConnectionError):
+                node_alerts.report("node-link", "节点通信或同步异常，已下发计划等待核对，未下发计划由主站备用", critical=True)
                 log.warning("教务节点同步失败 %s", type(exc).__name__)
             online = False
         _stop.wait(1 if config.SCHOOL_NODE_PLANS else 5)
@@ -260,6 +285,7 @@ def _run() -> None:
         except OSError as exc:
             log.error("教务隧道启动失败 %s", type(exc).__name__)
         if not _stop.is_set():
+            node_alerts.report("node-link", "教务隧道断开，主站正尝试重新连接", critical=True)
             log.warning("教务隧道已断开，稍后重连")
             _stop.wait(3)
 
