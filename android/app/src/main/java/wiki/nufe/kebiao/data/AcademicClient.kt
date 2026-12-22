@@ -395,20 +395,66 @@ class AcademicClient(
     fun program(): AcademicResult {
         val html = getFollowing("/student/for-std/program-completion-preview").body
         val model = JSONObject(jsObject(html, "model") ?: throw IOException("培养方案格式异常"))
+        fun JSONObject.cleanOpt(key: String): String =
+            if (isNull(key)) "" else optString(key).trim().let { if (it.equals("null", ignoreCase = true)) "" else it }
+        fun formatCreditVal(v: Double): String =
+            if (v % 1.0 == 0.0) v.toInt().toString() else "%.1f".format(v)
         val items = mutableListOf<AcademicEntry>()
+        val moduleGroups = mutableListOf<AcademicGroup>()
         val counts = mutableMapOf("PASSED" to 0, "TAKING" to 0, "FAILED" to 0, "UNREPAIRED" to 0)
         val modules = model.optJSONArray("moduleList") ?: JSONArray()
         for (i in 0 until modules.length()) {
             val module = modules.optJSONObject(i) ?: continue
+            val moduleName = module.cleanOpt("nameZh").ifBlank { "其他课程" }
             val courses = module.optJSONArray("allCourseList") ?: JSONArray()
+            val groupItems = mutableListOf<AcademicEntry>()
+            var modPassed = 0
+            var modTaking = 0
+            var modPassedCredits = 0.0
             for (j in 0 until courses.length()) {
                 val course = courses.optJSONObject(j) ?: continue
                 val result = programResult(course)
                 counts[result]?.let { counts[result] = it + 1 }
-                items += AcademicEntry(course.optString("nameZh"),
-                    "${module.optString("nameZh")} · ${course.optString("code")}",
-                    "${course.optDouble("credits")} 学分 · 成绩：${course.optString("gradeStr").ifBlank { "未出成绩" }} · ${programTerm(course.optString("termsContent"))}",
-                    programStatusLabel(result))
+                val isDone = result in setOf("PASSED", "RECOGNIZED", "SKIP", "EXEMPT")
+                val courseName = course.cleanOpt("nameZh").ifBlank { course.cleanOpt("code").ifBlank { "未命名课程" } }
+                val code = course.cleanOpt("code")
+                val creditsVal = course.optDouble("credits", Double.NaN).takeIf { it.isFinite() && it >= 0.0 }
+                val gradeStr = course.cleanOpt("gradeStr")
+                val termText = programTerm(course.cleanOpt("termsContent"))
+                val statusLabel = programStatusLabel(result)
+                val subtitle = listOf(moduleName, code).filter(String::isNotBlank).joinToString(" · ")
+                val detail = buildList {
+                    creditsVal?.let { add("${formatCreditVal(it)} 学分") }
+                    add(if (gradeStr.isNotEmpty()) "成绩：$gradeStr" else "成绩：未出成绩")
+                    if (termText.isNotBlank()) add(termText)
+                }.joinToString(" · ")
+                val entry = AcademicEntry(
+                    title = courseName,
+                    subtitle = subtitle,
+                    detail = detail,
+                    badge = statusLabel,
+                    finished = isDone,
+                )
+                items += entry
+                groupItems += entry
+                if (isDone) {
+                    modPassed++
+                    modPassedCredits += creditsVal ?: 0.0
+                } else if (result == "TAKING") {
+                    modTaking++
+                }
+            }
+            if (groupItems.isNotEmpty()) {
+                val groupSubtitle = buildString {
+                    append("已修 ${formatCreditVal(modPassedCredits)} 学分 · $modPassed/${groupItems.size} 门")
+                    if (modTaking > 0) append(" · 在修 $modTaking 门")
+                }
+                moduleGroups += AcademicGroup(
+                    title = moduleName,
+                    subtitle = groupSubtitle,
+                    items = groupItems,
+                    isCurrent = modTaking > 0,
+                )
             }
         }
         val summary = model.optJSONObject("completionSummary") ?: JSONObject()
@@ -431,7 +477,7 @@ class AcademicClient(
             unrepairedCount = counts["UNREPAIRED"] ?: 0,
         )
         val text = "已完成 ${progSummary.passedCount} 门 · 未通过 ${progSummary.failedCount} 门\n在修 ${progSummary.takingCount} 门 · 未修 ${progSummary.unrepairedCount} 门\n已完成学分 ${"%.1f".format(earnedCredits)} · 在修学分 ${"%.1f".format(inProg)}"
-        return AcademicResult(items, text, programSummary = progSummary)
+        return AcademicResult(items, text, groups = moduleGroups, programSummary = progSummary)
     }
 
     fun lessons(query: String = ""): AcademicResult {

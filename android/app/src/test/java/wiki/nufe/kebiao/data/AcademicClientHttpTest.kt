@@ -204,6 +204,44 @@ class AcademicClientHttpTest {
     }
 
     @Test
+    fun programGroupsByModuleAndStripsJsonNulls() {
+        MockWebServer().use { server ->
+            server.start()
+            val client = AcademicClient(SchoolCookieJar(), "emulator-test", server.url("/"), allowed = { true })
+            server.enqueue(MockResponse().setBody("""
+                <script>var model = {
+                  "completionSummary": {"passedCredits": 4, "inCredits": 2},
+                  "moduleList": [
+                    {
+                      "nameZh": "公共基础课",
+                      "allCourseList": [
+                        {"nameZh": "高等数学", "code": "MA101", "credits": 4.0, "gradeStr": "92", "termsContent": "TERM_1", "finalResultType": {"${'$'}name": "PASSED"}},
+                        {"nameZh": "大学英语", "code": "null", "credits": 2.0, "gradeStr": null, "termsContent": null, "finalResultType": {"${'$'}name": "TAKING"}}
+                      ]
+                    },
+                    {
+                      "nameZh": "专业基础课",
+                      "allCourseList": [
+                        {"nameZh": "数据结构", "code": "CS201", "credits": 3.0, "gradeStr": "null", "termsContent": "TERM_3", "finalResultType": {"${'$'}name": "UNREPAIRED"}}
+                      ]
+                    }
+                  ]
+                };</script>
+            """.trimIndent()))
+            val res = client.program()
+            assertEquals(listOf("公共基础课", "专业基础课"), res.groups.map { it.title })
+            assertEquals(2, res.groups[0].items.size)
+            assertTrue(res.groups[0].isCurrent)
+            assertTrue(res.groups[0].items[0].finished)
+            assertFalse(res.groups[0].items[1].finished)
+            assertFalse(res.groups[0].items[1].subtitle.contains("null"))
+            assertFalse(res.groups[0].items[1].detail.contains("null"))
+            assertTrue(res.groups[0].items[1].detail.contains("成绩：未出成绩"))
+            assertFalse(res.groups[1].items[0].detail.contains("null"))
+        }
+    }
+
+    @Test
     fun latestGradesFallsBackToMostRecentSemesterWithPublishedGrades() {
         val server = MockWebServer()
         server.start()
