@@ -372,6 +372,7 @@ internal object LocalCourseSelectionClient {
             startText = raw.optText("selectDateTimeText"),
             rules = rules,
             limitCount = raw.optInt("limitCount", 1).coerceAtLeast(1),
+            limitCountKnown = raw.optInt("limitCount") > 0,
         )
     }
 

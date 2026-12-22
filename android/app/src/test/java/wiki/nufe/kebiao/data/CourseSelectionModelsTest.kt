@@ -350,6 +350,14 @@ class CourseSelectionModelsTest {
         assertFalse(CourseSelectionClient.isFresh(0, 1))
     }
 
+    @Test fun unknownTurnLimitDoesNotPromiseASingleSeat() {
+        val raw = JSONObject("""{"id":7,"student_id":41,"limit_count":1,"limit_count_known":false}""")
+        assertEquals("限选门数未知", SelectionTurn.parse(raw).limitLabel)
+        raw.remove("limit_count_known")
+        assertEquals("限选 1 门", SelectionTurn.parse(raw).limitLabel)
+        assertEquals("限选门数未知", LocalCourseSelectionClient.parseLocalTurn(raw, 41)!!.limitLabel)
+    }
+
     @Test fun savedPlansPollAtOpeningAndProtectExistingMonitorOrOtherStudent() {
         val turn = SelectionTurn(7, 41, "选课", 100.0, 300.0, "", emptyList(), 1)
         val plan = SelectionPlan.parse(JSONObject("""
@@ -452,29 +460,34 @@ class CourseSelectionModelsTest {
         )
 
         assertTrue(online.isOnlineCourse)
-        assertTrue(!mon.isOnlineCourse)
+        assertFalse(mon.isOnlineCourse)
         assertEquals(listOf(1, 3), wed.weekdays)
-
-        val tongshiOnline = SelectionLesson(
-            id = 4, code = "A4", name = "逻辑学导论", courseName = "逻辑学导论",
-            teachers = listOf("通识网络课11"), time = "1~11周 星期三 11~13节", campus = "仙林校区", limitCount = 62, selected = false,
-        )
-        val offlineNetworkCourse = SelectionLesson(
-            id = 5, code = "A5", name = "计算机网络", courseName = "计算机网络",
-            teachers = listOf("张老师"), time = "星期二 3~4节", campus = "仙林校区", limitCount = 60, selected = false,
-        )
-        assertTrue(tongshiOnline.isOnlineCourse)
-        assertTrue(!offlineNetworkCourse.isOnlineCourse)
+        assertTrue(online.weekdays.isEmpty())
+        val weekend = mon.copy(time = "1~11周 星期天 3~4节; 周六 5~6节; 星期六 7~8节")
+        assertEquals(listOf(6, 7), weekend.weekdays)
+        assertTrue(mon.copy(time = "周日 7~8节").matchesQuickFilter("day:7"))
 
         val filters = extractSelectionFilters(listOf(mon, wed, online))
         assertEquals(listOf("all", "day:1", "day:3", "online"), filters.map { it.key })
         assertEquals(listOf("全部", "星期一", "星期三", "网课"), filters.map { it.label })
 
         assertTrue(wed.matchesQuickFilter("day:3"))
-        assertTrue(!mon.matchesQuickFilter("day:3"))
+        assertFalse(mon.matchesQuickFilter("day:3"))
         assertTrue(online.matchesQuickFilter("online"))
         assertTrue(mon.matchesQuickFilter("all"))
 
         assertTrue(extractSelectionFilters(listOf(online)).isEmpty())
+    }
+
+    @Test fun onlineFilterUsesOnlyTeacherMarkers() {
+        val lesson = SelectionLesson.parse(JSONObject("""
+            {"id":5,"name":"计算机网络","course_name":"计算机网络","teachers":["张老师"],"time":"星期二 3~4节"}
+        """))
+        assertFalse(lesson.isOnlineCourse)
+        assertFalse(lesson.copy(name = "《尔雅》研读").isOnlineCourse)
+        assertFalse(lesson.copy(courseName = "慕课设计").isOnlineCourse)
+        assertFalse(lesson.copy(time = "星期二 3~4节 超星智慧教室").matchesQuickFilter("online"))
+        assertTrue(lesson.copy(teachers = listOf("通识网络课11")).isOnlineCourse)
+        assertTrue(lesson.copy(teachers = listOf("张老师", "MoOc平台")).matchesQuickFilter("online"))
     }
 }

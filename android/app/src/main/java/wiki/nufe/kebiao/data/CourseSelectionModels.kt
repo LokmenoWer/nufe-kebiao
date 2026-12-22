@@ -12,8 +12,6 @@ private val SEMESTER_PREFIX_RE = Regex("^\\d{4}-\\d{4}-\\d+\\s*")
 private val GENERIC_LESSON_NAMES = setOf("全校", "仙林", "福建路", "桥头")
 private val WEEKDAY_RE = Regex("(?:星期|周)([一二三四五六日天])")
 private val ONLINE_TEACHER_KEYWORDS = listOf("网络", "网课", "慕课", "mooc", "超星", "智慧树", "尔雅", "线上", "在线")
-private val ONLINE_TIME_KEYWORDS = listOf("线上", "网络课", "网络授课", "网课", "慕课", "mooc", "超星", "智慧树", "尔雅")
-private val ONLINE_TITLE_KEYWORDS = listOf("网课", "慕课", "mooc", "尔雅", "智慧树", "超星")
 
 internal data class SelectionQuickFilter(val key: String, val label: String)
 
@@ -100,7 +98,11 @@ data class SelectionTurn(
     val startText: String,
     val rules: List<String>,
     val limitCount: Int,
+    val limitCountKnown: Boolean = true,
 ) {
+    // 学校未提供上限时，服务端的 1 只是回退值，不能承诺并行模式只会选中一门。
+    val limitLabel: String get() = if (limitCountKnown) "限选 $limitCount 门" else "限选门数未知"
+
     companion object {
         fun parse(raw: JSONObject) = SelectionTurn(
             id = raw.getInt("id"),
@@ -111,6 +113,7 @@ data class SelectionTurn(
             startText = raw.optText("start_text"),
             rules = raw.optJSONArray("rules")?.let { array -> List(array.length()) { array.optString(it) } }.orEmpty(),
             limitCount = raw.optInt("limit_count", 1).coerceAtLeast(1),
+            limitCountKnown = raw.optBoolean("limit_count_known", raw.optInt("limit_count") > 0),
         )
     }
 }
@@ -162,12 +165,8 @@ data class SelectionLesson(
         }
 
     val isOnlineCourse: Boolean
-        get() {
-            val teacherText = teachers.joinToString(" ")
-            if (ONLINE_TEACHER_KEYWORDS.any { teacherText.contains(it, ignoreCase = true) }) return true
-            if (ONLINE_TIME_KEYWORDS.any { time.contains(it, ignoreCase = true) }) return true
-            val titleText = "$name $courseName"
-            return ONLINE_TITLE_KEYWORDS.any { titleText.contains(it, ignoreCase = true) }
+        get() = teachers.any { teacher ->
+            ONLINE_TEACHER_KEYWORDS.any { teacher.contains(it, ignoreCase = true) }
         }
 
     val weekdays: List<Int>

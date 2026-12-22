@@ -48,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -75,6 +76,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import wiki.nufe.kebiao.R
@@ -325,11 +327,22 @@ internal fun AcademicHubOverview(
     val recentGrades = remember(hub.grades) {
         recentCurrentSemesterGrades(hub.grades?.result)
     }
-    val nowSec = System.currentTimeMillis() / 1000.0
+    // 页面停留期间也要在批次开始和结束时更新操作提示。
+    val nowSec by produceState(System.currentTimeMillis() / 1000.0, selectionOverview) {
+        value = System.currentTimeMillis() / 1000.0
+        val overview = selectionOverview ?: return@produceState
+        val boundaries = overview.turns.flatMap { listOf(it.startAt, it.endAt) } +
+            overview.plans.flatMap { listOf(it.startAt, it.endAt) }
+        for (time in boundaries.distinct().sorted()) {
+            if (time < value) continue
+            delay((time * 1000).toLong() + 1 - System.currentTimeMillis())
+            value = System.currentTimeMillis() / 1000.0
+        }
+    }
     val activeSelectionPlans = remember(selectionOverview) {
         selectionOverview?.plans.orEmpty().filterNot { it.status == "cancelled" }
     }
-    val openSelectionTurns = remember(selectionOverview) {
+    val openSelectionTurns = remember(selectionOverview, nowSec) {
         selectionOverview?.turns.orEmpty().filter { it.endAt == 0.0 || it.endAt >= nowSec }
     }
     val hasSelectionActivity = openSelectionTurns.isNotEmpty() || activeSelectionPlans.isNotEmpty()
@@ -451,6 +464,7 @@ internal fun AcademicHubOverview(
                 SelectionHeroCard(
                     plans = activeSelectionPlans,
                     openTurns = openSelectionTurns,
+                    nowSec = nowSec,
                     onClickAll = {
                         haptic()
                         onOpenSelectionTurn(null)
@@ -1331,25 +1345,69 @@ private fun RecentGradesCard(
     }
 }
 
+// 声明顺序即总览展示优先级，徽标和前两行共用同一套状态。
+internal enum class HubSelectionStatus(val label: String, val badge: String = label) {
+    MultipleWins("多门需核对", "需核对"),
+    Checking("已选中 · 核对中", "核对中"),
+    Pending("等待学校确认"),
+    Running("● 抢课中", "执行中"),
+    Monitoring("● 监控中", "执行中"),
+    Retry("待重试"),
+    Ready("待提交"),
+    AutoRetry("等待自动重试"),
+    Unplanned("待选"),
+    Scheduled("✓ 待执行", "已预约"),
+    Partial("部分选中"),
+    Success("✓ 已选上"),
+    Ended("已结束"),
+    Failed("执行失败"),
+}
+
+internal fun SelectionPlan.hubStatus(nowSec: Double): HubSelectionStatus {
+    val selected = selectedLessonIds.toSet() + listOfNotNull(selectedLessonId)
+    val started = startAt > 0 && nowSec >= startAt
+    return when {
+        mode == "race" && selected.size > 1 -> HubSelectionStatus.MultipleWins
+        status == "success" -> HubSelectionStatus.Success
+        status == "failed" && selected.isNotEmpty() -> HubSelectionStatus.Partial
+        endAt > 0 && nowSec > endAt -> HubSelectionStatus.Ended
+        mode == "race" && selected.isNotEmpty() -> HubSelectionStatus.Checking
+        pendingLessonIds.isNotEmpty() -> HubSelectionStatus.Pending
+        status == "running" -> HubSelectionStatus.Running
+        status == "monitoring" -> HubSelectionStatus.Monitoring
+        status == "scheduled" && nextAttemptAt != null -> HubSelectionStatus.AutoRetry
+        status == "scheduled" && started -> HubSelectionStatus.Ready
+        status == "scheduled" -> HubSelectionStatus.Scheduled
+        status == "failed" && started -> HubSelectionStatus.Retry
+        else -> HubSelectionStatus.Failed
+    }
+}
+
 @Composable
 private fun SelectionHeroCard(
     plans: List<SelectionPlan>,
     openTurns: List<SelectionTurn>,
+    nowSec: Double,
     onClickAll: () -> Unit,
     onClickTurn: (Int) -> Unit,
 ) {
-    val nowSec = System.currentTimeMillis() / 1000.0
     val dark = isSystemInDarkTheme()
     val indigoAccent = if (dark) Color(0xFF6C8CFF) else Color(0xFF4B63E0)
     val planTurnIds = plans.map { it.turnId }.toSet()
-    val unscheduledCount = openTurns.count { it.id !in planTurnIds }
-    val (badgeText, badgeColor) = when {
-        plans.any { it.status in setOf("running", "monitoring") } -> "执行中" to indigoAccent
-        unscheduledCount > 0 -> "$unscheduledCount 个待选" to SuccessGreen
-        plans.any { it.status == "failed" } -> "待重试" to WarmOrange
-        plans.isNotEmpty() && plans.all { it.status == "success" } -> "✓ 已选上" to SuccessGreen
-        plans.isNotEmpty() -> "已预约" to indigoAccent
-        else -> "进行中" to SuccessGreen
+    val unplanned = openTurns.filter { it.id !in planTurnIds }
+    val rows = buildList {
+        plans.forEach { add(Triple(it, null, it.hubStatus(nowSec))) }
+        unplanned.forEach { add(Triple(null, it, HubSelectionStatus.Unplanned)) }
+    }.sortedBy { it.third }
+    val primary = rows.firstOrNull()?.third ?: return
+    val badgeText = if (primary == HubSelectionStatus.Unplanned) "${unplanned.size} 个待选" else primary.badge
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    fun accentFor(status: HubSelectionStatus) = when (status) {
+        HubSelectionStatus.Success, HubSelectionStatus.Unplanned -> SuccessGreen
+        HubSelectionStatus.Ended -> muted
+        HubSelectionStatus.Scheduled, HubSelectionStatus.Running, HubSelectionStatus.Monitoring,
+        HubSelectionStatus.AutoRetry -> indigoAccent
+        else -> WarmOrange
     }
     SectionCard {
         Row(
@@ -1363,7 +1421,7 @@ private fun SelectionHeroCard(
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Spacer(Modifier.width(8.dp))
-            Tag(badgeText, badgeColor)
+            Tag(badgeText, accentFor(primary))
             Spacer(Modifier.weight(1f))
             Text(
                 "全部 ›",
@@ -1377,29 +1435,13 @@ private fun SelectionHeroCard(
             )
         }
         Spacer(Modifier.height(10.dp))
-        val rows = buildList {
-            plans.forEach { add(it to null) }
-            openTurns.filter { it.id !in planTurnIds }.forEach { add(null to it) }
-        }.take(2)
-        rows.forEachIndexed { idx, (plan, turn) ->
+        rows.take(2).forEachIndexed { idx, (plan, turn, status) ->
             if (idx > 0) Spacer(Modifier.height(8.dp))
-            val inProgress = if (plan != null) {
-                plan.startAt > 0.0 && nowSec >= plan.startAt && (plan.endAt <= 0.0 || nowSec <= plan.endAt)
-            } else if (turn != null) {
-                turn.startAt > 0.0 && nowSec >= turn.startAt && (turn.endAt <= 0.0 || nowSec <= turn.endAt)
-            } else false
-            val needsAttention = plan != null && (plan.status == "failed" || (inProgress && plan.status == "scheduled"))
-            val accent = when {
-                plan == null -> SuccessGreen
-                needsAttention -> WarmOrange
-                plan.status == "success" -> SuccessGreen
-                else -> indigoAccent
-            }
-            val rowBg = when {
-                plan == null -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                needsAttention -> WarmOrange.copy(alpha = 0.08f)
-                plan.status == "success" -> SuccessGreen.copy(alpha = 0.08f)
-                else -> indigoAccent.copy(alpha = 0.07f)
+            val accent = accentFor(status)
+            val rowBg = if (plan == null) {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            } else {
+                accent.copy(alpha = 0.08f)
             }
             Surface(
                 modifier = Modifier
@@ -1440,8 +1482,6 @@ private fun SelectionHeroCard(
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 when {
-                                    needsAttention && inProgress && plan.status == "scheduled" ->
-                                        "进行中 · 已设 ${plan.lessons.size} 志愿，可立即提交"
                                     firstLesson != null ->
                                         "已设 ${plan.lessons.size} 志愿 · 首选：$firstLesson"
                                     else -> formatCompactTurnTime(plan.startAt, plan.endAt, "", nowSec)
@@ -1453,16 +1493,9 @@ private fun SelectionHeroCard(
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        val statusLabel = when {
-                            plan.status == "running" -> "● 抢课中"
-                            plan.status == "monitoring" -> "● 监控中"
-                            plan.status == "success" -> "✓ 已选上"
-                            plan.status == "failed" -> "待重试"
-                            inProgress && plan.status == "scheduled" -> "待提交"
-                            else -> "✓ 待执行"
-                        }
-                        Tag(statusLabel, accent)
+                        Tag(status.label, accent)
                     } else if (turn != null) {
+                        val inProgress = turn.startAt > 0.0 && nowSec >= turn.startAt
                         val compact = formatCompactTurnTime(turn.startAt, turn.endAt, turn.startText, nowSec)
                         Column(Modifier.weight(1f)) {
                             Text(
@@ -1474,7 +1507,7 @@ private fun SelectionHeroCard(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                (if (inProgress) "进行中 · $compact" else compact) + " · 限选 ${turn.limitCount} 门",
+                                (if (inProgress) "进行中 · $compact" else compact) + " · ${turn.limitLabel}",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,

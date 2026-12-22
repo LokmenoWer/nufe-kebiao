@@ -85,6 +85,7 @@ object CourseSelectionClient {
                         .put("end_at", t.endAt)
                         .put("start_text", t.startText)
                         .put("limit_count", t.limitCount)
+                        .put("limit_count_known", t.limitCountKnown)
                         .put("rules", JSONArray(t.rules)),
                 )
             }
