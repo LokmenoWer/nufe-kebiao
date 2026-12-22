@@ -2,8 +2,12 @@
   --bg: #f6efdf;
   --surface: #fffaf0;
   --surface-soft: #f3ead8;
+  --surface-raised: #fffaf0;
+  --muted: #716859;
+  --forest: #3f6652;
+  --rubric: #995138;
+  --line-strong: var(--line);
   --ink: #37372f;
-  --muted: #7d7667;
   --line: #cfc4ad;
   --primary: #3f6652;
   --primary-hover: #2e4e3d;
@@ -21,8 +25,13 @@
   --bg: #2d2c27;
   --surface: #39372f;
   --surface-soft: #444136;
+  --accent: #f1c75b;
+  --surface-raised: #4b493c;
+  --on-primary: #303629;
   --ink: #f1e8d4;
-  --muted: #b7ad99;
+  --muted: #c7bda9;
+  --forest: #c8dba9;
+  --rubric: #f4c699;
   --line: #716957;
   --primary: #c8dba9;
   --primary-hover: #d7e9ba;
@@ -60,28 +69,15 @@
 :root[data-ui="sketch"] .style-switch { border: 1.8px solid var(--ink); background: var(--accent); color: #37372f; box-shadow: 2px 2px 0 var(--ink); border-radius: 45% 48% 44% 50%; transform: rotate(1deg); }
 :root[data-ui="sketch"] .style-switch:hover { transform: rotate(-2deg) translateY(-2px); }
 
-/* The sketch login is an open notebook, not a recolored SaaS page. */
-:root[data-ui="sketch"] .login-page { background-color: var(--bg); background-image: linear-gradient(color-mix(in srgb, var(--line) 25%, transparent) 1px, transparent 1px); background-size: 100% 29px; }
-:root[data-ui="sketch"] .login-story { background: #e9dfc7; color: #3d4235; border-right: 2px solid #4a493e; }
-:root[data-ui="sketch"] .login-story::before { border: 2px dashed #9caa84; box-shadow: none; opacity: .45; }
-:root[data-ui="sketch"] .login-story::after { border: 2px solid #d99e7e; opacity: .45; }
-:root[data-ui="sketch"] .login-story .logo-mark { background: #efc35f; border-color: #3d4235; }
-:root[data-ui="sketch"] .login-story .logo-mark i { background: #3d4235; }
-:root[data-ui="sketch"] .unofficial-badge { border: 1.5px solid #4a493e; color: #4a493e; border-radius: 40% 48% 42% 50%; transform: rotate(3deg); }
-:root[data-ui="sketch"] .story-copy .eyebrow { color: #6f7764; }
-:root[data-ui="sketch"] .story-copy h1 { font-family: "Kaiti SC", "STKaiti", "KaiTi", cursive; font-weight: 700; letter-spacing: -.03em; transform: rotate(-1deg); }
-:root[data-ui="sketch"] .story-copy h1 span { position: relative; color: #b85f4d; }
-:root[data-ui="sketch"] .story-copy h1 span::after { content: ""; position: absolute; left: 0; right: 0; bottom: -5px; height: 7px; border-top: 3px solid #d29a55; border-radius: 50%; transform: rotate(-2deg); }
-:root[data-ui="sketch"] .story-copy > p { color: #747363; }
-:root[data-ui="sketch"] .mini-calendar { border: 2px solid #43463a; border-radius: 13px 19px 12px 17px; background: #fffaf0; box-shadow: 6px 7px 0 rgba(67,70,58,.22); transform: rotate(-3deg); }
-:root[data-ui="sketch"] .mini-week .active { border: 1.5px solid #455143; background: #dce9cf; }
-:root[data-ui="sketch"] .mini-class { border: 1.5px solid #4c5144; border-radius: 8px 12px 7px 10px; }
-:root[data-ui="sketch"] .story-sticker { border: 2px solid #43463a; background: #efc35f; color: #43463a; box-shadow: 3px 3px 0 #43463a; }
-:root[data-ui="sketch"] .story-scribble { color: #b85f4d; opacity: .8; }
-:root[data-ui="sketch"] .story-features { color: #5f6757; }
-:root[data-ui="sketch"] .login-workspace { background: transparent; }
-:root[data-ui="sketch"] .login-box { position: relative; }
-:root[data-ui="sketch"] .login-box::before { content: ""; position: absolute; z-index: -1; width: 90px; height: 23px; left: 50%; top: -41px; transform: translateX(-50%) rotate(-2deg); background: rgba(219,191,132,.55); }
+
+:root[data-ui="sketch"] .login-page::before { filter: sepia(.36) saturate(.78); }
+:root[data-ui="sketch"] .login-box {
+  border: 2px solid var(--ink);
+  background: var(--surface);
+  border-radius: 17px 23px 15px 21px;
+  box-shadow: 5px 6px 0 color-mix(in srgb,var(--ink) 65%,transparent);
+}
+:root[data-ui="sketch"] .login-box::before { content: ""; position: absolute; width: 90px; height: 23px; left: 50%; top: -13px; transform: translateX(-50%) rotate(-4deg); background: rgba(231,194,113,.68); }
 :root[data-ui="sketch"] .login-heading h2 { font-family: "Kaiti SC", "STKaiti", cursive; }
 :root[data-ui="sketch"] .login-tabs { border: 1.7px solid var(--ink); background: var(--surface-soft); }
 :root[data-ui="sketch"] .login-tabs button[aria-selected="true"] { border: 1.4px solid var(--ink); box-shadow: 2px 2px 0 var(--ink); transform: rotate(-1deg); }
@@ -96,8 +92,6 @@
 :root[data-ui="sketch"] .main-nav button { border: 1.5px solid transparent; border-radius: 10px 14px 9px 13px; }
 :root[data-ui="sketch"] .main-nav button.active { border-color: var(--ink); background: var(--mint); box-shadow: 2px 2px 0 var(--ink); transform: rotate(-.7deg); }
 :root[data-ui="sketch"] .main-nav button.active .nav-icon { border: 1.5px solid var(--ink); background: #3f6652; color: #fffaf0; border-radius: 42% 50% 45% 48%; }
-:root[data-ui="sketch"] .sidebar-doodle { color: #8f7654; }
-:root[data-ui="sketch"] .sidebar-doodle span { font-family: "Kaiti SC", "STKaiti", cursive; font-size: 12px; transform: rotate(-2deg); }
 :root[data-ui="sketch"] .sidebar-profile { border-top: 1.7px dashed var(--muted); }
 :root[data-ui="sketch"] .avatar, :root[data-ui="sketch"] .topbar-avatar, :root[data-ui="sketch"] .profile-avatar { border: 1.7px solid var(--ink); border-radius: 44% 52% 46% 50%; background: var(--peach); color: var(--ink); }
 :root[data-ui="sketch"] .topbar { background: color-mix(in srgb, var(--bg) 93%, transparent); border-bottom: 1.8px solid var(--ink); }
@@ -105,16 +99,13 @@
 :root[data-ui="sketch"] .page-heading { position: relative; }
 :root[data-ui="sketch"] .page-heading h1 { font-family: "Kaiti SC", "STKaiti", "KaiTi", cursive; font-weight: 700; letter-spacing: -.02em; }
 :root[data-ui="sketch"] .page-heading h1::after { content: ""; display: block; width: 95px; margin-top: 5px; border-top: 3px solid #d3a14d; border-radius: 50%; transform: rotate(-2deg); }
-:root[data-ui="sketch"] .focus-card { border: 2px solid #343a31; border-radius: 15px 21px 14px 18px; background: #416b54; box-shadow: 4px 5px 0 #343a31; transform: rotate(-.25deg); }
+:root[data-ui="sketch"] .focus-card { border: 2px solid #343a31; border-radius: 15px 21px 14px 18px; background: #416b54; color: #fffaf0; box-shadow: 4px 5px 0 #343a31; transform: rotate(-.25deg); }
 :root[data-ui="sketch"] .focus-card::after { border: 2px dashed rgba(246,239,223,.22); box-shadow: none; }
 :root[data-ui="sketch"] .focus-label { color: #f0cb6b; }
 :root[data-ui="sketch"] .focus-label i { background: #f0cb6b; }
-:root[data-ui="sketch"] .round-arrow { border: 1.7px solid #f6efdf; border-radius: 43% 50% 45% 48%; }
-:root[data-ui="sketch"] .stat-card, :root[data-ui="sketch"] .sync-card, :root[data-ui="sketch"] .timetable-panel, :root[data-ui="sketch"] .selection-builder, :root[data-ui="sketch"] .plan-card, :root[data-ui="sketch"] .connection-panel, :root[data-ui="sketch"] .settings-section, :root[data-ui="sketch"] .assistant-setup { border: 1.8px solid var(--ink); border-radius: 13px 18px 12px 16px; box-shadow: 3px 4px 0 color-mix(in srgb, var(--ink) 85%, transparent); }
-:root[data-ui="sketch"] .stat-card:nth-child(odd), :root[data-ui="sketch"] .settings-section:nth-child(odd) { transform: rotate(.2deg); }
-:root[data-ui="sketch"] .stat-icon, :root[data-ui="sketch"] .summary-icon, :root[data-ui="sketch"] .connection-icon, :root[data-ui="sketch"] .settings-section-title > span:first-child { border: 1.5px solid var(--ink); border-radius: 39% 48% 42% 47%; }
-:root[data-ui="sketch"] .timetable-head, :root[data-ui="sketch"] .timetable-meta { border-color: var(--ink); }
-:root[data-ui="sketch"] .timetable-meta { border-top: 1.5px dashed var(--muted); border-bottom: 1.5px solid var(--ink); }
+:root[data-ui="sketch"] .week-summary, :root[data-ui="sketch"] .timetable-panel, :root[data-ui="sketch"] .selection-builder, :root[data-ui="sketch"] .plan-card, :root[data-ui="sketch"] .connection-panel, :root[data-ui="sketch"] .settings-section, :root[data-ui="sketch"] .assistant-setup { border: 1.8px solid var(--ink); border-radius: 13px 18px 12px 16px; box-shadow: 3px 4px 0 color-mix(in srgb, var(--ink) 85%, transparent); }
+:root[data-ui="sketch"] .settings-section:nth-child(odd) { transform: rotate(.2deg); }
+:root[data-ui="sketch"] .summary-icon, :root[data-ui="sketch"] .connection-icon, :root[data-ui="sketch"] .settings-section-title > span:first-child { border: 1.5px solid var(--ink); border-radius: 39% 48% 42% 47%; }
 :root[data-ui="sketch"] .week-day, :root[data-ui="sketch"] .week-corner, :root[data-ui="sketch"] .week-axis, :root[data-ui="sketch"] .week-column { border-color: var(--line); }
 :root[data-ui="sketch"] .week-day.today > strong { border: 1.5px solid var(--ink); background: #edc560; color: #37372f; border-radius: 45% 50% 42% 48%; }
 :root[data-ui="sketch"] .lesson-block { border: 1.7px solid var(--ink); border-radius: 7px 10px 6px 9px; background: color-mix(in srgb, var(--lesson-color) 18%, #fffaf0); color: #37372f; box-shadow: 1.5px 2px 0 rgba(55,55,47,.7); }
@@ -122,7 +113,7 @@
 :root[data-ui="sketch"] .lesson-block:nth-child(even) { transform: rotate(.35deg); }
 :root[data-ui="sketch"] .lesson-block:hover { transform: translateY(-2px) rotate(-1deg); }
 :root[data-ui="sketch"] .compact-lesson-block, :root[data-ui="sketch"] .compact-lesson-block:hover { transform: none; box-shadow: none; }
-:root[data-ui="sketch"] .lesson-time, :root[data-ui="sketch"] .lesson-room { color: #5e5b50; }
+:root[data-ui="sketch"] .lesson-time, :root[data-ui="sketch"] .lesson-room, :root[data-ui="sketch"] .lesson-teacher { color: #5e5b50; }
 :root[data-ui="sketch"] .day-strip button { border: 1.5px solid var(--ink); border-radius: 9px 13px 8px 11px; }
 :root[data-ui="sketch"] .day-strip button.selected { background: #edc560; color: #37372f; box-shadow: 2px 2px 0 var(--ink); transform: rotate(-1deg); }
 :root[data-ui="sketch"] .day-strip button.selected strong { color: #37372f; }
@@ -151,15 +142,3 @@
 :root[data-ui="sketch"] .status-banner { border: 1.7px dashed var(--ink); border-radius: 9px 13px 8px 12px; background: #f3ddc4; color: #6d5237; }
 :root[data-ui="sketch"] .mobile-bottom-nav { border-top: 1.8px solid var(--ink); background: var(--surface); }
 :root[data-ui="sketch"] .mobile-bottom-nav button.active { color: #a15b42; }
-
-:root[data-ui="sketch"] .agenda-day { border-bottom-style: dashed; }
-:root[data-ui="sketch"] .agenda-lesson { border: 1.7px solid var(--ink); border-radius: 9px 12px 8px 11px; background: color-mix(in srgb, var(--lesson-color) 18%, var(--surface)); box-shadow: 2px 2px 0 color-mix(in srgb, var(--ink) 60%, transparent); }
-:root[data-ui="sketch"] .agenda-lesson:hover { background: color-mix(in srgb, var(--lesson-color) 25%, var(--surface)); }
-:root[data-ui="sketch"] .agenda-day.today .agenda-day-head { color: var(--ink); }
-
-@media (max-width: 800px) {
-  :root[data-ui="sketch"] .login-box { border: 2px solid var(--ink); box-shadow: 4px 5px 0 var(--ink); }
-}
-@media (max-width: 480px) {
-  :root[data-ui="sketch"] .login-box { border-inline: 0; box-shadow: none; }
-}

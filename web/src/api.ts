@@ -21,14 +21,27 @@ export function getCsrfToken() {
   return csrfToken;
 }
 
-export function setUnauthorizedHandler(handler: () => void) {
+export function setUnauthorizedHandler(handler: (() => void) | null) {
   onUnauthorized = handler;
 }
 
-function errorDetail(payload: any) {
-  if (typeof payload?.detail === "string") return payload.detail;
-  if (Array.isArray(payload?.detail)) return payload.detail.map((item: any) => item?.msg).filter(Boolean).join("；");
-  return payload?.message || "";
+export function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : "操作失败，请稍后再试";
+}
+
+function errorDetail(payload: unknown) {
+  if (!payload || typeof payload !== "object") return "";
+  if ("detail" in payload) {
+    const { detail } = payload;
+    if (typeof detail === "string") return detail;
+    if (Array.isArray(detail)) {
+      return detail
+        .map((item) => (typeof item?.msg === "string" ? item.msg : ""))
+        .filter(Boolean)
+        .join("；");
+    }
+  }
+  return "message" in payload && typeof payload.message === "string" ? payload.message : "";
 }
 
 const STATUS_MESSAGES: Record<number, string> = {
@@ -44,14 +57,23 @@ const STATUS_MESSAGES: Record<number, string> = {
   503: "服务暂时不可用，请稍后重试",
 };
 
-export async function request<T = any>(path: string, options: { method?: string; body?: unknown; timeoutMs?: number } = {}): Promise<T> {
-  const method = options.method || "GET";
+type Options = { timeoutMs?: number; signal?: AbortSignal };
+type RequestOptions = Options & { method?: string; body?: unknown };
+
+export async function request<T = unknown>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { method = "GET", signal, body } = options;
+  const token = csrfToken;
   const headers: Record<string, string> = { Accept: "application/json" };
-  if (options.body !== undefined) headers["Content-Type"] = "application/json";
-  if (csrfToken && method !== "GET") headers["X-CSRF-Token"] = csrfToken;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (token && method !== "GET") headers["X-CSRF-Token"] = token;
+
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), options.timeoutMs ?? (method === "GET" ? 25_000 : 120_000));
+  const abort = () => controller.abort();
+  signal?.throwIfAborted();
+  signal?.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, options.timeoutMs ?? (method === "GET" ? 25_000 : 120_000));
   let response: Response;
+  let text: string;
   try {
     response = await fetch(path, {
       method,
@@ -59,39 +81,58 @@ export async function request<T = any>(path: string, options: { method?: string;
       credentials: "same-origin",
       signal: controller.signal,
       cache: "no-store",
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
-  } catch (error) {
-    if ((error as Error)?.name === "AbortError") throw new ApiError("请求超时，请稍后重试");
+    // The response headers can arrive long before the body has finished downloading.
+    text = await response.text();
+  } catch {
+    if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+    if (controller.signal.aborted) throw new ApiError("请求超时，请稍后重试");
     throw new ApiError("网络连接失败，请检查网络后重试");
   } finally {
-    window.clearTimeout(timer);
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
   }
-  const text = await response.text();
-  let payload: any = null;
-  try { payload = text ? JSON.parse(text) : null; } catch { payload = null; }
+
+  signal?.throwIfAborted();
+  let payload: unknown = null;
+  try {
+    if (text) payload = JSON.parse(text);
+  } catch {
+    if (response.ok) throw new ApiError("服务返回的数据格式异常，请稍后重试", response.status);
+  }
   if (!response.ok) {
-    if (response.status === 401 && csrfToken) {
+    // A delayed 401 from an earlier session must never log out a newer session.
+    if (response.status === 401 && token && token === csrfToken) {
       setCsrfToken(null);
       onUnauthorized?.();
     }
-    throw new ApiError(errorDetail(payload) || STATUS_MESSAGES[response.status] || `请求失败（${response.status}）`, response.status, payload);
+    throw new ApiError(
+      errorDetail(payload) || STATUS_MESSAGES[response.status] || `请求失败（${response.status}）`,
+      response.status,
+      payload,
+    );
   }
   return payload as T;
 }
 
 export const api = {
-  get: <T = any>(path: string) => request<T>(path),
-  post: <T = any>(path: string, body: unknown = {}) => request<T>(path, { method: "POST", body }),
-  put: <T = any>(path: string, body: unknown = {}) => request<T>(path, { method: "PUT", body }),
-  delete: <T = any>(path: string) => request<T>(path, { method: "DELETE" }),
+  get: <T = unknown>(path: string, options?: Options) => request<T>(path, options),
+  post: <T = unknown>(path: string, body: unknown = {}, options?: Options) =>
+    request<T>(path, { ...options, method: "POST", body }),
+  put: <T = unknown>(path: string, body: unknown = {}, options?: Options) =>
+    request<T>(path, { ...options, method: "PUT", body }),
+  delete: <T = unknown>(path: string) => request<T>(path, { method: "DELETE" }),
 };
 
 export function withQuery(path: string, params: Record<string, string | number | null | undefined>) {
-  const query = new URLSearchParams();
-  Object.entries(params).forEach(([key, value]) => {
+  const fragmentIndex = path.indexOf("#");
+  const base = fragmentIndex < 0 ? path : path.slice(0, fragmentIndex);
+  const fragment = path.slice(base.length);
+  const separator = base.indexOf("?");
+  const query = new URLSearchParams(separator < 0 ? "" : base.slice(separator + 1));
+  for (const [key, value] of Object.entries(params)) {
     if (value !== null && value !== undefined && value !== "") query.set(key, String(value));
-  });
-  const tail = query.toString();
-  return tail ? `${path}?${tail}` : path;
+  }
+  return (separator < 0 ? base : base.slice(0, separator)) + (query.size ? "?" + query : "") + fragment;
 }

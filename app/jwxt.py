@@ -294,10 +294,10 @@ def week1_known(semester_id: int, semesters: list[dict]) -> bool:
 def fetch_timetable(session: requests.Session, semester_id: int | None = None,
                     page_html: str | None = None) -> dict:
     if page_html is None:
-        page_html = getattr(session, "kebiao_course_html", None)
+        page_html = getattr(session, cas.COURSE_HTML_ATTR, None)
         if page_html is not None:
             with contextlib.suppress(AttributeError):
-                del session.kebiao_course_html
+                delattr(session, cas.COURSE_HTML_ATTR)
     page = parse_course_page(page_html) if page_html else get_course_page(session)
     sid = requested_semester(page, semester_id)
     print_data = get_print_data(session, sid)

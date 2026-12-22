@@ -17,11 +17,12 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, field
+from http.cookiejar import CookieJar
 from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import requests
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -32,6 +33,7 @@ log = logging.getLogger("kebiao.cas")
 AUTH_HOST = "authserver.nufe.edu.cn"
 AUTH_BASE = f"https://{AUTH_HOST}/authserver"
 COURSE_TABLE_URL = "https://jwxt.nufe.edu.cn/student/for-std/course-table"
+COURSE_HTML_ATTR = "kebiao_course_html"  # 登录后供 jwxt.fetch_timetable 读取一次的 Session 扩展字段
 JW_SSO_URL = "https://jwxt.nufe.edu.cn/student/sso/login"  # 302 → authserver，service 已带好
 
 # 金智二次认证的默认接口；进入二次认证页后会优先从页面脚本里解析实际路径
@@ -122,10 +124,11 @@ def is_reauth_page(url: str, html: str) -> bool:
 def parse_login_form(html: str) -> dict[str, str]:
     soup = BeautifulSoup(html, "html.parser")
     # 新版页面有多个表单（账号密码/短信/扫码），优先取账号密码表单
-    form = soup.find("form", id="pwdFromId") or soup
+    password_form = soup.find("form", id="pwdFromId")
+    form = password_form if isinstance(password_form, Tag) else soup
 
     def val(**attrs) -> str | None:
-        el = form.find("input", attrs=attrs) or soup.find("input", attrs=attrs)  # type: ignore[attr-defined]
+        el = form.find("input", attrs=attrs) or soup.find("input", attrs=attrs)
         return str(el.get("value", "")) if el is not None and hasattr(el, "get") else None
 
     salt = val(id="pwdEncryptSalt")
@@ -231,7 +234,7 @@ def reauth_alternatives(html: str) -> set[str]:
         raw_id = el.get("id")
         if isinstance(raw_id, str):
             found.add(raw_id)
-    for tag in soup.find_all(attrs={"onclick": re.compile(r"(change|switch)ReAuthType")}):
+    for tag in soup.find_all(None, attrs={"onclick": re.compile(r"(change|switch)ReAuthType")}):
         if not hasattr(tag, "get"):
             continue
         raw_id = tag.get("id")
@@ -426,8 +429,8 @@ class LoginFlow:
 
     def _new_qr_token(self) -> None:
         # qrcode.js：getToken?ts=...&uuid=（首次 uuid 为空，jQuery 照样带上空参数）
-        r = self.session.get(f"{AUTH_BASE}/qrCode/getToken",
-                             params={"ts": int(time.time() * 1000), "uuid": self.qr_uuid}, headers=_AJAX_TEXT)
+        params: dict[str, int | str] = {"ts": int(time.time() * 1000), "uuid": self.qr_uuid}
+        r = self.session.get(f"{AUTH_BASE}/qrCode/getToken", params=params, headers=_AJAX_TEXT)
         self._dump("qr-token", r)
         token = r.text.strip()
         if r.status_code != 200 or not token or len(token) > 128 or "<" in token:
@@ -454,8 +457,8 @@ class LoginFlow:
             raise CasError("当前不在扫码登录步骤")
         if self.qr_status == "expired":
             return self.stage
-        r = self.session.get(f"{AUTH_BASE}/qrCode/getStatus.htl",
-                             params={"ts": int(time.time() * 1000), "uuid": self.qr_uuid}, headers=_AJAX_TEXT)
+        params: dict[str, int | str] = {"ts": int(time.time() * 1000), "uuid": self.qr_uuid}
+        r = self.session.get(f"{AUTH_BASE}/qrCode/getStatus.htl", params=params, headers=_AJAX_TEXT)
         if is_auth_login_url(r.url):
             self.qr_status = "expired"
             return self.stage
@@ -491,8 +494,8 @@ class LoginFlow:
         """同页面 common-header.js：登录页加载时把设备指纹报给 /bfp/info，二次认证结果与之绑定。"""
         if self._has_fp_cookie():
             return
-        r = self.session.get(f"{AUTH_BASE}/bfp/info", params={"bfp": self.device_id, "_": int(time.time() * 1000)},
-                             headers=_AJAX)
+        params: dict[str, int | str] = {"bfp": self.device_id, "_": int(time.time() * 1000)}
+        r = self.session.get(f"{AUTH_BASE}/bfp/info", params=params, headers=_AJAX)
         self._dump("bfp", r)
         if not self._has_fp_cookie():
             self.session.cookies.set(FP_COOKIE, self.device_id, domain=AUTH_HOST, path="/")
@@ -719,9 +722,10 @@ class LoginFlow:
                 break
             if not any(c.name == "CASTGC" for c in self.session.cookies):
                 break
-            for c in list(self.session.cookies):
+            cookies: CookieJar = self.session.cookies
+            for c in list(cookies):
                 if c.name == "route" and "jwxt" in c.domain:
-                    self.session.cookies.clear(c.domain, c.path, c.name)
+                    cookies.clear(c.domain, c.path, c.name)
             time.sleep(2 + attempt * 3)
             sso = self.session.get(JW_SSO_URL)
             self._dump(f"sso-retry{attempt + 1}", sso)
@@ -745,11 +749,8 @@ class LoginFlow:
 
 def need_captcha(session: requests.Session, username: str) -> bool:
     # login.js：$.ajax(checkNeedCaptcha.htl, {data: {username: trim}, cache: false, dataType: "json"})
-    r = session.get(
-        f"{AUTH_BASE}/checkNeedCaptcha.htl",
-        params={"username": username.strip(), "_": int(time.time() * 1000)},
-        headers=_AJAX,
-    )
+    params: dict[str, int | str] = {"username": username.strip(), "_": int(time.time() * 1000)}
+    r = session.get(f"{AUTH_BASE}/checkNeedCaptcha.htl", params=params, headers=_AJAX)
     try:
         return bool(r.json().get("isNeed"))
     except ValueError:
@@ -772,7 +773,7 @@ def renew_with_tgc(session: requests.Session) -> bool:
         return False
     flow = LoginFlow(session, "", "")
     flow._finish()
-    session.kebiao_course_html = flow.course_html
+    setattr(session, COURSE_HTML_ATTR, flow.course_html)
     return True
 
 
@@ -802,7 +803,7 @@ def login(session: requests.Session, username: str, password: str, device_id: st
         with contextlib.suppress(CaptchaError):  # 多次识别失败时保持当前阶段，交给真人
             stage = flow.auto_solve()
     if flow.course_html:
-        session.kebiao_course_html = flow.course_html
+        setattr(session, COURSE_HTML_ATTR, flow.course_html)
     flow.wipe_password()
     if stage in ("captcha", "slider"):
         raise CaptchaRequired("统一身份认证要求人机验证，需要你本人在网页上重新登录一次")

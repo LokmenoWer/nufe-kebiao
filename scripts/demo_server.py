@@ -24,7 +24,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 os.environ["APP_SECRET_KEY"] = base64.b64encode(os.urandom(32)).decode()
-os.environ["DB_PATH"] = str(Path(tempfile.mkdtemp()) / "demo.db")
+os.environ["CREDENTIAL_SECRET_KEY"] = base64.b64encode(os.urandom(32)).decode()
+_demo_dir = tempfile.TemporaryDirectory(prefix="nufe-demo-", ignore_cleanup_errors=True)
+os.environ["DB_PATH"] = str(Path(_demo_dir.name) / "demo.db")
 os.environ["SCHEDULER_ENABLED"] = "false"
 os.environ.setdefault("HOT_RELOAD_WATCH", "true")
 os.environ["PUBLIC_BASE_URL"] = "http://localhost:8765"
@@ -34,8 +36,11 @@ os.environ["ADMIN_PASSWORD_HASH"] = "pbkdf2_sha256$1000${}${}".format(
     base64.b64encode(_salt).decode(), base64.b64encode(hashlib.pbkdf2_hmac("sha256", b"demo", _salt, 1000)).decode())
 sys.path.insert(0, str(ROOT))
 
-from app import cas, jwxt, reloader, security  # noqa: E402
+from app import academic, cas, db, jwxt, reloader, security, vpn  # noqa: E402
+from app import course_selection as cs  # noqa: E402
+from scripts import demo_academic  # noqa: E402
 
+DEMO_SELECTION_KEY = "demo-token"
 SAMPLE = json.loads((ROOT / "examples" / "sample_timetable.json").read_text("utf-8"))
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 
@@ -105,7 +110,7 @@ class DemoFlow:
             raise cas.CasError("演示模式：密码请填 demo（或 captcha / slider / sms / otp 演示人机验证）")
         self.session.kb_demo_user = self.username  # 演示：把输入的学号当作当前用户
         if self.password in ("captcha", "slider"):
-            self.stage = "captcha" if self.password == "captcha" else "slider"
+            self.stage = self.password
             return self.stage
         return self._after_password()
 
@@ -115,6 +120,10 @@ class DemoFlow:
             self.stage = "mfa"
             return self.stage
         return self._done()
+
+    def auto_solve(self, max_rounds: int = 4) -> str:
+        """演示保留手动验证步骤，方便离线检查换图和提交交互。"""
+        return self.stage
 
     def captcha_image(self):
         return PNG, "image/png"
@@ -187,12 +196,11 @@ def _install_demo_patches():
     cas.LoginFlow = DemoFlow
     cas.login = lambda *a, **k: None
     jwxt.fetch_timetable = demo_fetch
-    from app import course_selection as cs
+    demo_academic.install(academic)
     cs._session = lambda uid: None
-    cs._token = lambda uid, session: (session, "demo-token")
+    cs._token = lambda uid, session: (session, DEMO_SELECTION_KEY)
     cs._save_session = lambda uid, session: None
     cs._api = demo_selection_api
-    from app import vpn
     state = {"enabled": False, "logged_in": False, "student_id": "demo", "updated_at": None,
              "official_url": vpn.OFFICIAL_URL}
     vpn.snapshot = lambda uid: dict(state)
@@ -207,7 +215,8 @@ _demo_count_tick = 0
 
 def demo_selection_api(_session, token, method, path, *, payload=None, params=None):
     global _demo_count_tick
-    assert token == "demo-token"
+    if token != DEMO_SELECTION_KEY:
+        raise ValueError("无效的演示选课凭证")
     start = time.time() + 86400
     if path == "/students":
         return [{"id": 122385, "code": "demo"}]
@@ -243,7 +252,6 @@ reloader.register_post_reload(_install_demo_patches)
 
 def seed_admin_demo():
     """给管理员页塞几个假用户，看得到排队、等手机、失败和设备这些状态。全是虚构数据。"""
-    from app import db
     db.init()
     now = time.time()
     # (学号, 姓名, 状态, 上次成功距今, 手机代抓成功距今, 代抓失败次数, 绑定的设备)

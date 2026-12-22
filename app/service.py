@@ -9,24 +9,19 @@
 from __future__ import annotations
 
 import contextlib
-import datetime as dt
-import hashlib
 import json
 import logging
 import math
 import random
-import re
 import secrets
+import sqlite3
 import threading
 import time
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from zoneinfo import ZoneInfo
 
-import requests
-
-from . import cas, crypto, db, ics, jwxt, notify, refresh_policy, vpn, widget
-from .academic_ops import cache as academic_cache
+from . import cas, crypto, db, jwxt, notify, refresh_policy, vpn
 from .config import (
     MANUAL_REFRESH_FRESH_SECONDS,
     MANUAL_REFRESH_MIN_GAP,
@@ -34,12 +29,53 @@ from .config import (
     REFRESH_MAX_FAILS,
     SSO_KEEPALIVE_IDLE_DAYS,
     SSO_KEEPALIVE_MINUTES,
-    TIMEZONE,
     semester_overrides,
 )
 from .core.state import preserve
 from .polite import PoliteSession, RelayFailed, UpstreamCooldown, UpstreamYield, dump_cookies, load_cookies
-from .services.diff import course_key, lesson_line, slot_key, timetable_diff
+from .services import calendar, diff, mobile_sync, refresh_queue, timetable_store, widget_tasks
+from .services.refresh_queue import alert_classmates, refresh_outlook, request_refresh, signals_of
+from .services.timetable_store import UserGone, decrypt_user_name, encrypt_user_name
+from .services.widget_tasks import WidgetUploadRejected
+
+# 路由、调度器及管理后台共用的服务入口。热重载时先加载各子模块再更新这些引用。
+course_key = diff.course_key
+slot_key = diff.slot_key
+lesson_line = diff.lesson_line
+timetable_diff = diff.timetable_diff
+
+decrypt_timetable_data = timetable_store.decrypt_timetable_data
+encrypt_timetable_data = timetable_store.encrypt_timetable_data
+recent_changes = timetable_store.recent_changes
+_json_list = timetable_store.json_list
+
+push_widget_refresh = refresh_queue.push_widget_refresh
+request_if_stale = refresh_queue.request_if_stale
+still_due = refresh_queue.still_due
+waiting_for_phone = refresh_queue.waiting_for_phone
+widget_fetch_healthy = refresh_queue.widget_fetch_healthy
+widget_poll_after = refresh_queue.widget_poll_after
+widget_refresh_state = refresh_queue.widget_refresh_state
+
+DevicePushRejected = mobile_sync.DevicePushRejected
+APP_COOKIE_HOSTS = mobile_sync.APP_COOKIE_HOSTS
+APP_COOKIE_MAX = mobile_sync.APP_COOKIE_MAX
+DEVICE_PUSH_MAX_ACTIVITIES = mobile_sync.DEVICE_PUSH_MAX_ACTIVITIES
+app_cookies = mobile_sync.app_cookies
+_merge_phone_cookies = mobile_sync.merge_phone_cookies
+
+WidgetTask = widget_tasks.WidgetTask
+has_active_widget_task = widget_tasks.has_active_widget_task
+set_widget_fetch = widget_tasks.set_widget_fetch
+widget_fetch_task = widget_tasks.widget_fetch_task
+_SIGNAL_COLS = refresh_queue.SIGNAL_COLS
+_WIDGET_COLS = refresh_queue.WIDGET_COLS
+WIDGET_TASK_TTL = widget_tasks.WIDGET_TASK_TTL
+WIDGET_COURSE_HTML_MAX = widget_tasks.WIDGET_COURSE_HTML_MAX
+WIDGET_HEALTHY_FOR = refresh_queue.WIDGET_HEALTHY_FOR
+NEXT_CLASS_LOOKAHEAD_DAYS = calendar.NEXT_CLASS_LOOKAHEAD_DAYS
+NEXT_CLASS_RECHECK = refresh_queue.NEXT_CLASS_RECHECK
+CHANGE_KEEP = timetable_store.CHANGE_KEEP
 
 log = logging.getLogger("kebiao.service")
 
@@ -54,8 +90,16 @@ class Busy(Exception):
     pass
 
 
-class UserGone(Exception):
-    """刷新过程中账号被删除（或数据已不存在）。"""
+@contextlib.contextmanager
+def _refresh_lock(uid: int, *, timeout: float = 0) -> Iterator[None]:
+    """同步、手机写入和保活共用用户锁。持有锁后才读取需要更新的用户状态。"""
+    lock = _locks[uid]
+    if not lock.acquire(timeout=timeout):
+        raise Busy()
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 class TooSoon(Exception):
@@ -102,7 +146,6 @@ class PendingLogin:
     qr_polls: int = 0
     qr_refreshes: int = 0
     captcha_fetches: int = 0
-    poll_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 _pending: dict[str, PendingLogin] = preserve(globals(), "_pending", dict)
@@ -116,9 +159,7 @@ def _purge_pending() -> None:
     now = db.now()
     with _pending_lock:
         for k in [k for k, p in _pending.items() if p.expires_at < now]:
-            p = _pending.pop(k)
-            p.flow.wipe_password()
-            p.password_to_store = None
+            _drop(_pending[k])
         for k in [k for k, (exp, _) in _completed.items() if exp < now]:
             _completed.pop(k, None)
 
@@ -129,22 +170,22 @@ def _track(p: PendingLogin) -> None:
             _purge_pending()
             while len(_pending) >= MAX_PENDING_FLOWS:
                 oldest_id = min(_pending, key=lambda k: _pending[k].expires_at)
-                evicted = _pending.pop(oldest_id)
-                evicted.flow.wipe_password()
-                evicted.password_to_store = None
+                _drop(_pending[oldest_id])
         _pending[p.flow_id] = p
 
 
 def _drop(p: PendingLogin) -> None:
-    p.flow.wipe_password()
-    p.password_to_store = None
     with _pending_lock:
-        _pending.pop(p.flow_id, None)
+        if _pending.get(p.flow_id) is p:
+            del _pending[p.flow_id]
+        p.flow.wipe_password()
+        p.password_to_store = None
 
 
 def _get_pending(flow_id: str) -> PendingLogin:
-    _purge_pending()
-    p = _pending.get(flow_id or "")
+    with _pending_lock:
+        _purge_pending()
+        p = _pending.get(flow_id or "")
     if not p:
         raise LoginRejected("登录流程已过期，请重新开始登录")
     return p
@@ -218,21 +259,22 @@ def login_qr_image(flow_id: str) -> tuple[bytes, str]:
 
 def login_qr_poll(flow_id: str) -> dict:
     """只读内存。学校的 getStatus 由调度线程在上游节流下轮询。"""
-    _purge_pending()
+    # 与 _stash_completed 使用同一把锁，避免轮询正好撞上结果从待处理移入已完成。
     with _pending_lock:
+        _purge_pending()
         done = _completed.pop(flow_id, None)
-    if done:
-        return done[1]
-    p = _get_pending(flow_id)
-    if p.flow.stage not in _USER_STEPS:
-        # 手机已确认，调度线程正拿着流程读课表、建号（这里不等 p.lock）：让浏览器接着轮询，几秒后就能拿到结果
-        return {"need": "qr", "flow_id": p.flow_id, "error": None, "qr_status": "confirmed"}
-    with p.poll_lock:
+        if done:
+            return done[1]
+        p = _pending.get(flow_id)
+        if not p:
+            raise LoginRejected("登录流程已过期，请重新开始登录")
+        if p.flow.stage not in _USER_STEPS:
+            # 后台可能正在读课表，不等待流程锁，也不占用额外轮询次数。
+            return {"need": "qr", "flow_id": p.flow_id, "error": None, "qr_status": "confirmed"}
         p.qr_polls += 1
-        over = p.qr_polls > MAX_QR_POLLS
-    if over:
-        p.flow.qr_status = "expired"
-    return _need(p)
+        if p.qr_polls > MAX_QR_POLLS:
+            p.flow.qr_status = "expired"
+        return _need(p)
 
 
 def login_qr_refresh(flow_id: str) -> dict:
@@ -241,7 +283,7 @@ def login_qr_refresh(flow_id: str) -> dict:
         if p.qr_refreshes >= MAX_QR_REFRESHES:
             raise LoginRejected("二维码刷新次数过多，请重新开始登录")
         p.qr_refreshes += 1
-        with p.poll_lock:
+        with _pending_lock:
             p.qr_polls = 0
         # 不延长 5 分钟流程 TTL，避免一个 flow 无限占着上游
         return _advance(p, p.flow.refresh_qr)
@@ -297,11 +339,10 @@ def login_submit_slider(flow_id: str, canvas_length: int, move_length, tracks: l
 def login_cancel(flow_id: str) -> None:
     """用户主动取消：立刻释放流程（含内存中的密码），并丢弃已完成但未被取走的结果。"""
     with _pending_lock:
-        p = _pending.pop(flow_id or "", None)
+        p = _pending.get(flow_id or "")
+        if p:
+            _drop(p)
         _completed.pop(flow_id or "", None)
-    if p:
-        p.flow.wipe_password()
-        p.password_to_store = None
 
 
 def login_send_sms(flow_id: str) -> dict:
@@ -335,8 +376,7 @@ def _count_attempt(p: PendingLogin) -> None:
 
 
 def _need(p: PendingLogin, error: str | None = None) -> dict:
-    with _pending_lock:
-        _pending[p.flow_id] = p
+    # 阶段转换只返回状态。网络请求期间可能已被取消或淘汰，不应重新注册。
     out: dict[str, object] = {"need": p.flow.stage, "flow_id": p.flow_id, "error": error}
     if p.flow.stage == "mfa":
         out["phone"] = p.flow.reauth.get("phone", "")
@@ -354,13 +394,13 @@ _USER_STEPS = ("captcha", "slider", "mfa", "qr")
 def _stash_completed(p: PendingLogin, result: dict) -> None:
     """与移出 _pending 放在同一把锁里，HTTP poll 不会看到“两边都没有”。"""
     with _pending_lock:
+        if _pending.get(p.flow_id) is not p:
+            return
         while len(_completed) >= MAX_PENDING_FLOWS and p.flow_id not in _completed:
             oldest_id = min(_completed, key=lambda k: _completed[k][0])
             _completed.pop(oldest_id, None)
         _completed[p.flow_id] = (db.now() + 60, result)
-        _pending.pop(p.flow_id, None)
-    p.flow.wipe_password()
-    p.password_to_store = None
+        _drop(p)
 
 
 def _handle_advance_error(p: PendingLogin, exc: Exception) -> dict:
@@ -394,7 +434,10 @@ def _advance(p: PendingLogin, step, stash: bool = False) -> dict:
     except Exception:
         _drop(p)
         raise
-    _stash_completed(p, result) if stash else _drop(p)
+    if stash:
+        _stash_completed(p, result)
+    else:
+        _drop(p)
     return result
 
 
@@ -478,7 +521,7 @@ def _complete_login(p: PendingLogin) -> int:
     student_id, data = _fetch_login_timetable(p)
     s = p.flow.session
     with _pending_lock:
-        if p.flow_id not in _pending:
+        if _pending.get(p.flow_id) is not p:
             raise LoginRejected("登录流程已取消")
         with db.tx() as c:
             row = c.execute("SELECT id FROM users WHERE student_id=?", (student_id,)).fetchone()
@@ -498,30 +541,6 @@ def _complete_login(p: PendingLogin) -> int:
 
 
 # ---------- 安卓 App 托管（双层兜底） ----------
-
-APP_COOKIE_HOSTS = frozenset({cas.AUTH_HOST, "jwxt.nufe.edu.cn"})
-APP_COOKIE_MAX = 40
-
-
-def app_cookies(raw) -> list[dict]:
-    """App 交来的学校 cookie：只收学校两个域名下的、格式干净的；其余一律丢弃。"""
-    out = []
-    for c in raw[:APP_COOKIE_MAX] if isinstance(raw, list) else []:
-        if not isinstance(c, dict):
-            continue
-        name, value = c.get("name"), c.get("value")
-        domain, path = str(c.get("domain") or "").lstrip("."), c.get("path") or "/"
-        if (not isinstance(name, str) or not isinstance(value, str) or not isinstance(path, str)
-                or domain not in APP_COOKIE_HOSTS or not name or len(name) > 128 or len(value) > 4096
-                or _BAD_COOKIE_CHARS.search(name + value) or not path.startswith("/")):
-            continue
-        if name == "CASTGC" and domain != cas.AUTH_HOST:
-            continue
-        expires = c.get("expires")
-        out.append({"name": name, "value": value, "domain": domain, "path": path[:256], "secure": True,
-                    "expires": int(expires) if isinstance(expires, int | float) and expires > 0 else None})
-    return out
-
 
 def _fetch_app_enroll_timetable(s: PoliteSession) -> dict:
     try:
@@ -560,94 +579,51 @@ def enroll_from_app(cookies: list[dict], keep_session: bool = True) -> int:
         if not row or not row["enc_device_id"]:
             c.execute("UPDATE users SET enc_device_id=? WHERE id=?",
                       (crypto.encrypt(cas.new_device_id().encode(), "device", uid), uid))
-    lock = _locks[uid]
-    if not lock.acquire(timeout=30):
-        raise Busy()
-    try:
+    with _refresh_lock(uid, timeout=30):
         existing = _stored_cookies(uid)
         with db.tx() as c:
             _save_success(c, uid, dump_cookies(s) if keep_session else existing, data, "login")
             if not keep_session and not existing:
                 c.execute("""UPDATE users SET enc_cookies=NULL, cred_mode='device', enc_password=NULL
                              WHERE id=? AND cred_mode<>'password'""", (uid,))
-    finally:
-        lock.release()
     return uid
 
 
 def _stored_cookies(uid: int) -> list[dict]:
     row = db.connect().execute("SELECT enc_cookies FROM users WHERE id=?", (uid,)).fetchone()
-    if not row or not row["enc_cookies"]:
+    return _decode_cookies(uid, row["enc_cookies"]) if row else []
+
+
+def _decode_cookies(uid: int, encrypted: bytes | None) -> list[dict]:
+    if not encrypted:
         return []
     try:
-        cookies = crypto.decrypt_json(row["enc_cookies"], "cookies", uid)
+        cookies = crypto.decrypt_json(encrypted, "cookies", uid)
     except crypto.CryptoError:
         return []
     return cookies if isinstance(cookies, list) else []
 
 
-class DevicePushRejected(Exception):
-    """手机推来的课表不能用：给 App 看的原因。"""
-
-
-DEVICE_PUSH_MAX_ACTIVITIES = 600
-_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-
 def accept_device_push(uid: int, body: dict, now: float | None = None) -> dict:
-    """绑定过的手机把本机刷到的课表推上来，本站据此给 iOS 小组件和日历订阅供数（“设备数据源”）。
-
-    设备签名已经证明是本人的手机；内容仍按教务原始结构过一遍 jwxt.normalize，带了学号就必须是本人。
-    本站自己刷到的那份更新时不覆盖（两边谁新用谁）。
-    """
-    now = db.now() if now is None else now
-    sid = body.get("semester_id")
-    name = body.get("semester_name")
-    acts = body.get("activities")
-    student = body.get("student") if isinstance(body.get("student"), dict) else {}
-    updated = body.get("updated_at")
-    if (not isinstance(sid, int) or isinstance(sid, bool) or not 1 <= sid <= 2_000_000
-            or not isinstance(name, str) or not 0 < len(name) <= 64
-            or not isinstance(acts, list) or len(acts) > DEVICE_PUSH_MAX_ACTIVITIES
-            or not isinstance(updated, int | float) or updated <= 0):
-        raise DevicePushRejected("课表格式不正确")
-    updated = min(float(updated), now)
-    user = db.connect().execute("SELECT student_id, last_success_at, semesters_json, current_semester_id FROM users WHERE id=?",
-                                (uid,)).fetchone()
-    if not user:
-        raise UserGone(uid)
-    # 设备签名已证明是这个账号的手机；本机数据可能读不到学号（部分教务返回不带），读得到就必须是本人
-    if not isinstance(student, dict):
-        raise DevicePushRejected("课表学生信息格式不正确")
-    code = str(student.get("code") or "")
-    if code and code != user["student_id"]:
-        raise DevicePushRejected("课表不是本人的")
-    if user["current_semester_id"] == sid and (user["last_success_at"] or 0) >= updated:
-        return {"ok": True, "stored": False, "message": "本站已有更新的课表"}
-    normalized = jwxt.normalize({"studentTableVms": [{"name": student.get("name"), "code": user["student_id"],
-                                                      "activities": [a for a in acts if isinstance(a, dict)]}]})
-    semesters = [x for x in _json_list(user["semesters_json"]) if isinstance(x, dict)]
-    if not any(x.get("id") == sid for x in semesters):
-        semesters.append({"id": sid, "name": name})
-    data = {"semester_id": sid, "semester_name": name, "current_semester_id": sid, "semesters": semesters,
-            "semester_detail": None, **normalized}
-    week1 = body.get("week1_monday")
-    lock = _locks[uid]
-    if not lock.acquire(timeout=10):
-        return {"ok": False, "stored": False, "message": "服务器正在刷新，稍后再推"}
+    """接收已绑定手机的课表。等待刷新锁后再检查时间，避免旧推送覆盖最新结果。"""
+    push = mobile_sync.parse_device_timetable(body, db.now() if now is None else now)
     try:
-        cookies = _stored_cookies(uid)
-        with db.tx() as c:
-            changes = _save_success(c, uid, cookies, data, "device")
+        with _refresh_lock(uid, timeout=10), db.tx() as c:
+            user = c.execute(
+                """SELECT student_id, last_success_at, semesters_json, current_semester_id, enc_cookies
+                   FROM users WHERE id=?""", (uid,),
+            ).fetchone()
+            if not user:
+                raise UserGone(uid)
+            data = push.for_user(user)
+            if data is None:
+                return {"ok": True, "stored": False, "message": "本站已有更新的课表"}
+            cookies = _decode_cookies(uid, user["enc_cookies"])
+            changes = _save_success(c, uid, cookies, data, "device", source_updated_at=push.updated_at)
             if not cookies:
                 c.execute("UPDATE users SET enc_cookies=NULL WHERE id=?", (uid,))
-            if isinstance(week1, str) and _DATE_RE.match(week1):
-                c.execute("UPDATE semesters SET week1_monday=COALESCE(week1_monday, ?) WHERE semester_id=?",
-                          (week1, sid))
-            # 手机的抓取时刻才是数据的真实新鲜度
-            c.execute("UPDATE users SET last_success_at=? WHERE id=?", (updated, uid))
-    finally:
-        lock.release()
+    except Busy:
+        return {"ok": False, "stored": False, "message": "服务器正在刷新，稍后再推"}
     _after_change(uid, "device", changes)
     return {"ok": True, "stored": True}
 
@@ -712,9 +688,7 @@ def delete_user(uid: int) -> None:
             same_user = bool(student_id) and p.flow.username == student_id
             same_device = bool(device_id) and p.flow.device_id == device_id
             if same_user or same_device:
-                p.flow.wipe_password()
-                p.password_to_store = None
-                _pending.pop(p.flow_id, None)
+                _drop(p)
         # 已完成、但浏览器还没来取结果的扫码登录：不能让它给已删除的账号建会话
         for fid, (_exp, result) in list(_completed.items()):
             if result.get("uid") == uid:
@@ -731,17 +705,12 @@ def refresh_user(uid: int, trigger: str, semester_id: int | None = None,
     - 该学期课表刚抓过（MANUAL_REFRESH_FRESH_SECONDS 内）且状态正常：直接返回已存的，不碰学校；
     - 否则距上次尝试（无论成败）不足 MANUAL_REFRESH_MIN_GAP 秒：抛 TooSoon。
     """
-    lock = _locks[uid]
-    if not lock.acquire(blocking=False):
-        raise Busy()
-    try:
+    with _refresh_lock(uid):
         if trigger == "manual":
             cached = _manual_refresh_gate(uid, semester_id)
             if cached:
                 return cached
         return _refresh_locked(uid, trigger, semester_id, session)
-    finally:
-        lock.release()
 
 
 def _manual_refresh_gate(uid: int, semester_id: int | None) -> dict | None:
@@ -885,127 +854,7 @@ def _notify_safely(fn, *args) -> None:
 
 # ---------- 动态刷新：信号、下一节课、按需请求 ----------
 
-_SIGNAL_COLS = ("last_seen_at, last_success_at, last_change_at, next_class_at, refresh_requested_at, "
-                "(enc_email IS NOT NULL AND notify_changes=1) AS subscribed")
-NEXT_CLASS_LOOKAHEAD_DAYS = 60
-NEXT_CLASS_RECHECK = 6 * 3600   # 两个月内都没课时，隔这么久再按已存课表重算一次（校历可能改了）
 TOUCH_EVERY = 600               # 秒：last_seen_at 最多每 10 分钟写一次库
-CHANGE_KEEP = 5                 # 最多留几次调课记录给小组件标记
-_WIDGET_COLS = "widget_fetch, widget_fetch_ok_at, widget_fetch_fails, widget_fetch_pending_until"
-
-
-def signals_of(row, peer_checked_at: float | None = None) -> refresh_policy.Signals:
-    return refresh_policy.Signals(
-        last_seen_at=row["last_seen_at"], last_success_at=row["last_success_at"],
-        last_change_at=row["last_change_at"], next_class_at=row["next_class_at"],
-        refresh_requested_at=row["refresh_requested_at"], subscribed=bool(row["subscribed"]),
-        peer_checked_at=peer_checked_at)
-
-
-def _group_lessons_by_weekday(view: dict) -> dict[int, list[tuple[dt.time, str, set[int]]]]:
-    acts = [a for a in (view.get("activities") or []) if isinstance(a, dict)]
-    units = ics.unit_times(acts)
-    sid = view["semester_id"]
-    by_weekday: dict[int, list[tuple[dt.time, str, set[int]]]] = defaultdict(list)
-    for a in acts:
-        wd = a.get("weekday")
-        weeks = {w for w in (a.get("weekIndexes") or []) if isinstance(w, int)}
-        if not isinstance(wd, int) or not 1 <= wd <= 7 or not weeks:
-            continue
-        lesson = widget._lesson(a, units, {})
-        if not lesson:
-            continue
-        h, m = map(int, lesson["start"].split(":"))
-        by_weekday[wd].append((dt.time(h, m), slot_key(sid, a), weeks))
-    return by_weekday
-
-
-def compute_next_class(uid: int, now: float | None = None, conn=None) -> tuple[float | None, list[str]]:
-    """按已存的当前学期课表算下一节课：(开始时刻, 这一时刻开始的各节课的 slot_key)。不访问学校。"""
-    conn = conn or db.connect()
-    now = db.now() if now is None else now
-    user = conn.execute("SELECT current_semester_id FROM users WHERE id=?", (uid,)).fetchone()
-    view = timetable_view(uid, user["current_semester_id"] if user else None)
-    if not view or not view.get("week1_monday"):
-        return None, []
-    try:
-        week1 = dt.date.fromisoformat(view["week1_monday"])
-    except ValueError:
-        return None, []
-    by_weekday = _group_lessons_by_weekday(view)
-    if not by_weekday:
-        return None, []
-    tz = ZoneInfo(TIMEZONE)
-    today = dt.datetime.fromtimestamp(now, tz).date()
-    for i in range(NEXT_CLASS_LOOKAHEAD_DAYS):
-        day = today + dt.timedelta(days=i)
-        day_items = by_weekday.get(day.isoweekday())
-        if not day_items:
-            continue
-        week = widget.week_of(day, week1)
-        starts = [
-            (at, sk)
-            for t_start, sk, weeks in day_items
-            if week in weeks and (at := dt.datetime.combine(day, t_start, tz).timestamp()) > now
-        ]
-        if starts:
-            first = min(at for at, _k in starts)
-            return first, sorted({k for at, k in starts if at == first})
-    return None, []
-
-
-def _store_next_class(c, uid: int, now: float) -> float | None:
-    at, slots = compute_next_class(uid, now, c)
-    c.execute("UPDATE users SET next_class_at=?, next_class_checked_at=?, next_class_slots=? WHERE id=?",
-              (at, now, json.dumps(slots), uid))
-    return at
-
-
-def _peer_checked_at(conn, uid: int, semester_id, slots_json: str | None) -> float | None:
-    """下一节课的每个 slot 都有同学（状态正常）刷到过：取其中最旧的那次；有一节没人上就是 None。
-
-    同学刷新时若发现这节课变了，会直接把还停在旧安排的人排到队首（alert_classmates），
-    所以“同学刚刷过、我没被叫醒”就等于这节课替我检查过了。
-    """
-    slots = [k for k in _json_list(slots_json) if isinstance(k, str)]
-    if not slots or semester_id is None:
-        return None
-    marks = ",".join("?" * len(slots))
-    rows = conn.execute(
-        f"""SELECT s.slot_key, MAX(t.fetched_at) AS at FROM lesson_slots s
-            JOIN users u ON u.id = s.user_id
-            JOIN timetables t ON t.user_id = s.user_id AND t.semester_id = s.semester_id
-            WHERE s.semester_id=? AND s.slot_key IN ({marks}) AND s.user_id<>? AND u.status='ok'
-            GROUP BY s.slot_key""",  # noqa: S608 - marks contains only '?' placeholders
-        (semester_id, *slots, uid)).fetchall()
-    if len(rows) < len(slots):
-        return None
-    return min(r["at"] for r in rows)
-
-
-def refresh_outlook(uid: int, now: float | None = None, row=None) -> dict:
-    """给界面展示：目标间隔、原因、预计下次刷新。"""
-    now = db.now() if now is None else now
-    if row is None:
-        row = db.connect().execute(
-            f"SELECT status, next_refresh_at, {_SIGNAL_COLS} FROM users WHERE id=?",  # noqa: S608
-            (uid,)).fetchone()
-    if not row:
-        return {}
-    sig = signals_of(row)
-    tgt = refresh_policy.target(sig, now)
-    why = refresh_policy.reason(sig, now)
-    if row["status"] in ("needs_rebind", "captcha"):
-        nxt = None
-    elif row["status"] == "error":
-        nxt = row["next_refresh_at"]
-    else:
-        nxt = refresh_policy.next_due(sig, now)
-    pending = bool(sig.refresh_requested_at and sig.refresh_requested_at > (sig.last_success_at or 0))
-    return {"target_minutes": round(tgt.seconds / 60), "reason": why, "next_refresh_at": nxt,
-            "pending": pending and row["status"] == "ok"}
-
-
 _touched: dict[int, float] = preserve(globals(), "_touched", dict)
 _touch_lock: threading.Lock = preserve(globals(), "_touch_lock", threading.Lock)
 
@@ -1021,79 +870,27 @@ def touch(uid: int, now: float | None = None) -> None:
         c.execute("UPDATE users SET last_seen_at=? WHERE id=?", (now, uid))
 
 
-def request_refresh(uid: int, reason: str, now: float | None = None, conn=None) -> None:
-    """请求尽快刷新：调度器会把这个人排到队首（仍受全站预算约束）。"""
-    now = db.now() if now is None else now
-    sql = ("""UPDATE users SET refresh_requested_at=?, refresh_request_reason=?
-              WHERE id=? AND status='ok' AND (refresh_requested_at IS NULL
-                    OR refresh_requested_at <= COALESCE(last_success_at, 0))""")
-    if conn is not None:
-        conn.execute(sql, (now, reason, uid))
+def candidates(now: float | None = None, limit: int = 50) -> list[tuple[float, int]]:
+    """返回最需要刷新的用户，按优先级降序排列。"""
+    return refresh_queue.candidates(db.now() if now is None else now, limit, _store_next_class)
+
+
+def compute_next_class(uid: int, now: float | None = None, conn=None) -> tuple[float | None, list[str]]:
+    """使用调用方的连接，从当前学期课表计算下一节课。"""
+    view = timetable_store.read_view(conn or db.connect(), uid, None, semester_overrides())
+    return calendar.next_class(view, db.now() if now is None else now)
+
+
+def _store_next_class(c: sqlite3.Connection, uid: int, now: float, data: dict | None = None) -> float | None:
+    if data is not None and data["current_semester_id"] == data["semester_id"]:
+        # 正在保存的就是当前学期，直接复用内存中的排课，不必立刻读库解密。
+        monday = timetable_store.week1_monday(c, data["semester_id"], data["semester_name"], semester_overrides())
+        at, slots = calendar.next_class({**data, "week1_monday": monday}, now)
     else:
-        with db.tx() as c:
-            c.execute(sql, (now, reason, uid))
-
-
-def request_if_stale(uid: int, now: float | None = None, row=None) -> bool:
-    """有人打开页面 / 小组件时：数据已经比他的目标间隔还旧，就排一次后台刷新。返回是否排了。"""
-    now = db.now() if now is None else now
-    if row is None:
-        row = db.connect().execute(f"SELECT status, {_SIGNAL_COLS} FROM users WHERE id=?", (uid,)).fetchone()  # noqa: S608
-    if not row or row["status"] != "ok":
-        return False
-    sig = signals_of(row)
-    if sig.refresh_requested_at and sig.refresh_requested_at > (sig.last_success_at or 0):
-        return True  # 已经在排队
-    if refresh_policy.overdue(sig, now) < 1:
-        return False
-    request_refresh(uid, "打开时数据已过期", now)
-    return True
-
-
-def _widget_data_fresh(last_success_at: float | None, now: float) -> bool:
-    """两分钟内刚同步过。读配置模块本身：测试会把 service 里的同名全局改成 0，不能跟着变。"""
-    from .config import MANUAL_REFRESH_FRESH_SECONDS as window  # noqa: PLC0415 - read live config value
-    return bool(last_success_at and now - last_success_at < window)
-
-
-def widget_refresh_state(uid: int, now: float | None = None) -> dict:
-    """小组件 JSON 里的 refresh：是否在排队、是否刚刷过、策略上是否已经逾期。"""
-    now = db.now() if now is None else now
-    row = db.connect().execute(f"SELECT status, {_SIGNAL_COLS} FROM users WHERE id=?", (uid,)).fetchone()  # noqa: S608
-    if not row:
-        return {"pending": False, "due": False, "fresh": False}
-    sig = signals_of(row)
-    pending = bool(
-        row["status"] == "ok" and sig.refresh_requested_at
-        and (not sig.last_success_at or sig.refresh_requested_at > sig.last_success_at))
-    fresh = _widget_data_fresh(sig.last_success_at, now)
-    due = row["status"] == "ok" and not pending and not fresh and refresh_policy.overdue(sig, now) >= 1
-    return {"pending": pending, "due": due, "fresh": fresh}
-
-
-def widget_poll_after(uid: int, now: float | None = None) -> int | None:
-    """小组件 JSON 里的 poll_after（秒）：开了代抓、状态正常的人才给，其余照脚本自己的节奏。"""
-    now = db.now() if now is None else now
-    row = db.connect().execute(f"SELECT status, widget_fetch, {_SIGNAL_COLS} FROM users WHERE id=?", (uid,)).fetchone()  # noqa: S608
-    if not row or row["status"] != "ok" or not row["widget_fetch"]:
-        return None
-    return round(refresh_policy.widget_poll_after(signals_of(row), now))
-
-
-def push_widget_refresh(uid: int, now: float | None = None) -> dict:
-    """小组件明确要求刷新：状态正常、没在排队、也不是刚刚同步过，就插到队首。
-
-    不看目标间隔。脚本只在快上课或用户点了“刷新课表”时才调用；两分钟内刚成功过则跳过，
-    避免和网站上的手动刷新抢学校。真正访问学校仍走调度器的全站预算。
-    """
-    now = db.now() if now is None else now
-    state = widget_refresh_state(uid, now)
-    if state["pending"] or state["fresh"]:
-        return state
-    row = db.connect().execute("SELECT status FROM users WHERE id=?", (uid,)).fetchone()
-    if row and row["status"] == "ok":
-        request_refresh(uid, "小组件请求刷新", now)
-    return widget_refresh_state(uid, now)
+        at, slots = compute_next_class(uid, now, c)
+    c.execute("UPDATE users SET next_class_at=?, next_class_checked_at=?, next_class_slots=? WHERE id=?",
+              (at, now, json.dumps(slots), uid))
+    return at
 
 
 # ---------- 小组件代抓：用手机自己的网络向教务要课表 ----------
@@ -1103,423 +900,58 @@ def push_widget_refresh(uid: int, now: float | None = None) -> dict:
 # （统一身份认证的 CASTGC 不出服务器），手机抓完把原始页面和 print-data 传回来，由服务器照常解析入库。
 # 这样学校看到的是学生自己手机的 IP；手机做不了（会话过期、断网、没装小组件）时服务器照旧兜底。
 
-WIDGET_TASK_TTL = 300            # 秒：任务有效期，也是这段时间里服务器不抢着刷
-WIDGET_HEALTHY_FOR = 86400       # 这么久内代抓成功过、且之后没失败：到期后服务器先等手机
-WIDGET_COURSE_HTML_MAX = 1024 * 1024
-
-
-@dataclass
-class WidgetTask:
-    task_id: str
-    uid: int
-    semester_id: int
-    expires_at: float
-
-
-def _task_from_row(r) -> WidgetTask:
-    return WidgetTask(r["task_id"], r["user_id"], r["semester_id"], r["expires_at"])
-
-
-class WidgetUploadRejected(Exception):
-    """上传的东西不能用（任务不对 / 过期 / 格式坏）：给脚本看的原因。"""
-
-
-def has_active_widget_task(uid: int) -> bool:
-    """该用户是否存在待交回的代抓任务：供 /upload 在读取 4MB 请求流前快速判权。"""
-    return db.connect().execute("SELECT 1 FROM widget_tasks WHERE user_id=? LIMIT 1", (uid,)).fetchone() is not None
-
-
-def widget_fetch_healthy(row, now: float) -> bool:
-    return bool(row["widget_fetch"] and row["widget_fetch_ok_at"] and not row["widget_fetch_fails"]
-                and now - row["widget_fetch_ok_at"] < WIDGET_HEALTHY_FOR)
-
-
-def _jwxt_cookie_header(jar, url: str) -> str:
-    """按 url 算出浏览器会带的 Cookie 头；统一身份认证（authserver）的 cookie 本来就不匹配教务域名，这里再保险一次。"""
-    from requests.cookies import RequestsCookieJar, get_cookie_header  # noqa: PLC0415
-    only = RequestsCookieJar()
-    for c in jar:
-        if c.name != "CASTGC" and c.domain.lstrip(".") != cas.AUTH_HOST:
-            only.set_cookie(c)
-    return get_cookie_header(only, requests.Request("GET", url).prepare()) or ""
-
-
-def widget_fetch_task(uid: int, now: float | None = None, pending: bool | None = None) -> dict | None:
-    """小组件来取数据时：这个人此刻需要刷新（已在排队）、允许代抓、有可用的教务 cookie，就发一个任务。
-
-    同一个人同时只有一个任务；还没过期的再来要就原样给（不顺延，免得坏掉的脚本一直挡着服务器）；
-    上一个任务没交回来就过期了，记一次代抓失败。
-    """
-    now = db.now() if now is None else now
-    row = db.connect().execute(
-        f"SELECT status, enc_cookies, current_semester_id, semesters_json, {_WIDGET_COLS} FROM users WHERE id=?",  # noqa: S608
-        (uid,)).fetchone()
-    if pending is None:
-        pending = widget_refresh_state(uid, now)["pending"]
-    if (not row or row["status"] != "ok" or not row["widget_fetch"] or not row["enc_cookies"]
-            or row["current_semester_id"] is None or not pending):
-        return None
-    with db.tx() as c:
-        mine = [_task_from_row(r) for r in c.execute(
-            "SELECT task_id, user_id, semester_id, expires_at FROM widget_tasks WHERE user_id=?", (uid,)).fetchall()]
-        c.execute("DELETE FROM widget_tasks WHERE user_id=?", (uid,))
-    live = next((t for t in mine if t.expires_at > now), None)
-    lapsed = not live and bool(mine)
-    if lapsed:
-        _widget_fetch_failed(uid, "上次的代抓任务没有交回", fallback=False)
-    try:
-        cookies = crypto.decrypt_json(row["enc_cookies"], "cookies", uid)
-        s = requests.Session()
-        load_cookies(s, cookies)
-    except (crypto.CryptoError, TypeError, KeyError):
-        return None
-    sid = row["current_semester_id"]
-    urls = [("course", cas.COURSE_TABLE_URL), ("print", jwxt.print_data_url(sid))]
-    if not jwxt.week1_known(sid, [x for x in _json_list(row["semesters_json"]) if isinstance(x, dict)]):
-        urls.append(("detail", jwxt.semester_detail_url(sid)))
-    steps = [{"kind": kind, "url": url, "cookie": _jwxt_cookie_header(s.cookies, url)} for kind, url in urls]
-    if not steps[0]["cookie"]:
-        return None  # 没有教务会话（只剩 CASTGC）：续期只能服务器做
-    task = live or WidgetTask(secrets.token_urlsafe(18), uid, sid, now + WIDGET_TASK_TTL)
-    with db.tx() as c:
-        c.execute(
-            "INSERT OR REPLACE INTO widget_tasks(task_id, user_id, semester_id, expires_at) VALUES(?,?,?,?)",
-            (task.task_id, task.uid, task.semester_id, task.expires_at))
-        if not live:
-            c.execute("UPDATE users SET widget_fetch_pending_until=? WHERE id=?", (task.expires_at, uid))
-    return {"id": task.task_id, "expires_in": max(0, round(task.expires_at - now)), "steps": steps,
-            "headers": jwxt.PRINT_DATA_HEADERS, "login_hosts": [cas.AUTH_HOST]}
-
-
-def _widget_fetch_failed(uid: int, why: str, fallback: bool = True) -> None:
-    """代抓没成：记失败（之后到期不再等手机），需要的话立刻交给服务器刷。"""
-    log.info("user %s: widget fetch failed: %s", uid, why)
-    with db.tx() as c:
-        c.execute("""UPDATE users SET widget_fetch_fails=widget_fetch_fails+1, widget_fetch_pending_until=NULL
-                     WHERE id=?""", (uid,))
-        if fallback:
-            # 已经在排队的保持原样；没排的（比如任务签发后被别处刷过）就不必再刷
-            c.execute("UPDATE users SET refresh_request_reason=? WHERE id=? AND refresh_requested_at IS NOT NULL",
-                      (f"手机代抓未完成（{why}）", uid))
-
-
-def _take_widget_task(uid: int, task_id, now: float) -> WidgetTask:
-    if not isinstance(task_id, str):
-        raise WidgetUploadRejected("任务不存在")
-    with db.tx() as c:
-        row = c.execute(
-            "SELECT task_id, user_id, semester_id, expires_at FROM widget_tasks WHERE task_id=?",
-            (task_id,)).fetchone()
-        if not row or row["user_id"] != uid:
-            raise WidgetUploadRejected("任务不存在")
-        c.execute("DELETE FROM widget_tasks WHERE task_id=?", (task_id,))
-        task = _task_from_row(row)
-    if task.expires_at <= now:
-        _widget_fetch_failed(uid, "任务已过期")
-        raise WidgetUploadRejected("任务已过期")
-    return task
-
-
-def _logged_out(url) -> bool:
-    if not isinstance(url, str):
-        return False
-    from urllib.parse import urlparse  # noqa: PLC0415
-    return urlparse(url).hostname == cas.AUTH_HOST or cas.is_jw_login_url(url)
-
-
-_BAD_COOKIE_CHARS = re.compile(r"[\x00-\x1f\x7f;]")
-
-
-def _merge_phone_cookies(cookies: list[dict], updates) -> list[dict]:
-    """手机收到的新 cookie 值：只更新已有的、教务域名下的同名 cookie，不接受新增名字、别的域名或控制字符。"""
-    if not isinstance(updates, list):
-        return cookies
-    fresh = {}
-    for u in updates[:50]:
-        if (isinstance(u, dict) and isinstance(u.get("name"), str) and isinstance(u.get("value"), str)
-                and len(u["value"]) <= 4096 and not _BAD_COOKIE_CHARS.search(u["value"])):
-            fresh[u["name"]] = u["value"]
-    out = []
-    for ck in cookies:
-        if (isinstance(ck, dict) and ck.get("name") in fresh and ck.get("name") != "CASTGC"
-                and str(ck.get("domain", "")).lstrip(".") == "jwxt.nufe.edu.cn"):
-            out.append({**ck, "value": fresh[ck["name"]]})
-        else:
-            out.append(ck)
-    return out
-
-
 def accept_widget_upload(uid: int, body: dict, now: float | None = None) -> dict:
     """手机交回代抓结果。成功就和服务器自己刷到的一样入库（trigger = widget）。"""
     now = db.now() if now is None else now
-    task = _take_widget_task(uid, body.get("id"), now)
-    error = body.get("error")
-    if error or any(_logged_out(u) for u in (body.get("final_urls") or [])[:10]):
-        why = "教务登录态已过期" if error in (None, "expired") else "手机网络或学校出错"
-        _widget_fetch_failed(uid, why)
-        return {"ok": False, "status": "fallback", "message": why}
-    try:
-        html, raw = body.get("course_html"), body.get("print_data")
-        if not isinstance(html, str) or not isinstance(raw, str) or len(html) > WIDGET_COURSE_HTML_MAX:
-            raise ValueError("上传内容不完整")
-        page = jwxt.parse_course_page(html)
-        print_data = jwxt.parse_print_data(raw)
-        detail = None
-        if isinstance(body.get("detail"), str) and len(body["detail"]) < 64 * 1024:
-            with contextlib.suppress(ValueError):
-                detail = json.loads(body["detail"])
-    except ValueError as e:
-        _widget_fetch_failed(uid, type(e).__name__)
-        raise WidgetUploadRejected("上传的课表无法解析") from None
-    if page.current_semester_id != task.semester_id:
-        # 换学期了：课表页里的学期列表、校历都要重新拿，交给服务器
-        _widget_fetch_failed(uid, "当前学期已变化")
-        return {"ok": False, "status": "fallback", "message": "当前学期已变化"}
-    data = jwxt.build_timetable(page, task.semester_id, print_data, detail)
 
-    lock = _locks[uid]
-    if not lock.acquire(blocking=False):
-        return {"ok": False, "status": "busy", "message": "服务器正在刷新"}
     try:
-        user = db.connect().execute("SELECT student_id, enc_cookies FROM users WHERE id=?", (uid,)).fetchone()
-        if not user:
-            raise UserGone(uid)
-        # 手机传来的内容不可信：读不到学号也要拒绝，否则删掉 code 就能绕过本人校验。
-        # 真遇到学校不返回学号的情况，这里记失败后由服务器照常刷新。
-        code = str(data["student"].get("code") or "")
-        if code != user["student_id"]:
-            _widget_fetch_failed(uid, "学号不一致" if code else "未读到学号")
-            raise WidgetUploadRejected("课表不是本人的")
-        try:
-            cookies = crypto.decrypt_json(user["enc_cookies"], "cookies", uid) if user["enc_cookies"] else []
-        except crypto.CryptoError:
-            cookies = []
-        cookies = _merge_phone_cookies(cookies if isinstance(cookies, list) else [], body.get("set_cookies"))
-        with db.tx() as c:
-            changes = _save_success(c, uid, cookies, data, "widget")
-            c.execute("""UPDATE users SET widget_fetch_ok_at=?, widget_fetch_fails=0, widget_fetch_pending_until=NULL
-                         WHERE id=?""", (now, uid))
-    finally:
-        lock.release()
+        task, data = widget_tasks.read_upload(uid, body, now)
+    except widget_tasks.WidgetFallback as exc:
+        return {"ok": False, "status": "fallback", "message": str(exc)}
+
+    try:
+        with _refresh_lock(uid):
+            user = db.connect().execute("SELECT student_id, enc_cookies FROM users WHERE id=?", (uid,)).fetchone()
+            if not user:
+                raise UserGone(uid)
+            # 手机传来的内容不可信：读不到学号也要拒绝，否则删掉 code 就能绕过本人校验。
+            # 真遇到学校不返回学号的情况，这里记失败后由服务器照常刷新。
+            code = str(data["student"].get("code") or "")
+            if code != user["student_id"]:
+                widget_tasks.record_failure(task, "学号不一致" if code else "未读到学号")
+                raise WidgetUploadRejected("课表不是本人的")
+            cookies = _merge_phone_cookies(_decode_cookies(uid, user["enc_cookies"]), body.get("set_cookies"))
+            with db.tx() as c:
+                widget_tasks.consume(c, task)
+                changes = _save_success(c, uid, cookies, data, "widget")
+                c.execute("""UPDATE users SET widget_fetch_ok_at=?, widget_fetch_fails=0
+                             WHERE id=?""", (now, uid))
+    except Busy:
+        return {"ok": False, "status": "busy", "message": "服务器正在刷新"}
     _after_change(uid, "widget", changes)
     return {"ok": True}
 
 
-def set_widget_fetch(uid: int, enabled: bool) -> None:
-    with db.tx() as c:
-        c.execute("""UPDATE users SET widget_fetch=?, widget_fetch_fails=0, widget_fetch_pending_until=NULL
-                     WHERE id=?""", (1 if enabled else 0, uid))
-        if not enabled:
-            c.execute("DELETE FROM widget_tasks WHERE user_id=?", (uid,))
-
-
-def candidates(now: float | None = None, limit: int = 50) -> list[tuple[float, int]]:
-    """该刷的人，按逾期程度从高到低：[(score, uid)]。顺带惰性重算过期的“下一节课”。"""
-    now = db.now() if now is None else now
-    conn = db.connect()
-    cols = (f"id, status, next_refresh_at, next_class_checked_at, next_class_slots, current_semester_id, "
-            f"{_WIDGET_COLS}, {_SIGNAL_COLS}")
-    rows = conn.execute(
-        f"""SELECT {cols} FROM users
-            WHERE cred_mode<>'device'
-              AND (status='ok' OR (status='error' AND next_refresh_at IS NOT NULL AND next_refresh_at <= ?))""",  # noqa: S608
-        (now,)).fetchall()
-    stale_next = [r["id"] for r in rows
-                  if (r["next_class_at"] and r["next_class_at"] <= now)
-                  or (not r["next_class_at"] and now - (r["next_class_checked_at"] or 0) > NEXT_CLASS_RECHECK)]
-    if stale_next:
-        with db.tx() as c:
-            for uid in stale_next:
-                _store_next_class(c, uid, now)
-        # 下一节课换了：重新读这些人的时刻和 slot
-        rows = [r for r in rows if r["id"] not in set(stale_next)] + conn.execute(
-            f"SELECT {cols} FROM users WHERE id IN ({','.join('?' * len(stale_next))})",  # noqa: S608
-            stale_next).fetchall()
-    out = []
-    for r in rows:
-        if r["status"] == "error":
-            # 失败退避已到期的人按“该刷了”处理，但排在主动请求之后
-            out.append((max(refresh_policy.overdue(signals_of(r), now), 1.0), r["id"]))
-            continue
-        score = _score(conn, r, now)
-        if score >= 1:
-            out.append((score, r["id"]))
-    out.sort(reverse=True)
-    return out[:limit]
-
-
-def _score(conn, row, now: float) -> float:
-    """逾期程度。只有卡在检查点上的人才去查同班同学（一条按 slot 的索引查询）。
-
-    手机正在代抓、或这个人的小组件最近都能代抓时，到期后先给手机留一段宽限（见 refresh_policy），
-    宽限内返回 0：服务器不碰学校。
-    """
-    sig, score = _overdue(conn, row, now)
-    if score >= 1 and _waiting_for_widget(row, sig, now):
-        return 0.0
-    return score
-
-
-def _overdue(conn, row, now: float) -> tuple[refresh_policy.Signals, float]:
-    sig = signals_of(row)
-    cp = refresh_policy.checkpoint(sig, now)
-    if cp and now >= cp[0] and not refresh_policy.requested(sig):
-        peer = _peer_checked_at(conn, row["id"], row["current_semester_id"], row["next_class_slots"])
-        if peer:
-            sig = signals_of(row, peer)
-    return sig, refresh_policy.overdue(sig, now)
-
-
-def waiting_for_phone(conn, row, now: float) -> bool:
-    """已经到期，但服务器正让给手机代抓（管理员页展示用）。"""
-    if row["status"] != "ok":
-        return False
-    sig, score = _overdue(conn, row, now)
-    return score >= 1 and _waiting_for_widget(row, sig, now)
-
-
-def _waiting_for_widget(row, sig: refresh_policy.Signals, now: float) -> bool:
-    if not row["widget_fetch"]:
-        return False
-    if (row["widget_fetch_pending_until"] or 0) > now:
-        return True  # 任务刚交给手机，它正在向学校要
-    if not widget_fetch_healthy(row, now):
-        return False
-    grace = refresh_policy.widget_grace_until(sig, now)
-    return grace is not None and now < grace
-
-
-def still_due(uid: int, now: float | None = None) -> bool:
-    """真正开刷前再看一眼：期间可能有人手动刷过了。"""
-    now = db.now() if now is None else now
-    conn = db.connect()
-    row = conn.execute(
-        f"""SELECT id, status, next_refresh_at, next_class_slots, current_semester_id, {_WIDGET_COLS}, {_SIGNAL_COLS}
-            FROM users WHERE id=?""",  # noqa: S608
-        (uid,)).fetchone()
-    if not row:
-        return False
-    if row["status"] == "error":
-        return bool(row["next_refresh_at"]) and row["next_refresh_at"] <= now
-    # 同一个 tick 里同班同学可能刚替他检查过下一节课
-    return row["status"] == "ok" and _score(conn, row, now) >= 1
-
-
-# ---------- 同班同学：一人发现调课，其他人立刻排上 ----------
-
-_lesson_line = lesson_line
-
-
-def _store_slots(c, uid: int, semester_id, activities: list) -> None:
-    keys = {(slot_key(semester_id, a), course_key(semester_id, a)) for a in activities if isinstance(a, dict)}
-    c.execute("DELETE FROM lesson_slots WHERE user_id=? AND semester_id=?", (uid, semester_id))
-    c.executemany("INSERT OR IGNORE INTO lesson_slots(user_id, semester_id, slot_key, course_key) VALUES(?,?,?,?)",
-                  [(uid, semester_id, k, ck) for k, ck in keys])
-
-
-def alert_classmates(uid: int, semester_id, old: list, new: list) -> int:
-    """课表变了：同班里还停在旧安排的人，请求他尽快刷新。返回人数。"""
-    old = [a for a in old if isinstance(a, dict)]
-    new = [a for a in new if isinstance(a, dict)]
-    stale_lines = {lesson_line(a) for a in old}
-    slots = sorted({slot_key(semester_id, a) for a in old})
-    touched = {course_key(semester_id, a) for a in old}
-    extra: dict[str, set[str]] = {}
-    for a in new:
-        ck = course_key(semester_id, a)
-        if ck not in touched:
-            extra.setdefault(ck, set()).add(lesson_line(a))
-    if not slots and not extra:
-        return 0
-    now = db.now()
-    alerted = 0
-    with db.tx() as c:
-        rows = c.execute(
-            f"""SELECT DISTINCT s.user_id, t.data_json FROM lesson_slots s
-                JOIN timetables t ON t.user_id = s.user_id AND t.semester_id = s.semester_id
-                WHERE s.semester_id=? AND s.user_id<>?
-                  AND (s.slot_key IN ({",".join("?" * len(slots))}) OR s.course_key IN ({",".join("?" * len(extra))}))""",  # noqa: S608
-            (semester_id, uid, *slots, *extra)).fetchall()
-        for r in rows:
-            payload = decrypt_timetable_data(r["data_json"], r["user_id"])
-            acts = [a for a in (payload.get("activities") if payload else None) or [] if isinstance(a, dict)]
-            lines = {lesson_line(a) for a in acts}
-            mine = {course_key(semester_id, a) for a in acts}
-            missing = any(ck in mine and not want <= lines for ck, want in extra.items())
-            if lines & stale_lines or missing:
-                request_refresh(r["user_id"], "同班同学的课表有变动", now, conn=c)
-                alerted += 1
-    return alerted
-
-
-def encrypt_user_name(name: str | None, uid: int) -> bytes | None:
-    if not name or not isinstance(name, str):
-        return None
-    return crypto.encrypt(name.encode(), "user_name", uid)
-
-
-def decrypt_user_name(raw, uid: int) -> str | None:
-    if raw is None:
-        return None
-    if isinstance(raw, str):
-        return raw
-    try:
-        return crypto.decrypt(raw, "user_name", uid).decode()
-    except (crypto.CryptoError, UnicodeDecodeError):
-        return None
-
-
-def encrypt_timetable_data(payload: dict, uid: int) -> bytes:
-    return crypto.encrypt_json(payload, "timetable", uid)
-
-
-def decrypt_timetable_data(raw, uid: int) -> dict | None:
-    if isinstance(raw, str):
-        try:
-            payload = json.loads(raw)
-        except (TypeError, ValueError):
-            return None
-        return payload if isinstance(payload, dict) else None
-    if not isinstance(raw, bytes | bytearray | memoryview):
-        return None
-    try:
-        payload = crypto.decrypt_json(bytes(raw), "timetable", uid)
-    except crypto.CryptoError:
-        return None
-    return payload if isinstance(payload, dict) else None
-
-
-def _old_activities(c, uid: int, semester_id) -> list | None:
-    row = c.execute("SELECT data_json FROM timetables WHERE user_id=? AND semester_id=?",
-                    (uid, semester_id)).fetchone()
-    if not row:
-        return None
-    payload = decrypt_timetable_data(row["data_json"], uid)
-    acts = payload.get("activities") if payload else None
-    return acts if isinstance(acts, list) else None
-
-
-def _save_success(c, uid: int, cookies: list[dict], data: dict, trigger: str) -> dict | None:
+def _save_success(
+    c: sqlite3.Connection, uid: int, cookies: list[dict], data: dict, trigger: str, *,
+    source_updated_at: float | None = None,
+) -> dict | None:
     """保存结果；返回课表变动 {"semester_name", "semester_id", "added", "removed", "old", "new"}
     （首次抓取或无变化时为 None）。added / removed 是给人看的行，old / new 是改动前后的排课本身。
     """
     now = db.now()
-    if not c.execute("SELECT 1 FROM users WHERE id=?", (uid,)).fetchone():
-        raise UserGone(uid)
-    old = _old_activities(c, uid, data["semester_id"])
-    _save_semester(c, data)
-    c.execute(
-        """INSERT INTO timetables(user_id, semester_id, semester_name, data_json, fetched_at) VALUES(?,?,?,?,?)
-           ON CONFLICT(user_id, semester_id) DO UPDATE SET semester_name=excluded.semester_name,
-           data_json=excluded.data_json, fetched_at=excluded.fetched_at""",
-        (uid, data["semester_id"], data["semester_name"],
-         encrypt_timetable_data({"student": data["student"], "activities": data["activities"]}, uid), now))
+    # 设备可能离线一段时间才上传，刷新策略应按手机实际取得数据的时刻计算。
+    success_at = now if source_updated_at is None else source_updated_at
+    changes = timetable_store.save_timetable(c, uid, data, now)
+    if trigger != "widget":
+        # 别的设备或服务器已完成本轮刷新，迟到的小组件上传不能覆盖它。
+        c.execute("DELETE FROM widget_tasks WHERE user_id=?", (uid,))
     c.execute(
         """UPDATE users SET name=?, enc_cookies=?, status='ok', fail_count=0, last_error=NULL,
            last_refresh_at=?, last_success_at=?, current_semester_id=?, person_id=?, semesters_json=?,
-           refresh_requested_at=NULL, refresh_request_reason=NULL, sso_session_only=?
+           refresh_requested_at=NULL, refresh_request_reason=NULL, widget_fetch_pending_until=NULL, sso_session_only=?
            WHERE id=?""",
-        (encrypt_user_name(data["student"].get("name"), uid), crypto.encrypt_json(cookies, "cookies", uid), now, now,
+        (encrypt_user_name(data["student"].get("name"), uid), crypto.encrypt_json(cookies, "cookies", uid), now, success_at,
          data["current_semester_id"], data.get("person_id"), json.dumps(data["semesters"], ensure_ascii=False),
          int(sso_session_only(cookies)), uid))
     if trigger == "login":
@@ -1528,18 +960,7 @@ def _save_success(c, uid: int, cookies: list[dict], data: dict, trigger: str) ->
     c.execute("INSERT INTO refresh_log(user_id, at, trigger, ok, message) VALUES(?,?,?,1,?)",
               (uid, now, trigger, f"{data['semester_name']}: {len(data['activities'])} 条排课"))
     _ics_cache.pop(uid, None)
-    _store_slots(c, uid, data["semester_id"], data["activities"])
-    changes = None
-    if old is not None:
-        added, removed = timetable_diff(old, data["activities"])
-        if added or removed:
-            gone, came = set(removed), set(added)
-            changes = {"semester_name": data["semester_name"], "semester_id": data["semester_id"],
-                       "added": added, "removed": removed,
-                       "old": [a for a in old if isinstance(a, dict) and _lesson_line(a) in gone],
-                       "new": [a for a in data["activities"] if isinstance(a, dict) and _lesson_line(a) in came]}
-            _record_change(c, uid, now, changes)
-    _store_next_class(c, uid, now)
+    _store_next_class(c, uid, now, data)
     row = c.execute(f"SELECT {_SIGNAL_COLS} FROM users WHERE id=?", (uid,)).fetchone()  # noqa: S608
     c.execute("UPDATE users SET next_refresh_at=? WHERE id=?", (refresh_policy.next_due(signals_of(row), now), uid))
     return changes
@@ -1607,12 +1028,16 @@ def _record_keepalive(uid: int, row, s: PoliteSession, now: float, jw_ok: bool, 
         log.info("user %s: keepalive found jwxt session expired, refresh requested", uid)
 
 
+def _skip_keepalive(uid: int, now: float) -> dict:
+    """上游临时不可用，记录尝试时间，避免调度线程连续请求。"""
+    with db.tx() as c:
+        c.execute("UPDATE users SET keepalive_at=? WHERE id=?", (now, uid))
+    return {"jwxt": None, "sso": None}
+
+
 def keepalive_user(uid: int) -> dict:
     """碰一下认证中心和教务，让登录态别因为闲置过期。"""
-    lock = _locks[uid]
-    if not lock.acquire(blocking=False):
-        raise Busy()
-    try:
+    with _refresh_lock(uid):
         row = db.connect().execute("SELECT enc_cookies, sso_touched_at, sso_lost_at FROM users WHERE id=?", (uid,)).fetchone()
         if not row or not row["enc_cookies"]:
             raise KeyError(uid)
@@ -1623,9 +1048,7 @@ def keepalive_user(uid: int) -> dict:
                 load_cookies(s, crypto.decrypt_json(row["enc_cookies"], "cookies", uid))
         except vpn.VpnError as error:
             log.warning("user %s: keepalive skipped, VPN unavailable: %s", uid, error)
-            with db.tx() as c:
-                c.execute("UPDATE users SET keepalive_at=? WHERE id=?", (now, uid))
-            return {"jwxt": None, "sso": None}
+            return _skip_keepalive(uid, now)
         try:
             jw_ok = jwxt.touch(s)
             sso_ok = None if row["sso_lost_at"] else cas.touch_sso(s)
@@ -1633,44 +1056,14 @@ def keepalive_user(uid: int) -> dict:
             raise
         except Exception as e:
             log.warning("user %s: keepalive failed: %s", uid, type(e).__name__)
-            with db.tx() as c:
-                c.execute("UPDATE users SET keepalive_at=? WHERE id=?", (now, uid))
-            return {"jwxt": None, "sso": None}
+            return _skip_keepalive(uid, now)
         _record_keepalive(uid, row, s, now, jw_ok, sso_ok)
         return {"jwxt": jw_ok, "sso": sso_ok}
-    finally:
-        lock.release()
 
 
 def sso_short(cred_mode: str | None, session_only) -> bool:
     """自动刷新撑不了多久、需要提醒用户的情况。存了密码的人过期后会自动重新登录，不用提醒。"""
     return bool(session_only) and cred_mode != "password"
-
-
-def _decrypt_changes(raw, uid: int) -> list:
-    if isinstance(raw, bytes | bytearray | memoryview):
-        try:
-            value = crypto.decrypt_json(bytes(raw), "changes", uid)
-        except crypto.CryptoError:
-            return []
-        return value if isinstance(value, list) else []
-    return _json_list(raw)
-
-
-def _record_change(c, uid: int, now: float, changes: dict) -> None:
-    """记下这次调课（改动前后的排课），小组件在课表上标出“调”和“停”。只留最近几次。"""
-    row = c.execute("SELECT recent_changes_json FROM users WHERE id=?", (uid,)).fetchone()
-    events = [ev for ev in _decrypt_changes(row["recent_changes_json"] if row else None, uid)
-              if isinstance(ev, dict) and isinstance(ev.get("at"), int | float) and now - ev["at"] < widget.CHANGE_SHOW]
-    events.append({"at": now, "semester_id": changes["semester_id"],
-                   "removed": changes["old"][:40], "added": changes["new"][:40]})
-    c.execute("UPDATE users SET last_change_at=?, recent_changes_json=? WHERE id=?",
-              (now, crypto.encrypt_json(events[-CHANGE_KEEP:], "changes", uid), uid))
-
-
-def recent_changes(uid: int) -> list:
-    row = db.connect().execute("SELECT recent_changes_json FROM users WHERE id=?", (uid,)).fetchone()
-    return _decrypt_changes(row["recent_changes_json"] if row else None, uid)
 
 
 def _save_failure(uid: int, trigger: str, status: str, message: str) -> dict:
@@ -1703,81 +1096,29 @@ def _save_failure(uid: int, trigger: str, status: str, message: str) -> dict:
 
 # ---------- 学期 / 校历 ----------
 
-def _detail_start(detail) -> str | None:
-    if not isinstance(detail, dict):
-        return None
-    for k in ("startDate", "beginDate", "startOn", "start"):
-        v = detail.get(k)
-        if isinstance(v, str) and len(v) >= 10:
-            try:
-                d = dt.date.fromisoformat(v[:10])
-            except ValueError:
-                continue
-            return (d - dt.timedelta(days=d.weekday())).isoformat()  # 对齐到周一
-    return None
-
-
-def _save_semester(c, data: dict) -> None:
-    week1 = _detail_start(data.get("semester_detail"))
-    c.execute(
-        """INSERT INTO semesters(semester_id, name, week1_monday) VALUES(?,?,?)
-           ON CONFLICT(semester_id) DO UPDATE SET name=excluded.name,
-           week1_monday=COALESCE(excluded.week1_monday, semesters.week1_monday)""",
-        (data["semester_id"], data["semester_name"], week1))
-
 
 def week1_monday(semester_id: int, name: str | None) -> str | None:
-    ov = semester_overrides()
-    if name and name in ov:
-        return ov[name]
-    if str(semester_id) in ov:
-        return ov[str(semester_id)]
-    row = db.connect().execute(
-        "SELECT week1_monday FROM semesters WHERE semester_id=?", (semester_id,)).fetchone()
-    return row["week1_monday"] if row else None
-
-
-def _json_list(raw: str | None) -> list:
-    try:
-        value = json.loads(raw or "[]")
-    except (TypeError, ValueError):
-        return []
-    return value if isinstance(value, list) else []
+    return timetable_store.week1_monday(db.connect(), semester_id, name, semester_overrides())
 
 
 def timetable_view(uid: int, semester_id: int | None) -> dict | None:
-    conn = db.connect()
-    user = conn.execute("SELECT current_semester_id FROM users WHERE id=?", (uid,)).fetchone()
-    sid = semester_id or (user and user["current_semester_id"])
-    if sid is None:
-        return None
-    row = conn.execute(
-        "SELECT semester_id, semester_name, data_json, fetched_at FROM timetables WHERE user_id=? AND semester_id=?",
-        (uid, sid)).fetchone()
-    if not row:
-        return None
-    payload = decrypt_timetable_data(row["data_json"], uid)
-    if not payload:
-        log.warning("user %s semester %s: stored timetable is corrupt", uid, sid)
-        return None
-    return {
-        "semester_id": row["semester_id"],
-        "semester_name": row["semester_name"],
-        "week1_monday": week1_monday(row["semester_id"], row["semester_name"]),
-        "fetched_at": row["fetched_at"],
-        **payload,
-    }
+    return timetable_store.read_view(db.connect(), uid, semester_id, semester_overrides())
+
+
+def ics_body(uid: int, student_id: str, alarm_minutes: int = 0) -> tuple[str, str]:
+    return calendar.ics_body(uid, student_id, alarm_minutes, semester_overrides(), _ics_cache)
 
 
 def account_snapshot(uid: int) -> dict | None:
     """刷新接口带回的账号状态，前端不必再请求 /api/me。"""
     row = db.connect().execute(
-        """SELECT student_id, name, cred_mode, status, last_error, fail_count, last_refresh_at,
-                  last_success_at, next_refresh_at, current_semester_id, semesters_json, sso_session_only,
-                  keepalive_at, sso_lost_at, last_seen_at
-           FROM users WHERE id=?""", (uid,)).fetchone()
+        f"""SELECT student_id, name, cred_mode, status, last_error, fail_count, last_refresh_at,
+                  next_refresh_at, current_semester_id, semesters_json, sso_session_only,
+                  keepalive_at, sso_lost_at, {_SIGNAL_COLS}
+           FROM users WHERE id=?""", (uid,)).fetchone()  # noqa: S608
     if not row:
         return None
+    outlook = refresh_outlook(uid, row=row)
     return {
         "student_id": row["student_id"],
         "name": decrypt_user_name(row["name"], uid),
@@ -1787,21 +1128,15 @@ def account_snapshot(uid: int) -> dict | None:
         "fail_count": row["fail_count"],
         "last_refresh_at": row["last_refresh_at"],
         "last_success_at": row["last_success_at"],
-        "next_refresh_at": row["next_refresh_at"],
         "current_semester_id": row["current_semester_id"],
         "semesters": _json_list(row["semesters_json"]),
         "sso_short": sso_short(row["cred_mode"], row["sso_session_only"]),
         "keepalive": keepalive_state(row),
-        **_outlook_fields(uid),
+        "next_refresh_at": outlook.get("next_refresh_at"),
+        "refresh_target_minutes": outlook.get("target_minutes"),
+        "refresh_reason": outlook.get("reason"),
+        "refresh_pending": outlook.get("pending", False),
     }
-
-
-def _outlook_fields(uid: int) -> dict:
-    o = refresh_outlook(uid)
-    return {"next_refresh_at": o.get("next_refresh_at"), "refresh_target_minutes": o.get("target_minutes"),
-            "refresh_reason": o.get("reason")}
-
-
 
 
 def housekeeping() -> None:
@@ -1822,57 +1157,3 @@ def housekeeping() -> None:
     for uid in list(_locks):
         if uid not in live:
             _locks.pop(uid, None)
-
-
-def ics_body(uid: int, student_id: str, alarm_minutes: int = 0) -> tuple[str, str]:
-    """一次查出全部学期。按影响正文的全部输入缓存，返回 (正文哈希/ETag, 正文)。"""
-    rows = db.connect().execute(
-        """SELECT t.semester_id, t.semester_name, t.data_json, t.fetched_at, s.week1_monday AS db_week1
-           FROM timetables t LEFT JOIN semesters s ON s.semester_id = t.semester_id
-           WHERE t.user_id=?""", (uid,)).fetchall()
-    # 校历可能被 semesters.json 或别的用户刷新改掉；把影响正文的输入都放进缓存键
-    ov = semester_overrides()
-    exam_data = academic_cache.cache_get(uid, "exams", "default")
-    exam_rows = (exam_data or {}).get("exams") or []
-    key = (
-        max((r["fetched_at"] for r in rows), default=0.0),
-        len(rows),
-        tuple((r["semester_id"], r["semester_name"], r["db_week1"]) for r in rows),
-        tuple(sorted(ov.items())),
-        alarm_minutes,
-        (exam_data or {}).get("fetched_at"),
-        len(exam_rows),
-    )
-    cached = _ics_cache.get(uid)
-    if cached and cached[0] == key:
-        return cached[1], cached[2]
-    sems = []
-    for r in rows:
-        name = r["semester_name"]
-        if name and name in ov:
-            week1 = ov[name]
-        elif str(r["semester_id"]) in ov:
-            week1 = ov[str(r["semester_id"])]
-        else:
-            week1 = r["db_week1"]
-        if not week1:
-            continue
-        try:
-            payload = decrypt_timetable_data(r["data_json"], uid)
-            if not isinstance(payload, dict):
-                raise ValueError("not an object")
-            dt.date.fromisoformat(week1)  # 坏日期跳过，不影响其他学期
-        except (TypeError, ValueError):
-            log.warning("user %s semester %s: skip invalid stored timetable/week1", uid, r["semester_id"])
-            continue
-        view = {
-            "semester_id": r["semester_id"],
-            "semester_name": name,
-            **payload,
-        }
-        sems.append((view, week1))
-    body = ics.build(student_id, sems, alarm_minutes, exams=exam_rows)
-    # ETag 必须跟随正文（校历/学期数据变化时正文会变），不能只看 fetched_at
-    version = hashlib.sha256(body.encode()).hexdigest()[:24]
-    _ics_cache[uid] = (key, version, body)
-    return version, body

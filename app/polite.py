@@ -240,7 +240,7 @@ class _PoliteAdapter(HTTPAdapter):
         self.can_submit = can_submit
         self.start_at: float | None = None
 
-    def send(self, request, **kwargs):
+    def send(self, request: requests.PreparedRequest, *args, **kwargs) -> requests.Response:
         interactive = _role.get() != "background"
         path = request.path_url.partition("?")[0]
         opening_api = path.endswith("/add-request") or "/add-drop-response/" in path or "/selected-lessons/" in path
@@ -257,7 +257,7 @@ class _PoliteAdapter(HTTPAdapter):
             if self.can_submit and request.method == "POST" and not self.can_submit():
                 raise CancelledError()
             try:
-                r = super().send(request, **kwargs)
+                r = super().send(request, *args, **kwargs)
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
                 _record(None)
                 raise

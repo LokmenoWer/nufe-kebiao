@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import glob
 import string
+import sys
 
 from fontTools.ttLib import TTFont
 from fontTools.varLib.instancer import instantiateVariableFont
@@ -19,20 +20,21 @@ WEIGHT = 590   # 半粗体：小组件里最宽的字重，按它估只会估宽
 OPSZ = 17      # 10pt 上下的字用最小的光学尺寸（字形更宽）
 
 
-def main() -> None:
+def render_widths() -> str:
     font = instantiateVariableFont(TTFont(SF), {"wght": WEIGHT, "opsz": OPSZ, "wdth": 100, "GRAD": 400})
     cmap, hmtx, upm = font.getBestCmap(), font["hmtx"], font["head"].unitsPerEm
     widths = {c: round(hmtx[cmap[ord(c)]][0] / upm, 3) for c in CHARS if ord(c) in cmap}
     hhea = font["hhea"]
-    print(f"// SF 行高 {(hhea.ascent - hhea.descent + hhea.lineGap) / upm:.3f} em")
+    lines = [f"// SF 行高 {(hhea.ascent - hhea.descent + hhea.lineGap) / upm:.3f} em"]
     if PINGFANG:
         pf = TTFont(PINGFANG[0], fontNumber=0)
         h, u = pf["hhea"], pf["head"].unitsPerEm
-        print(f"// 苹方行高 {(h.ascent - h.descent + h.lineGap) / u:.3f} em")
+        lines.append(f"// 苹方行高 {(h.ascent - h.descent + h.lineGap) / u:.3f} em")
     body = ", ".join(f'"{c}": {w}' if not c.isalnum() else f"{c}: {w}" if not c.isdigit() else f'"{c}": {w}'
                      for c, w in widths.items())
-    print(f"const SF_WIDTHS = {{ {body} }};")
+    lines.append(f"const SF_WIDTHS = {{ {body} }};")
+    return "\n".join(lines) + "\n"
 
 
 if __name__ == "__main__":
-    main()
+    sys.stdout.write(render_widths())

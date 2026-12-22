@@ -1,0 +1,224 @@
+/* 同步方式导航 */
+.connections-layout { display: grid; grid-template-columns: 224px minmax(0, 1fr); gap: 20px; align-items: start; }
+.connection-nav, .connection-panel { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
+.connection-nav { position: sticky; top: 16px; display: grid; gap: 4px; padding: 8px; }
+.connection-nav button { display: flex; align-items: center; gap: 11px; padding: 12px; border: 0; border-radius: 10px; background: transparent; text-align: left; }
+.connection-nav button:hover { background: var(--surface-soft); }
+.connection-nav button[aria-selected="true"] { background: var(--lilac); color: var(--primary); }
+.connection-nav button > svg:first-child { width: 19px; height: 19px; }
+.connection-nav button > svg:last-child { width: 14px; }
+.connection-nav button[aria-selected="false"] > svg { color: var(--muted); }
+.connection-nav button > span { flex: 1; display: grid; gap: 4px; }
+.connection-nav strong { font-size: 14px; font-weight: 600; }
+.connection-nav small { color: var(--muted); font-size: 12px; }
+
+/* 面板与反馈 */
+.connection-content { container: connection / inline-size; min-width: 0; overflow-wrap: anywhere; }
+.connection-panel { padding: 24px; font-size: 14px; line-height: 1.55; }
+.connection-panel-head { display: flex; align-items: center; gap: 12px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
+.connection-icon, .bound-address > span, .device-item > span { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 11px; background: var(--lilac); color: var(--primary); }
+.connection-icon svg { width: 21px; height: 21px; }
+.connection-panel-head > div { flex: 1; }
+.connection-panel-head h2 { font-size: 20px; line-height: 1.3; }
+.connection-panel-head p, .device-item p, .local-subscription-head p, .vpn-visual p { margin-top: 4px; color: var(--muted); font-size: 13px; }
+.connection-panel .field { min-width: 0; }
+.connection-panel .field > span, .connection-panel .toggle-row strong { font-size: 14px; }
+.connection-panel .toggle-row { padding: 14px 0; }
+.connection-panel .toggle-row small, .connection-panel .manual-copy { font-size: 13px; }
+.connection-panel .button { white-space: normal; }
+.connection-panel .button.small { min-height: 36px; font-size: 13px; }
+.connection-panel .button.ghost.danger { border-color: transparent; background: transparent; color: var(--danger); }
+.connection-panel .button.ghost.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 9%, transparent); }
+.connection-panel .form-hint { display: flex; align-items: flex-start; gap: 6px; margin: 10px 0 18px; font-size: 13px; }
+.connection-panel .form-hint svg { width: 16px; margin-top: 1px; }
+.connection-panel .form-notice, .connection-panel .form-error-block { margin-block: 12px; font-size: 13px; }
+.panel-intro { margin: 16px 0; color: var(--muted); line-height: 1.75; }
+.connection-help { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--muted); }
+.connection-help summary, .legacy-pairing > summary { display: flex; align-items: center; justify-content: space-between; min-height: 40px; gap: 10px; color: var(--ink); font-weight: 600; cursor: pointer; list-style: none; }
+.connection-panel summary::-webkit-details-marker { display: none; }
+.connection-panel summary:hover { color: var(--primary); }
+.connection-help summary::after { content: ""; flex: none; width: 7px; height: 7px; margin-right: 5px; border-top: 1.5px solid; border-right: 1.5px solid; transform: rotate(45deg); }
+.connection-help[open] summary::after { transform: rotate(135deg); }
+.connection-help p, .connection-help ol { margin: 6px 0 0; line-height: 1.8; }
+.connection-help ol { padding-left: 22px; }
+.connection-help li + li { margin-top: 6px; }
+.connection-help li::marker { color: var(--primary); font-weight: 600; }
+
+/* 预览与下载 */
+.connection-hero, .widget-preview, .android-download, .vpn-visual { display: flex; align-items: center; gap: 24px; margin: 20px 0; padding: 22px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface-soft); }
+.connection-hero h3, .widget-preview h3, .android-download h3, .unavailable-state h3, .vpn-form h3 { font-family: var(--font-display); font-size: 18px; font-weight: 600; line-height: 1.4; }
+.connection-hero p, .widget-preview p, .android-download p, .unavailable-state p { margin-top: 6px; color: var(--muted); line-height: 1.75; }
+.connection-hero { background: color-mix(in srgb, var(--lilac) 64%, var(--surface)); border-color: color-mix(in srgb, var(--primary) 10%, var(--line)); }
+.connection-hero > div:last-child > div { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 12px; }
+.connection-hero > div:last-child span { display: flex; align-items: center; gap: 5px; color: var(--forest); font-size: 13px; font-weight: 500; }
+.connection-hero span svg { width: 15px; height: 15px; stroke-width: 2.2; }
+.calendar-sheet { position: relative; flex: none; width: 108px; padding-bottom: 10px; margin: 6px 4px; border-radius: 13px; background: var(--surface); text-align: center; box-shadow: 0 2px 0 var(--line), 0 5px 0 var(--surface), 0 6px 0 var(--line), 0 10px 18px -7px color-mix(in srgb, var(--primary) 24%, transparent); }
+.calendar-sheet::before, .calendar-sheet::after { content: ""; position: absolute; top: -6px; width: 5px; height: 13px; background: var(--ink); border-radius: 4px; }
+.calendar-sheet::before { left: 21%; }
+.calendar-sheet::after { right: 21%; }
+.calendar-sheet > span { display: block; padding: 8px 4px 5px; border-radius: 12px 12px 0 0; background: var(--primary); color: var(--on-primary); font-size: 14px; font-weight: 600; }
+.calendar-sheet > strong { display: block; margin-top: 5px; font-size: 40px; font-weight: 650; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.calendar-sheet > i { display: block; color: var(--muted); font-size: 13px; font-style: normal; }
+
+.widget-preview { background: color-mix(in srgb, var(--lilac) 48%, var(--surface)); }
+.phone-widget { flex: none; width: 188px; display: flex; flex-direction: column; padding: 16px; border-radius: 20px; background: #192d53; color: #fff; box-shadow: 0 8px 18px -8px rgb(25 45 83 / 45%); text-align: left; }
+:root[data-ui="sketch"] .phone-widget { background: #304639; }
+:root[data-ui="sketch"] .phone-widget > span { color: #cfedc0; }
+.phone-widget > span { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: #aaceff; }
+.phone-widget > span small { color: #d4dfef; font-size: 12px; }
+.phone-widget > strong { margin: 16px 0 4px; font-size: 15px; font-weight: 600; }
+.phone-widget > p { margin-top: 2px; color: #d4dfef; font-size: 13px; font-variant-numeric: tabular-nums; line-height: 1.45; }
+.phone-widget > i { margin-top: 12px; color: #ffdb91; font-size: 12px; font-style: normal; }
+.widget-preview a { display: inline-flex; align-items: center; gap: 5px; margin-top: 10px; padding-block: 4px; color: var(--primary); font-weight: 500; text-underline-offset: 3px; }
+.widget-preview a svg { width: 15px; }
+.android-download { justify-content: space-between; }
+.android-download h3 { margin-top: 4px; }
+.android-download p { max-width: 540px; }
+.android-download .button { flex: none; }
+
+/* 订阅地址 */
+.inline-field { flex-direction: row; align-items: center; justify-content: space-between; margin: 16px 0; }
+.inline-field .select { min-width: 160px; }
+.secret-link, .pair-link { display: flex; align-items: center; gap: 8px; }
+.secret-link { padding: 5px; border: 1px solid var(--line-strong); border-radius: 11px; background: var(--surface-soft); }
+.secret-link > svg { margin-left: 7px; color: var(--muted); }
+.secret-link input, .pair-link input { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 13px; }
+.secret-link input { border-color: transparent; padding-inline: 4px; background: transparent; }
+.secret-link .button, .pair-link .button { flex: none; }
+.pair-link { margin-top: 14px; }
+
+/* 邮件通知 */
+.email-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; max-width: 560px; gap: 10px; margin-top: 18px; }
+.email-verify, .vpn-form, .pairing-ready { padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-soft); }
+.email-verify .field input, .vpn-form .field input, .vpn-form .code-field input { background: var(--surface); }
+.bound-address { display: flex; align-items: center; gap: 12px; padding: 16px; margin-bottom: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-soft); }
+.bound-address > div { display: grid; min-width: 0; gap: 3px; }
+.bound-address small { color: var(--muted); font-size: 13px; }
+.bound-address strong { font-weight: 550; }
+.email-bound .toggle-row + .toggle-row { border-top: 1px solid var(--line); }
+.email-bound .button-row { margin-top: 10px; }
+.unavailable-state { min-height: 260px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+.unavailable-state > svg { width: 36px; height: 36px; color: var(--muted); margin-bottom: 14px; }
+.unavailable-state p { max-width: 360px; }
+
+/* 安卓设备 */
+.legacy-pairing { padding: 8px 16px; border: 1px solid var(--line); border-radius: 12px; }
+.legacy-pairing[open] { padding-bottom: 16px; }
+.legacy-pairing[open] > summary svg { transform: rotate(90deg); }
+.legacy-pairing .panel-intro { margin-top: 6px; }
+.device-list { margin-top: 20px; }
+.device-list > .button-row { justify-content: space-between; margin-bottom: 8px; }
+.device-list h3 { font-size: 15px; }
+.device-item { display: flex; align-items: center; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); }
+.device-item > span { width: 34px; height: 34px; background: var(--surface-soft); color: var(--muted); }
+.device-item > div { flex: 1; min-width: 0; }
+.device-item strong { font-weight: 550; }
+.device-item .button { flex: none; color: var(--danger); }
+
+/* 学校 VPN */
+.vpn-visual { display: grid; grid-template-columns: auto minmax(40px, 74px) auto minmax(0, 1fr); gap: 12px; }
+.vpn-node { width: 48px; height: 48px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--muted); }
+.vpn-node > svg { width: 22px; height: 22px; }
+.vpn-path { position: relative; display: flex; align-items: center; justify-content: space-between; color: var(--muted); }
+.vpn-path::before { content: ""; position: absolute; left: 0; right: 0; border-top: 1px dashed; }
+.vpn-path i { width: 4px; height: 4px; z-index: 1; border-radius: 50%; background: currentColor; }
+.vpn-path svg { position: absolute; z-index: 1; width: 24px; height: 24px; left: 50%; transform: translateX(-50%); padding: 2px; background: var(--surface-soft); }
+.vpn-visual.connected .vpn-path, .vpn-visual.connected .vpn-node.school { color: var(--forest); }
+.vpn-visual.connected .vpn-node.school { background: var(--mint); }
+.vpn-visual strong { font-size: 15px; }
+.detail-list.horizontal { display: flex; flex-wrap: wrap; gap: 12px 36px; margin-bottom: 18px; }
+.detail-list.horizontal > div { flex-direction: column; gap: 3px; border: 0; padding: 0; min-height: 0; }
+.detail-list.horizontal dt { font-size: 13px; }
+.detail-list.horizontal dd { text-align: left; font-size: 14px; font-variant-numeric: tabular-nums; }
+.vpn-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; margin-bottom: 14px; }
+.vpn-form > p { color: var(--muted); }
+
+/* 本机智能订阅 */
+.local-subscription { margin-top: 22px; padding-top: 20px; border-top: 1px solid var(--line); }
+.local-subscription-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.local-subscription-head h3 { font-size: 17px; }
+.local-only-badge { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 8px; white-space: nowrap; background: var(--mint); color: var(--forest); font-size: 12px; }
+.local-only-badge svg { width: 15px; height: 15px; }
+.local-subscription-form, .local-device-list, .local-device, .pairing-ready { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.local-subscription-form { margin-top: 16px; }
+.local-subscription-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.local-subscription-options .select { width: 100%; }
+.pairing-ready { margin: 14px 0; }
+.pairing-ready p { color: var(--muted); }
+.pairing-ready .button { justify-self: start; }
+.local-device-list:not(:empty) { margin-top: 16px; }
+.local-device { padding: 14px; border: 1px solid var(--line); border-radius: 12px; }
+.local-device-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--muted); font-size: 13px; }
+.local-device-title strong { color: var(--ink); font-size: 14px; }
+
+/* 窄屏使用横向标签，与组件的键盘导航方向保持一致 */
+@media (max-width: 900px) {
+  .connections-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .connection-nav { position: static; grid-template-columns: repeat(5, minmax(max-content, 1fr)); gap: 2px; padding: 5px; overflow-x: auto; }
+  .connection-nav button { min-height: 44px; padding: 7px 4px; justify-content: center; gap: 6px; }
+  .connection-nav button > span { flex: none; display: block; }
+  .connection-nav small, .connection-nav button > svg:last-child { display: none; }
+  .connection-nav strong { font-size: 13px; }
+}
+@media (max-width: 540px) {
+  .connection-nav button { flex-direction: column; gap: 4px; padding-inline: 3px; }
+  .connection-nav strong { font-size: 12px; }
+}
+@media (max-width: 355px) {
+  .connection-nav { padding-inline: 3px; gap: 1px; }
+  .connection-nav button { padding-inline: 1px; }
+  .connection-nav strong { letter-spacing: -.02em; }
+}
+@media (pointer: coarse), (max-width: 540px) {
+  .connection-panel .field input, .connection-panel .select, .vpn-form .code-field input { font-size: 16px; min-height: 44px; }
+  .connection-panel .button, .connection-panel summary { min-height: 44px; }
+}
+
+/* 平板双栏下，面板可能比手机视口更窄 */
+@container connection (max-width: 560px) {
+  .connection-panel { padding: 18px; }
+  .connection-hero, .android-download, .widget-preview, .vpn-visual { margin-block: 16px; padding: 16px; gap: 16px; }
+  .calendar-sheet { width: 86px; }
+  .calendar-sheet > strong { font-size: 34px; }
+  .connection-hero > div:last-child > div { gap: 4px 10px; }
+  .widget-preview { flex-direction: column; text-align: center; }
+  .android-download { align-items: flex-start; flex-direction: column; }
+  .pair-link { flex-wrap: wrap; }
+  .pair-link input { flex-basis: 100%; }
+  .vpn-visual { grid-template-columns: 1fr 64px 1fr; gap: 10px; }
+  .vpn-visual > div:last-child { grid-column: 1 / -1; text-align: center; }
+  .vpn-node:first-child { justify-self: end; }
+  .vpn-node { width: 44px; height: 44px; }
+}
+@container connection (max-width: 440px) {
+  .connection-panel { padding: 15px; }
+  .connection-panel-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 9px; padding-bottom: 12px; }
+  .connection-panel-head > div, .connection-hero > div:last-child { display: contents; }
+  .connection-icon { width: 32px; height: 32px; border-radius: 9px; }
+  .connection-icon svg { width: 18px; height: 18px; }
+  .connection-panel-head h2 { font-size: 18px; }
+  .connection-panel-head p { grid-column: 1 / -1; grid-row: 2; margin: 0; }
+  .connection-hero { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; }
+  .calendar-sheet { width: 74px; margin: 6px 0; padding-bottom: 6px; grid-row: 1 / 3; }
+  .calendar-sheet > span { font-size: 12px; }
+  .calendar-sheet > strong { font-size: 28px; }
+  .calendar-sheet > i { font-size: 12px; }
+  .connection-hero h3 { align-self: end; font-size: 16px; }
+  .connection-hero p { grid-row: 3; grid-column: 1 / -1; font-size: 13px; }
+  .connection-hero > div:last-child > div { align-self: start; margin-top: 0; flex-direction: column; }
+  .secret-link .button { padding-inline: 10px; }
+  .connection-panel .button-row { gap: 6px; }
+  .connection-panel .button { padding-inline: 10px; }
+  .local-subscription-options, .email-form { grid-template-columns: minmax(0, 1fr); }
+  .local-subscription-head { flex-direction: column; }
+  .legacy-pairing { padding-inline: 12px; }
+  .device-item > span { display: none; }
+  .bound-address { align-items: flex-start; padding: 12px; }
+}
+@container connection (max-width: 360px) {
+  .connection-hero { gap: 6px 12px; padding: 12px; }
+  .connection-hero > div:last-child span { font-size: 12px; }
+  .inline-field .select { min-width: 136px; }
+  .vpn-form .code-field { flex-direction: column; }
+  .local-device { padding: 10px; }
+}

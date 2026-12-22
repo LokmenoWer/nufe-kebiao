@@ -10,7 +10,11 @@
     "preview": "vite preview --config web/vite.config.ts",
     "test": "node --test tests/js/*.test.js",
     "test:js": "node --test tests/js/*.test.js",
-    "typecheck": "tsc -b web/tsconfig.json"
+    "typecheck": "tsc -b web/tsconfig.json",
+    "test:e2e": "playwright test",
+    "test:demo": "npm run build && playwright test --config=playwright.demo.config.ts",
+    "format:check": "prettier --check \"web/src/**/*.{ts,tsx}\" \"tests/{e2e,demo}/**/*.ts\" playwright.config.ts playwright.demo.config.ts web/vite.config.ts web/tsconfig.json",
+    "check": "npm run typecheck && npm run format:check && npm test"
   },
   "engines": {
     "node": ">=20"
@@ -21,10 +25,12 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.62.1",
     "@types/node": "^26.6.12",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "prettier": "^3.10.3",
     "typescript": "~5.7.2",
     "vite": "^6.0.5"
   }

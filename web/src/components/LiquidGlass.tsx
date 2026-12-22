@@ -11,7 +11,14 @@ function refractionSupport() {
   return chromium && CSS.supports("backdrop-filter", 'url("#liquid-glass")');
 }
 
-export function LiquidGlass({ radius = 999, className, children, style, onPointerMove, ...props }: LiquidGlassProps) {
+export function LiquidGlass({
+  radius = 999,
+  className,
+  children,
+  style,
+  onPointerMove,
+  ...props
+}: LiquidGlassProps) {
   const root = useRef<HTMLDivElement>(null);
   const filterId = `liquid-${useId().replace(/:/g, "")}`;
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -40,7 +47,10 @@ export function LiquidGlass({ radius = 999, className, children, style, onPointe
   }, []);
 
   useEffect(() => {
-    if (!enabled || !size.width || !size.height) { setMap(null); return; }
+    if (!enabled || !size.width || !size.height) {
+      setMap(null);
+      return;
+    }
     const result = createRefractionMap(size.width, size.height, radius);
     const canvas = document.createElement("canvas");
     canvas.width = result.width;
@@ -53,19 +63,66 @@ export function LiquidGlass({ radius = 999, className, children, style, onPointe
 
   const move = (event: PointerEvent<HTMLDivElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
-    event.currentTarget.style.setProperty("--glass-x", `${(event.clientX - rect.left) / rect.width * 100}%`);
-    event.currentTarget.style.setProperty("--glass-y", `${(event.clientY - rect.top) / rect.height * 100}%`);
+    event.currentTarget.style.setProperty(
+      "--glass-x",
+      `${((event.clientX - rect.left) / rect.width) * 100}%`,
+    );
+    event.currentTarget.style.setProperty(
+      "--glass-y",
+      `${((event.clientY - rect.top) / rect.height) * 100}%`,
+    );
     onPointerMove?.(event);
   };
 
-  return <div ref={root} className={cx("liquid-glass", enabled && map && "is-refracting", className)} style={{ ...style, borderRadius: radius, ...(enabled && map ? { backdropFilter: `url(#${filterId}) blur(1px)`, WebkitBackdropFilter: `url(#${filterId}) blur(1px)` } : {}) }} onPointerMove={move} {...props}>
-    {enabled && map && <svg className="liquid-filter" width={size.width} height={size.height} aria-hidden="true">
-      <filter id={filterId} filterUnits="userSpaceOnUse" x="0" y="0" width={size.width} height={size.height} colorInterpolationFilters="sRGB">
-        <feImage href={map.url} x="0" y="0" width={size.width} height={size.height} preserveAspectRatio="none" result="refraction-map" />
-        <feDisplacementMap in="SourceGraphic" in2="refraction-map" scale={map.displacement} xChannelSelector="R" yChannelSelector="G" />
-      </filter>
-    </svg>}
-    <span className="liquid-glint" aria-hidden="true" />
-    {children}
-  </div>;
+  return (
+    <div
+      ref={root}
+      className={cx("liquid-glass", enabled && map && "is-refracting", className)}
+      style={{
+        ...style,
+        borderRadius: radius,
+        ...(enabled && map
+          ? {
+              backdropFilter: `url(#${filterId}) blur(1px)`,
+              WebkitBackdropFilter: `url(#${filterId}) blur(1px)`,
+            }
+          : {}),
+      }}
+      onPointerMove={move}
+      {...props}
+    >
+      {enabled && map && (
+        <svg className="liquid-filter" width={size.width} height={size.height} aria-hidden="true">
+          <filter
+            id={filterId}
+            filterUnits="userSpaceOnUse"
+            x="0"
+            y="0"
+            width={size.width}
+            height={size.height}
+            colorInterpolationFilters="sRGB"
+          >
+            <feImage
+              href={map.url}
+              x="0"
+              y="0"
+              width={size.width}
+              height={size.height}
+              preserveAspectRatio="none"
+              result="refraction-map"
+            />
+            <feDisplacementMap
+              in="SourceGraphic"
+              in2="refraction-map"
+              scale={map.displacement}
+              xChannelSelector="R"
+              yChannelSelector="G"
+            />
+          </filter>
+        </svg>
+      )}
+      <span className="liquid-glint" aria-hidden="true" />
+      {children}
+    </div>
+  );
 }

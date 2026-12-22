@@ -8,6 +8,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from http.cookiejar import Cookie
 
 import requests
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -131,20 +132,20 @@ def _request_sms(pending: PendingVpnLogin) -> int:
     return SMS_COOLDOWN
 
 
+def _twfid_cookies(session: requests.Session) -> list[Cookie]:
+    return [cookie for cookie in session.cookies if cookie.name == "TWFID" and cookie.domain.lstrip(".") == VPN_HOST]
+
 
 def _twfid(session: requests.Session) -> str:
-    for cookie in session.cookies:
-        if cookie.name == "TWFID" and cookie.domain.lstrip(".") == VPN_HOST:
-            return cookie.value
-    return ""
+    cookies = _twfid_cookies(session)
+    return (cookies[0].value or "") if cookies else ""
 
 
 def _set_twfid(session: requests.Session, value: str) -> None:
     if not value or len(value) > 256 or any(ord(c) < 33 or ord(c) > 126 for c in value):
         raise VpnError("学校 VPN 会话格式异常，请重新登录", 502)
-    for cookie in list(session.cookies):
-        if cookie.name == "TWFID" and cookie.domain.lstrip(".") == VPN_HOST:
-            session.cookies.clear(cookie.domain, cookie.path, cookie.name)
+    for cookie in _twfid_cookies(session):
+        session.cookies.clear(cookie.domain, cookie.path, cookie.name)
     session.cookies.set("TWFID", value, domain=VPN_HOST, path="/", secure=True)
 
 

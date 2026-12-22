@@ -568,7 +568,7 @@ def _cookie_header(session: PoliteSession, url: str) -> str:
     cookies = getattr(session, "cookies", None)
     if cookies is None:
         return ""
-    return requests.cookies.get_cookie_header(cookies, requests.Request("POST", url)) or ""
+    return requests.cookies.get_cookie_header(cookies, requests.Request("POST", url).prepare()) or ""
 
 
 def add_request_curl(

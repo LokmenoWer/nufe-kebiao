@@ -412,12 +412,14 @@ def _raw_request(request: requests.PreparedRequest, host: str) -> bytes:
     elif not isinstance(body, bytes):
         raise RelayFailed("streaming body not supported")
     lines = [f"{request.method} {request.path_url} HTTP/1.1", f"Host: {host}"]
-    for k, v in request.headers.items():
-        if k.lower() in ("host", "connection", "content-length", "transfer-encoding"):
+    for name, value in request.headers.items():
+        if name.lower() in ("host", "connection", "content-length", "transfer-encoding"):
             continue
-        if any(ch in f"{k}{v}" for ch in "\r\n"):
+        text = value.decode("latin-1") if isinstance(value, bytes) else value
+        line = f"{name}: {text}"
+        if "\r" in line or "\n" in line:
             raise RelayFailed("bad header")
-        lines.append(f"{k}: {v}")
+        lines.append(line)
     if body or request.method not in ("GET", "HEAD"):
         lines.append(f"Content-Length: {len(body)}")
     lines.append("Connection: close")
@@ -466,7 +468,7 @@ class _RelayTransport(HTTPAdapter):
         return self.build_response(request, raw)
 
 
-class RelayAdapter(polite._PoliteAdapter, _RelayTransport):  # type: ignore[misc]
+class RelayAdapter(polite._PoliteAdapter, _RelayTransport):
     """先过 polite 的全站限速和健康度记录，再走中继。MRO：_PoliteAdapter.send → _RelayTransport.send。"""
 
 

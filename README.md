@@ -4,7 +4,7 @@
 
 **南财课表**是面向南京财经大学学生的非官方课表工具。使用学校统一身份认证账号登录即可自动同步教务系统课表，无需手动录入。
 
-本项目后端基于 `FastAPI`，前端采用 `React 19 + TypeScript + Vite`：后端代登录统一身份认证（CAS）抓取教务课表并定时同步，前端按真实时间渲染周视图与日视图，并提供实时上课进度、可切换的 macOS 系统材质 / 手绘手帐界面与液态玻璃控件、`.ics` 日历订阅、邮件变动通知、iOS Scriptable 桌面小组件及安卓桌面小组件 App。
+后端用 FastAPI 对接统一身份认证与教务系统，定时同步课表。学生端使用 React 19、TypeScript 和 Vite，提供周课表、每日安排、学习助手和选课计划。课表也可通过日历订阅、邮件通知、iOS Scriptable 和安卓小组件查看。
 
 > 本项目为非官方第三方工具，与南京财经大学无隶属关系。代登录可能受学校信息系统使用条款约束，部署和使用前请自行评估。
 
@@ -19,8 +19,8 @@
 - **学校官方 VPN 通道**：学校限制内网访问时，用户可在网页“设置 → 学校 VPN”或安卓 App“我的 → 设置 → 学校 VPN”中单独登录[学校官方 EasyConnect](https://vpn.nufe.edu.cn/portal)；抢课页仅显示当前通道状态并提供设置快捷入口，此后日常课表刷新、登录态保活、CAS 续期以及批次查询、志愿保存、到点提交与结果查询，全部经该用户的独立 EasyConnect 隧道转发；可显式启停，停用恢复直连，退出会删除 VPN 会话。VPN 密码仅用于当次登录、绝不落库，服务器只加密保存 VPN Cookie。
 - **本机智能订阅**：登录学校 VPN 后可粘贴原代理订阅，生成适用于 Mihomo、Clash 或 sing-box 的新订阅；Windows、macOS、Linux 配对包及 Android App 在本机提供带认证的 `127.0.0.1` SOCKS5 校园节点，校内与图书馆学术资源域名走该节点，其他流量仍走原节点/规则。业务流量完全不经过本站，服务器只负责一次性配对、心跳和小型订阅文本；原订阅 URL 与缓存配置加密保存。
 - **两种登录方式**：支持账号密码登录与学校统一身份认证扫码登录。学校的人机验证（图形验证码、滑块拼图）先由纯 Python 求解器自动识别，识别失败时转交用户本人完成；老账号跨浏览器复用已信任的服务器设备指纹以减少短信二次认证，学校仍要求二次认证（短信、动态口令）时由用户本人完成。
-- **周视图 + 日视图**：提供当前时间线、上课实时进度、下一节课提示、回到本周及按周/日深链接；课程详情展示学校排课备注；手机周视图按星期分组为纵向议程，无需横向滑动即可阅读整周课程。
-- **双视觉前端**：基于 React、TypeScript 与 Vite，可切换 macOS 系统材质与手绘手帐两套视觉语言；系统材质使用三层灰度、液态玻璃和克制的手抄本装饰，手绘模式使用纸张纹理、手写字体、不规则描边与涂鸦；两者均支持浅色、深色与跟随系统主题，桌面侧边导航与移动端底部导航自适应切换。
+- **周视图和日视图**。打开课表会定位到本周，概览显示正在上课或下一节课的时间、教室与教师。点击星期或课程数量图可查看当天的安排，点击课程可查看排课备注。周次、日期和视图都能通过链接保存。
+- **界面与主题**。登录页和课表概览采用[仙林校区日夜插画](web/src/assets/README.md)。系统和手帐两种界面都支持浅色、深色和跟随系统。窄屏下可以直接在底部切换功能。
 - **动态后台刷新**：不设固定时段和统一间隔，按用户活跃度与近期课表变动动态计算基础刷新间隔，并在每节课课前 30 分钟（出门前检查点）再次向教务系统确认；同班同学发现调课（含补课、加课）时优先联动刷新，同一节课已有同学刚确认过则跳过重复请求；全站请求预算随学校服务器响应自动伸缩，失败时按指数退避重试；登录态过期、需要验证码或二次认证时会在页面顶部提示并暂停自动重试。
 - **登录态保活**：教务系统会话闲置约半小时即过期，且扫码登录获取的统一身份认证会话为短期会话（无“记住我”），因此后台默认每 20 分钟（`SSO_KEEPALIVE_MINUTES`）自动访问一次认证中心与教务系统以维持登录态；预算紧张时优先保障扫码登录及未保存密码的用户（处于失败退避期仍继续保活，超过 `SSO_KEEPALIVE_IDLE_DAYS` 即 14 天未访问本站则暂停保活），且仅使用刷新剩余预算。扫码登录用户在课表页顶部可查看保活说明（可关闭），当认证中心登录态失效时会收到常驻提醒，设置页也会实时展示登录保活状态。
 - **邮件通知**（可选）：绑定邮箱后，当后台自动刷新暂停（需重新登录或填写验证码）、连续刷新失败或检测到课表变动时自动发送邮件提醒；考试调整、新成绩与新教务公告也可提醒；两类提醒可独立开关。
@@ -76,15 +76,21 @@ cp .env.example .env    # 填写 APP_SECRET_KEY（生成密钥的命令见 .env.
 
 ```bash
 .venv/bin/python -m pytest -q        # 后端 / API 测试（上游请求全部打桩）
-npm test                           # 前端纯逻辑测试（Node 20+）
-npm run typecheck && npm run build # TypeScript 检查与生产构建
+npm ci
+npm run check                      # TypeScript、格式与前端逻辑测试
+npx playwright install chromium --only-shell   # 首次安装浏览器
+npm run test:e2e                   # Chromium 桌面与移动视口
+npm run build                      # 生成 static/dist
+npm run test:demo                  # 重新构建并启动临时演示服务器，端口 8765 需空闲
 uv pip install -p .venv ruff         # 可选：Python 静态检查
 .venv/bin/ruff check app tests scripts
 # Windows: .venv\Scripts\python.exe -m pytest -q
 #          .venv\Scripts\ruff.exe check app tests scripts
 ```
 
-所有测试均对上游（CAS / 教务系统）打桩，不会访问学校服务器。前端测试覆盖日期与周次计算、重叠课程分道排版、课程配色与节次兜底、URL hash 解析及 Scriptable 小组件排版；浏览器端交互可通过离线演示服务器验证。
+后端测试使用隔离数据库并模拟上游请求。`npm run test:e2e` 由 Playwright 启动 127.0.0.1 上的独立 Vite 实例，关闭后端代理，使用模拟的 API 响应。测试覆盖登录验证、课表跨学期切换、学习助手、选课计划、订阅和账号设置。
+
+`npm run test:demo` 用 .venv 中的 Python 启动 FastAPI 演示服务器，联调生产构建的静态资源、登录验证、课表、学习助手和退出。演示数据保存在独立的临时数据库中。
 
 ## 前端架构
 
@@ -95,12 +101,14 @@ web/
   index.html             # Vite 页面入口
   public/theme-init.js   # 首屏前恢复主题，避免闪烁
   src/
-    main.tsx App.tsx     # 应用入口、会话恢复与工作区导航
+    main.tsx App.tsx     # 启动、会话恢复与错误恢复
+    Workspace.tsx        # 响应式导航，按需加载功能页
+    assets/              # 仙林校区主题插画与标题字体
     api.ts types.ts      # CSRF / 超时 / 401 处理与 API 类型
     theme.tsx            # 系统 / 手绘与浅色 / 深色 / 跟随系统主题
     components/          # 弹窗、反馈、滑块验证、VPN 等共享组件
-    pages/               # 登录、课表、抢课、同步订阅、设置
-    lib/                 # 日期、课程、重叠布局、深链接等纯函数
+    pages/               # 登录、课表、学习助手、选课、订阅和设置
+    lib/                 # 共享请求状态、倒计时、日期、课程、重叠布局与深链接
     styles*.css          # 设计令牌、系统材质、功能页与手绘视觉系统
 static/
   dist/                  # Vite 构建产物（带内容哈希）
@@ -111,12 +119,12 @@ static/
 
 设计要点：
 
-- **双视觉系统**：系统材质使用深灰层次、系统无衬线中文字体与液态玻璃控件；手绘手帐使用独立字体、纸张纹理、不规则描边与涂鸦。液态玻璃使用 SVG 位移折射，在不支持实时折射或偏好减少透明度的环境中退回磨砂材质。顶栏可切换视觉风格与深浅色，设置中还可选择跟随系统，偏好保存在本机。
+- **界面偏好**。顶栏可以切换风格和深浅色，设置页可选择跟随系统。偏好保存在本机，页面加载前由独立脚本恢复。
 - **CSP 友好**：不使用 `dangerouslySetInnerHTML` / `eval`，页面无内联脚本；服务端继续启用 Trusted Types 与严格 CSP。
 - **内容哈希与长缓存**：Vite 为 JS / CSS 生成内容哈希，FastAPI 再把产物映射到全站资源版本路径，保持 `immutable` 长缓存；页面与前端资源启用 gzip，`/api` 不压缩以防范 BREACH。
 - **深链接（Deep Link）**：当前学期、周次、视图模式与所选日期同步至 URL hash，例如 `#sem=161&w=8&view=day&d=2`。
 - **键盘快捷键**：`←` / `→` 切换周次或日期、`T` 回到本周、`W` / `D` 切换周/日视图；输入框和弹窗内不拦截。
-- **响应式视图**：桌面侧边导航与移动端底部导航自适应；手机周视图的时间轴与周一到周日始终同屏，课程卡片直接展示明确起止时间、完整地点与教师，并按内容纵向撑开时间行。
+- **响应式视图**。桌面采用侧边导航，手机采用底部导航。窄屏周视图将七天排在同一屏内，课程按内容纵向展开。日视图可以按时间顺序查看更大的卡片。
 - **模板文件保护**：直接请求 `/static/index.html`、`/static/dist/index.html` 或 `/static/admin.html` 返回 404。
 
 ## 部署到生产服务器
@@ -365,43 +373,47 @@ app/
   jwxt.py           教务课表页解析、print-data 抓取与数据规范化
   polite.py         全局节流 HTTP 会话、Cookie 序列化
   cli.py            单用户命令行验证与课表导出脚本
-  service.py        代登录流程管理、凭据加解密保管、刷新状态机与手机代抓
+  service.py        登录流程、刷新状态机和各服务共用入口
+  services/         课表存储、日历、刷新队列、移动端同步和小组件任务
   scheduler.py      后台定时刷新、登录态保活、扫码状态轮询
   refresh_policy.py 两层动态刷新策略与优先级计算
   ics.py            iCalendar（.ics）日历生成与导出
   mailer.py         SMTP 异步发信后台队列
   notify.py         通知邮箱绑定（验证码校验）与刷新暂停 / 课表变动邮件提醒
   widget.py         桌面小组件与移动端 JSON 数据构建（今天 / 明天 / 本周 / 调课对比）
-  android_mirror.py 安卓 Release 列表同步与 APK 镜像缓存
-  reload.py         进程内代码与配置热重载
+  android_releases.py 安卓 Release 列表同步与 APK 镜像缓存
+  reloader.py       进程内代码与配置热重载
   security.py       会话管理、CSRF 校验、请求限流
   admin.py          服务器管理后台：密码哈希校验、内存日志环形缓冲、排期与统计数据
   presence.py       实时在线与活跃人数统计
-  main.py           FastAPI 路由、安全响应头、静态资源内容哈希注入
+  main.py           FastAPI 服务入口
+  routers/          功能路由与请求处理
+web/                学生端 React 和 TypeScript 源码
 static/
-  index.html        前端主页模板（{{assets}} 等占位符由后端注入）
+  dist/             Vite 生成的学生端生产资源
   admin.html        服务器管理后台模板（脚本与样式位于 admin/）
-  css/              设计令牌、全局布局、课表视图与弹窗样式
-  js/               无构建原生 ES Modules（详见上文“前端架构”）
+  js/               管理后台共用的原生 ES 模块
 tests/
   test_api.py       Web / API 端到端测试（上游请求全部打桩）
   test_core.py      核心解析、加解密、ICS 导出、节流与刷新策略单元测试
   js/               前端纯逻辑与 Scriptable 小组件 Node 测试
+  e2e/              浏览器交互回归测试
+  demo/             生产构建与 FastAPI 离线联调测试
 scriptable/         iOS 桌面小组件脚本（Scriptable）
 android/            安卓桌面小组件与课表 App（Jetpack Compose + Glance，Gradle 工程）
 examples/           脱敏示例课表数据
 scripts/            离线演示服务器与小组件排版预览工具
 deploy/             systemd 单元、Apache 反向代理配置示例与一键部署脚本
-package.json        前端测试脚本入口（无第三方依赖）
+package.json        前端依赖、构建与测试脚本
 pyproject.toml      Python 依赖及 ruff / pytest 配置
 ```
 
 ## 开发约定
 
 - **Python**：使用 `ruff check app tests scripts` 进行静态检查（行宽 120），使用 `pytest` 运行测试。
-- **前端**：保持无构建步骤、无第三方运行时依赖；新增前端纯逻辑模块时需同步在 `tests/js/` 中补充测试，并确保 `static/js/main.js` 的模块引用图完整（`test_api.py` 会自动校验）。
+- **前端**。修改源文件后运行 `npm run check` 与 `npm run build`，连同 `static/dist/` 一起更新。纯逻辑测试放在 `tests/js/`，浏览器交互测试放在 `tests/e2e/`。
 - **DOM 安全**：所有新增 DOM 文本节点必须使用 `textContent` 赋值，严禁引入 `innerHTML`、`outerHTML` 或 `eval`；CSP 策略不包含 `unsafe-inline`。
-- **热生效**：修改前端静态资源后直接刷新浏览器即可生效；修改 Python 代码或环境变量可通过 `/admin` 页“热重载”按钮、`systemctl reload kebiao` 或重启服务生效。
+- **更新服务**。修改 Web 源码后运行 `npm run build`，重新加载页面即可使用新资源。普通业务模块可通过后台“热重载”按钮或 `systemctl reload kebiao` 更新。涉及 `app/reloader.py`、运行中的后台循环或依赖变更时需要重启服务。
 
 ## 局限说明
 

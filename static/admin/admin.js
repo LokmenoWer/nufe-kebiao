@@ -2,6 +2,7 @@
 import { showToast } from "../js/components/toast.js";
 import { h, replace } from "../js/dom.js";
 import { icon } from "../js/icons.js";
+import { createPanelLoader, tabIndexForKey } from "./panel.js";
 
 const POLL_MS = 10_000;
 const app = document.getElementById("app");
@@ -17,16 +18,17 @@ class HttpError extends Error {
   }
 }
 
-async function api(path, { method = "GET", body } = {}) {
+async function api(path, { method = "GET", body, signal } = {}) {
   const headers = { Accept: "application/json" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (method !== "GET" && csrf) headers["X-CSRF-Token"] = csrf;
   const resp = await fetch(path, {
-    method, headers, credentials: "same-origin",
+    method, headers, signal, credentials: "same-origin",
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   let data = null;
   try { data = await resp.json(); } catch { /* 空响应 */ }
+  if (signal?.aborted) throw signal.reason;
   if (!resp.ok) {
     if (resp.status === 401 && path !== "api/admin/login") showLogin();
     throw new HttpError((data && typeof data.detail === "string" && data.detail) || `请求失败（${resp.status}）`, resp.status);
@@ -95,7 +97,10 @@ const tiles = (...items) => h("div", { class: "adm-tiles" }, items);
 const section = (title) => h("h2", { class: "adm-section-title" }, title);
 
 /** 单元格带列名：窄屏上表格变成卡片，列名由 CSS 从 data-label 取。 */
-const td = (label, cls, ...children) => h("td", { class: cls, attrs: { "data-label": label } }, children);
+function td(label, cls, ...children) {
+  const content = h("div", children);
+  return h("td", { class: cls, attrs: { "data-label": label } }, content.hasChildNodes() ? content : null);
+}
 
 function table(head, rows, empty = "暂无数据") {
   if (!rows.length) return h("div", { class: "adm-table-wrap" }, h("div", { class: "adm-empty" }, empty));
@@ -113,7 +118,11 @@ function kv(...pairs) {
 
 function showLogin() {
   stopPolling();
+  clearPanel();
+  body = stamp = refresh = warning = null;
   csrf = null;
+  scheduleView.q = "";
+  logFilter.q = "";
   const error = h("p", { class: "form-error", attrs: { role: "alert" } });
   const input = h("input", { type: "password", autocomplete: "current-password", required: true, attrs: { "aria-label": "管理员密码" } });
   const button = h("button", { class: "btn btn-primary btn-block", type: "submit" }, "登录");
@@ -131,6 +140,7 @@ function showLogin() {
       button.disabled = false;
     }
   } },
+  h("div", { class: "adm-brand" }, "南财课表"),
   h("h1", "服务器管理"),
   h("label", { class: "field" }, h("span", { class: "field-label" }, "管理员密码"), input),
   error, button);
@@ -285,12 +295,14 @@ function phoneCell(p) {
 
 function requestRefresh(i) {
   return h("button", { class: "btn btn-sm", type: "button", onclick: async (e) => {
-    e.currentTarget.disabled = true;
+    const button = e.currentTarget;
+    button.disabled = true;
     try {
       await api("api/admin/request-refresh", { method: "POST", body: { uid: i.uid } });
       showToast("已排到队首，仍受全站预算限制", { type: "success" });
       load();
     } catch (err) {
+      button.disabled = false;
       showToast(err.message, { type: "error" });
     }
   } }, "排队刷新");
@@ -335,7 +347,7 @@ function buildSchedule() {
   v.list = h("div");
   v.seg = h("div", { class: "seg" }, SCHEDULE_FILTERS.map(([key, label]) =>
     h("button", { type: "button", dataset: { filter: key }, onclick: () => { v.filter = key; renderScheduleList(); } }, label)));
-  const search = h("input", { type: "search", placeholder: "搜索学号、原因、错误…", value: v.q, attrs: { "aria-label": "搜索" }, oninput: (e) => {
+  const search = h("input", { type: "search", placeholder: "搜索学号、姓名、原因、错误…", value: v.q, attrs: { "aria-label": "搜索学号、姓名、原因、错误" }, oninput: (e) => {
     v.q = e.target.value.trim();
     renderScheduleList();
   } });
@@ -435,11 +447,11 @@ const refreshFilter = { trigger: "", failed: false };
 
 function buildRefreshes() {
   const list = h("div");
-  const trigger = h("select", { class: "select", attrs: { "aria-label": "触发方式" }, onchange: (e) => { refreshFilter.trigger = e.target.value; load(); } },
+  const trigger = h("select", { class: "select", attrs: { "aria-label": "触发方式" }, onchange: (e) => { refreshFilter.trigger = e.target.value; replace(list); load(); } },
     h("option", { value: "" }, "全部来源"),
     Object.entries(TRIGGER).map(([v, l]) => h("option", { value: v, selected: v === refreshFilter.trigger }, l)));
   const failed = h("label", { class: "check" },
-    h("input", { type: "checkbox", checked: refreshFilter.failed, onchange: (e) => { refreshFilter.failed = e.target.checked; load(); } }), "只看失败");
+    h("input", { type: "checkbox", checked: refreshFilter.failed, onchange: (e) => { refreshFilter.failed = e.target.checked; replace(list); load(); } }), "只看失败");
   replace(body, h("div", { class: "adm-toolbar" }, trigger, failed), list);
   return (rows) => replace(list, table(["时间", "用户", "来源", "结果", "说明"], rows.map((r) => h("tr",
     td("时间", "num", fmtTime(r.at)),
@@ -461,7 +473,7 @@ function refreshesUrl() {
 const logFilter = { level: "", q: "" };
 let logFollow = true;
 let logSeq = 0;
-let logBox = null;
+let logDebounce = null;
 
 function logLine(r) {
   return h("div", { class: `adm-log-line lv-${r.level}` },
@@ -469,21 +481,30 @@ function logLine(r) {
 }
 
 function buildLogs() {
-  const restart = () => { logSeq = 0; load(); };
+  const logBox = h("div", { class: "adm-log", tabindex: 0, attrs: { role: "log", "aria-label": "日志内容", "aria-live": "off" } });
+  const reset = () => {
+    window.clearTimeout(logDebounce);
+    loader.cancel();
+    logSeq = 0;
+    replace(logBox);
+  };
   const level = h("select", { class: "select", attrs: { "aria-label": "级别" }, onchange: (e) => {
     logFilter.level = e.target.value;
-    restart();
+    reset();
+    load();
   } }, [["", "全部级别"], ["WARNING", "警告及以上"], ["ERROR", "仅错误"]].map(([v, l]) =>
     h("option", { value: v, selected: v === logFilter.level }, l)));
-  let debounce;
   const search = h("input", { type: "search", placeholder: "搜索日志…", value: logFilter.q, attrs: { "aria-label": "搜索日志" }, oninput: (e) => {
-    window.clearTimeout(debounce);
-    debounce = window.setTimeout(() => { logFilter.q = e.target.value.trim(); restart(); }, 300);
+    reset();
+    logFilter.q = e.target.value.trim();
+    logDebounce = window.setTimeout(() => load(), 300);
   } });
   const follow = h("label", { class: "check" },
-    h("input", { type: "checkbox", checked: logFollow, onchange: (e) => { logFollow = e.target.checked; } }), "跟随最新");
+    h("input", { type: "checkbox", checked: logFollow, onchange: (e) => {
+      logFollow = e.target.checked;
+      if (logFollow) logBox.scrollTop = logBox.scrollHeight;
+    } }), "跟随最新");
   logSeq = 0;
-  logBox = h("div", { class: "adm-log", attrs: { role: "log", "aria-live": "off" } });
   replace(body, h("div", { class: "adm-toolbar" }, level, search, follow),
     logBox, h("p", { class: "hint adm-gap" }, "进程内存仅保留最近 2000 条日志，服务重启后清空；更早的历史日志请在服务器上执行 journalctl -u kebiao 查看。"));
   return (data) => {
@@ -508,42 +529,97 @@ function logsUrl() {
 
 /** url：每次加载请求什么；build：搭好不随轮询重建的部分（筛选框等），返回填数据的函数；没有 build 的整页重画。 */
 const TABS = {
-  overview: { label: "概况", url: () => "api/admin/overview", render: renderOverview },
-  schedule: { label: "排期计划", url: () => "api/admin/schedule", build: buildSchedule },
-  android: { label: "手机与安卓", url: () => "api/admin/android", render: renderAndroid },
-  refreshes: { label: "刷新记录", url: refreshesUrl, build: buildRefreshes },
-  logs: { label: "服务器日志", url: logsUrl, build: buildLogs },
+  overview: { label: "概况", short: "概况", iconName: "grid", url: () => "api/admin/overview", render: renderOverview },
+  schedule: { label: "排期计划", short: "排期", iconName: "clock", url: () => "api/admin/schedule", build: buildSchedule },
+  android: { label: "手机与安卓", short: "手机", iconName: "layers", url: () => "api/admin/android", render: renderAndroid },
+  refreshes: { label: "刷新记录", short: "记录", iconName: "refresh", url: refreshesUrl, build: buildRefreshes },
+  logs: { label: "服务器日志", short: "日志", iconName: "list", url: logsUrl, build: buildLogs },
 };
 
-let tab = TABS[window.location.hash.slice(1)] ? window.location.hash.slice(1) : "overview";
+const initialTab = window.location.hash.slice(1);
+let tab = Object.hasOwn(TABS, initialTab) ? initialTab : "overview";
 let body;
 let stamp;
 let fill;
-let latestLoad = 0;
-let inFlight = 0;
+let refresh;
+let warning;
+let lastUpdate = "";
+
+const loader = createPanelLoader({
+  onBusy(busy) {
+    body.setAttribute("aria-busy", String(busy));
+    refresh.disabled = busy;
+    refresh.classList.toggle("is-spinning", busy);
+    const retry = warning.querySelector("button");
+    if (retry) retry.disabled = busy;
+  },
+  onError(error) {
+    if (error.status === 401) return;
+    if (!lastUpdate) stamp.textContent = "尚未更新";
+    const detail = error instanceof TypeError ? "暂时无法获取数据" : error.message;
+    replace(warning, icon("alert"), h("span", `加载失败：${detail}`),
+      h("button", { type: "button", class: "btn btn-sm", onclick: () => load() }, "重试"));
+  },
+});
+
+function clearPanel() {
+  window.clearTimeout(logDebounce);
+  loader.cancel();
+  scheduleView.data = scheduleView.list = scheduleView.seg = null;
+  fill = null;
+}
 
 function enterTab(key) {
+  clearPanel();
   tab = key;
   window.history.replaceState(null, "", `#${key}`);
+  body.setAttribute("aria-labelledby", `tab-${key}`);
+  lastUpdate = "";
+  stamp.textContent = "正在加载…";
+  replace(warning);
+  replace(body);
   const view = TABS[key];
   fill = view.build ? view.build() : (data) => replace(body, view.render(data));
-  if (!view.build) replace(body, h("div", { class: "adm-empty" }, "加载中…"));
   load();
 }
 
+function buildTabs() {
+  const tabs = h("div", { class: "adm-tabs tabs", attrs: { role: "tablist", "aria-label": "管理功能" } });
+  for (const [key, { label, short, iconName }] of Object.entries(TABS)) {
+    tabs.append(h("button", {
+      id: `tab-${key}`, type: "button", tabindex: key === tab ? 0 : -1,
+      attrs: { role: "tab", "aria-label": label, "aria-controls": "admin-panel", "aria-selected": String(key === tab) },
+      onclick: (e) => {
+        for (const b of tabs.children) {
+          const selected = b === e.currentTarget;
+          b.setAttribute("aria-selected", String(selected));
+          b.tabIndex = selected ? 0 : -1;
+        }
+        enterTab(key);
+      },
+    }, icon(iconName), h("span", { class: "adm-wide" }, label), h("span", { class: "adm-compact" }, short)));
+  }
+  tabs.addEventListener("keydown", (event) => {
+    const buttons = Array.from(tabs.children);
+    const index = tabIndexForKey(event.key, buttons.indexOf(event.target), buttons.length);
+    if (index === null) return;
+    event.preventDefault();
+    buttons[index].focus();
+    buttons[index].click();
+  });
+  return tabs;
+}
+
 function showDashboard() {
-  body = h("div");
-  stamp = h("span", { class: "muted adm-stamp", attrs: { "aria-live": "polite" } });
-  const tabs = h("div", { class: "adm-tabs tabs", attrs: { role: "tablist" } }, Object.entries(TABS).map(([key, { label }]) =>
-    h("button", { type: "button", attrs: { role: "tab", "aria-selected": String(key === tab) }, onclick: (e) => {
-      for (const b of tabs.children) b.setAttribute("aria-selected", String(b === e.currentTarget));
-      enterTab(key);
-    } }, label)));
+  body = h("div", { id: "admin-panel", role: "tabpanel", tabindex: 0 });
+  stamp = h("span", { class: "muted adm-stamp", role: "status" });
+  warning = h("div", { class: "adm-alert adm-alert-danger adm-warning", role: "alert" });
+  const tabs = buildTabs();
   const logout = h("button", { class: "btn btn-sm", type: "button", onclick: async () => {
     try { await api("api/admin/logout", { method: "POST" }); } catch { /* 已失效也回登录页 */ }
     showLogin();
-  } }, "退出");
-  const refresh = h("button", { class: "btn btn-sm", type: "button", onclick: () => load() }, "刷新");
+  } }, icon("logout"), "退出");
+  refresh = h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: () => load() }, icon("refresh"), "刷新");
   const hotReload = h("button", { class: "btn btn-sm", type: "button", onclick: async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;
@@ -558,9 +634,11 @@ function showDashboard() {
       btn.disabled = false;
     }
   } }, "热重载");
-  replace(app, h("div", { class: "adm" },
-    h("header", { class: "adm-head" }, h("h1", "服务器管理"), stamp, refresh, hotReload, logout),
-    tabs, body));
+  replace(app, h("main", { class: "adm" },
+    h("header", { class: "adm-head" },
+      h("div", h("h1", "服务器管理"), stamp),
+      h("div", { class: "adm-actions" }, refresh, hotReload, logout)),
+    tabs, warning, body));
   enterTab(tab);
   startPolling();
 }
@@ -575,22 +653,16 @@ function stopPolling() {
   timer = null;
 }
 
-async function load(background = false) {
-  // 上一次还没回来时，轮询不叠加；用户切换标签或筛选要立刻生效，旧响应回来后丢弃
-  if (background && inFlight) return;
-  const id = ++latestLoad;
-  const render = fill;
-  inFlight += 1;
-  try {
-    const data = await api(TABS[tab].url());
-    if (id !== latestLoad || !csrf) return;
-    render(data);
-    stamp.textContent = `更新于 ${fmtTime(Date.now() / 1000, false)} · 每 ${POLL_MS / 1000} 秒自动刷新`;
-  } catch (err) {
-    if (id === latestLoad && err.status !== 401) stamp.textContent = `加载失败：${err.message}`;
-  } finally {
-    inFlight -= 1;
-  }
+function load(background = false) {
+  if (!csrf || !fill) return;
+  window.clearTimeout(logDebounce);
+  const url = TABS[tab].url();
+  loader.load((signal) => api(url, { signal }), (data) => {
+    fill(data);
+    replace(warning);
+    lastUpdate = fmtTime(Date.now() / 1000, false);
+    stamp.textContent = `更新于 ${lastUpdate} · 每 ${POLL_MS / 1000} 秒自动刷新`;
+  }, background);
 }
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden && timer) load(true); });

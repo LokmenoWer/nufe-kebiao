@@ -149,8 +149,8 @@ export interface SelectionLesson {
   time?: string;
   campus?: string;
   selected?: boolean;
-  selected_count?: number;
-  limit_count?: number;
+  selected_count?: number | null;
+  limit_count?: number | null;
   schedule_group_id?: number | null;
   course_pack?: number | null;
 }
@@ -189,5 +189,12 @@ export interface SelectionPlan {
   target_count?: number;
   result_text?: string;
   last_error?: string;
-  events?: { stage: string; status: string; time: number; lesson_id?: number | null; message?: string; request_id?: string }[];
+  events?: {
+    stage: string;
+    status: string;
+    time: number;
+    lesson_id?: number | null;
+    message?: string;
+    request_id?: string;
+  }[];
 }

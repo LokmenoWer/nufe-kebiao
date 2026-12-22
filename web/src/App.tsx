@@ -1,117 +1,139 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, CalendarRange, ChevronRight, Cloud, GraduationCap, Menu, Moon, RefreshCw, Settings2, Sun, X, Zap } from "lucide-react";
-import { api, setCsrfToken, setUnauthorizedHandler } from "./api";
+import { Component, lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
+import { AlertCircle, RefreshCw } from "lucide-react";
+import { api, ApiError, errorMessage, getCsrfToken, setCsrfToken, setUnauthorizedHandler } from "./api";
 import { Login } from "./pages/Login";
-import { Schedule } from "./pages/Schedule";
-import { Academic } from "./pages/Academic";
-import { Selection } from "./pages/Selection";
-import { Connections, type ConnectionTab } from "./pages/Connections";
-import { Settings } from "./pages/Settings";
-import { Logo, OpenSourceCard, StyleSwitcher, cx } from "./components/UI";
-import { LiquidGlass } from "./components/LiquidGlass";
+import { Logo } from "./components/UI";
 import { useFeedback } from "./components/Feedback";
-import { useTheme } from "./theme";
-import type { Me, Page } from "./types";
+import type { Me } from "./types";
 
-const NAV = [
-  ["schedule", "我的课表", "一周安排", CalendarRange],
-  ["academic", "学习助手", "考试·成绩·更多", GraduationCap],
-  ["selection", "自动抢课", "志愿与计划", Zap],
-  ["connections", "同步与订阅", "连接你的设备", Cloud],
-  ["settings", "设置", "账号与外观", Settings2],
-] as const;
-const TITLES: Record<Page, string> = { schedule: "我的课表", academic: "学习助手", selection: "自动抢课", connections: "同步与订阅", settings: "设置与账号" };
+const Workspace = lazy(() => import("./Workspace"));
+
+type Session =
+  | { status: "loading" }
+  | { status: "signedOut" }
+  | { status: "error"; message: string }
+  | { status: "ready"; me: Me };
 
 export default function App() {
-  const [me, setMe] = useState<Me | null>(null);
-  const [booting, setBooting] = useState(true);
-  const [fatal, setFatal] = useState("");
+  const [session, setSession] = useState<Session>({ status: "loading" });
+  const [attempt, setAttempt] = useState(0);
   const { toast } = useFeedback();
 
-  const boot = useCallback(async () => {
-    setBooting(true); setFatal("");
-    try { const data = await api.get<Me>("api/me"); setCsrfToken(data.csrf); setMe(data); }
-    catch (err) { if ((err as any).status === 401) setMe(null); else setFatal((err as Error).message); }
-    finally { setBooting(false); }
+  const boot = useCallback(() => {
+    setSession({ status: "loading" });
+    setAttempt((count) => count + 1);
+  }, []);
+  const signedOut = useCallback(() => {
+    setCsrfToken(null);
+    setSession({ status: "signedOut" });
   }, []);
 
-  useEffect(() => { void boot(); }, [boot]);
-  useEffect(() => { setUnauthorizedHandler(() => { setMe(null); setCsrfToken(null); toast("登录已过期，请重新登录", "info"); }); }, [toast]);
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      signedOut();
+      toast("登录已过期，请重新登录", "info");
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [signedOut, toast]);
 
-  const logout = async (all = false) => {
-    try { await api.post(all ? "api/logout-all" : "api/logout"); }
-    catch (err) { if ((err as any).status !== 401) return toast((err as Error).message, "error"); }
-    setMe(null); setCsrfToken(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load() {
+      try {
+        const data = await api.get<Me>("api/me", { signal });
+        if (signal.aborted) return;
+        if (!data?.csrf || !Array.isArray(data.semesters)) throw new Error("无法读取账号信息，请稍后重试");
+        setCsrfToken(data.csrf);
+        setSession({ status: "ready", me: data });
+      } catch (err) {
+        if (signal.aborted) return;
+        if (err instanceof ApiError && err.status === 401) signedOut();
+        else setSession({ status: "error", message: errorMessage(err) });
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [attempt, signedOut]);
+
+  if (session.status === "loading") return <BootScreen />;
+  if (session.status === "error") return <Failure message={session.message} retry={boot} />;
+  if (session.status === "signedOut") return <Login onSuccess={boot} />;
+
+  const { me } = session;
+  const clearCurrent = () => {
+    if (getCsrfToken() === me.csrf) signedOut();
   };
-
-  if (booting) return <BootScreen />;
-  if (fatal) return <main className="fatal-page"><Logo /><div className="fatal-icon"><AlertCircle /></div><span className="eyebrow">连接失败</span><h1>暂时无法打开南财课表</h1><p>{fatal}</p><button className="button primary" onClick={boot}><RefreshCw /> 重新加载</button><footer>请检查网络连接后重试</footer></main>;
-  if (!me) return <Login onSuccess={() => boot()} />;
-  return <Workspace me={me} onMeChange={setMe} onLogout={() => logout()} onLogoutAll={() => logout(true)} onDeleted={() => { setMe(null); setCsrfToken(null); }} onReauth={() => logout()} />;
+  const updateMe = (patch: Partial<Me>) =>
+    setSession((current) =>
+      current.status === "ready" && current.me.csrf === me.csrf
+        ? { status: "ready", me: { ...current.me, ...patch } }
+        : current,
+    );
+  const logout = async (all = false) => {
+    try {
+      await api.post(all ? "api/logout-all" : "api/logout");
+      clearCurrent();
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 401)) toast(errorMessage(err), "error");
+    }
+  };
+  return (
+    <WorkspaceBoundary>
+      <Suspense fallback={<BootScreen />}>
+        <Workspace
+          me={me}
+          onMeChange={updateMe}
+          onLogout={() => logout()}
+          onLogoutAll={() => logout(true)}
+          onDeleted={clearCurrent}
+        />
+      </Suspense>
+    </WorkspaceBoundary>
+  );
 }
 
 function BootScreen() {
-  return <main className="boot-page"><Logo /><div className="boot-animation"><span /><span /><span /></div><p>正在整理你的课表…</p></main>;
+  return (
+    <main className="boot-page" role="status">
+      <Logo />
+      <div className="boot-animation">
+        <span />
+        <span />
+        <span />
+      </div>
+      <p>正在整理你的课表…</p>
+    </main>
+  );
 }
 
-function Workspace({ me, onMeChange, onLogout, onLogoutAll, onDeleted, onReauth }: { me: Me; onMeChange: (me: Me) => void; onLogout: () => void; onLogoutAll: () => void; onDeleted: () => void; onReauth: () => void }) {
-  const [page, setPage] = useState<Page>("schedule");
-  const [connectionTab, setConnectionTab] = useState<ConnectionTab>("calendar");
-  const [mobileMenu, setMobileMenu] = useState(false);
-  const scrollArea = useRef<HTMLDivElement>(null);
-  const { resolved, setMode } = useTheme();
-
-  useEffect(() => {
-    if (page !== "schedule") document.title = `${TITLES[page]} · 南财课表`;
-  }, [page]);
-
-  const openVpn = () => { setConnectionTab("vpn"); setPage("connections"); };
-  const navigate = (next: Page) => {
-    setPage(next); setMobileMenu(false);
-    scrollArea.current?.scrollTo({ top: 0, behavior: "instant" });
-  };
-
-  useEffect(() => {
-    if (!mobileMenu) return;
-    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setMobileMenu(false); };
-    document.addEventListener("keydown", close);
-    return () => document.removeEventListener("keydown", close);
-  }, [mobileMenu]);
-
-  const semester = me.semesters.find((item) => item.id === me.current_semester_id)?.name || "本学期";
-  const avatar = (me.name || "同学").slice(-2);
-
-  return <div className="app-shell">
-    <aside id="main-sidebar" className={cx("sidebar", mobileMenu && "mobile-open")}>
-      <div className="sidebar-head"><Logo /><button className="icon-button mobile-close" onClick={() => setMobileMenu(false)} aria-label="关闭导航"><X /></button></div>
-      <div className="sidebar-semester"><span>当前学期</span><strong>{semester}</strong><i className={me.status}>{me.status === "ok" ? "课表同步正常" : "课表同步需要处理"}</i></div>
-      <nav className="main-nav" aria-label="主导航">
-        <span className="nav-label">学习与日常</span>
-        {NAV.slice(0, 4).map(([value, label, sub, Icon]) => <button key={value} className={page === value ? "active" : ""} aria-current={page === value ? "page" : undefined} onClick={() => navigate(value)}><span className="nav-icon"><Icon /></span><span><strong>{label}</strong><small>{sub}</small></span><ChevronRight className="nav-chevron" /></button>)}
-        <span className="nav-label second">偏好与管理</span>
-        {NAV.slice(4).map(([value, label, sub, Icon]) => <button key={value} className={page === value ? "active" : ""} aria-current={page === value ? "page" : undefined} onClick={() => navigate(value)}><span className="nav-icon"><Icon /></span><span><strong>{label}</strong><small>{sub}</small></span><ChevronRight className="nav-chevron" /></button>)}
-      </nav>
-      <OpenSourceCard className="sidebar-source" />
-      <button className="sidebar-profile" onClick={() => navigate("settings")}><span className="avatar">{avatar}</span><span><strong>{me.name || "已登录"}</strong><small>{me.student_id}</small></span><Settings2 /></button>
-    </aside>
-    {mobileMenu && <button className="sidebar-scrim" aria-label="关闭导航" onClick={() => setMobileMenu(false)} />}
-    <div className="workspace">
-      <header className="topbar">
-        <div className="topbar-left"><div className="window-controls" aria-hidden="true"><i /><i /><i /></div><button className="icon-button mobile-menu" onClick={() => setMobileMenu(true)} aria-label="打开导航" aria-expanded={mobileMenu} aria-controls="main-sidebar"><Menu /></button><span className="topbar-brand"><Logo compact /></span></div>
-        <span className="topbar-title">{TITLES[page]}</span>
-        <div className="topbar-actions"><span className="sync-badge"><i className={me.status} />{me.status === "ok" ? "教务已连接" : "同步需处理"}</span><StyleSwitcher /><button className="icon-button theme-toggle" onClick={() => setMode(resolved === "dark" ? "light" : "dark")} aria-label={resolved === "dark" ? "切换到浅色" : "切换到深色"} title={resolved === "dark" ? "切换到浅色" : "切换到深色"}>{resolved === "dark" ? <Sun /> : <Moon />}</button><button className="topbar-avatar" onClick={() => navigate("settings")} aria-label="账号与设置">{avatar}</button></div>
-      </header>
-      <div className="workspace-scroll" ref={scrollArea}>
-        <main className="main-content" key={page}>
-          {page === "schedule" && <Schedule me={me} onMeChange={onMeChange} onReauth={onReauth} />}
-          {page === "academic" && <Academic me={me} />}
-          {page === "selection" && <Selection me={me} onOpenVpn={openVpn} />}
-          {page === "connections" && <Connections me={me} onMeChange={onMeChange} initialTab={connectionTab} />}
-          {page === "settings" && <Settings me={me} onMeChange={onMeChange} onLogout={onLogout} onLogoutAll={onLogoutAll} onDeleted={onDeleted} />}
-        </main>
-        <footer className="app-footer"><span>课表数据来自南京财经大学教务系统</span><span>如与教务系统不一致，请以教务系统为准</span></footer>
+function Failure({ message, retry }: { message: string; retry: () => void }) {
+  return (
+    <main className="fatal-page">
+      <Logo />
+      <div className="fatal-icon">
+        <AlertCircle />
       </div>
-    </div>
-    <LiquidGlass className="mobile-glass-nav" radius={28}><nav className="mobile-bottom-nav" aria-label="移动端导航">{NAV.map(([value, label, , Icon]) => <button key={value} className={page === value ? "active" : ""} aria-current={page === value ? "page" : undefined} onClick={() => navigate(value)}><Icon /><span>{label === "同步与订阅" ? "同步" : label === "自动抢课" ? "抢课" : label === "我的课表" ? "课表" : label === "学习助手" ? "学习" : label}</span></button>)}</nav></LiquidGlass>
-  </div>;
+      <h1>暂时无法打开南财课表</h1>
+      <p role="alert">{message}</p>
+      <button className="button primary" onClick={retry}>
+        <RefreshCw />
+        重新加载
+      </button>
+    </main>
+  );
+}
+
+class WorkspaceBoundary extends Component<{ children: ReactNode }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    if (this.state.failed)
+      return (
+        <Failure message="页面加载失败，请检查网络或刷新后再试。" retry={() => window.location.reload()} />
+      );
+    return this.props.children;
+  }
 }
