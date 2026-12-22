@@ -11,7 +11,9 @@ private val SELECTION_MDHM_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern(
 private val SEMESTER_PREFIX_RE = Regex("^\\d{4}-\\d{4}-\\d+\\s*")
 private val GENERIC_LESSON_NAMES = setOf("全校", "仙林", "福建路", "桥头")
 private val WEEKDAY_RE = Regex("(?:星期|周)([一二三四五六日天])")
-private val ONLINE_KEYWORDS = listOf("网络通识课", "网络课程", "网课", "慕课", "超星", "智慧树", "尔雅", "线上")
+private val ONLINE_TEACHER_KEYWORDS = listOf("网络", "网课", "慕课", "mooc", "超星", "智慧树", "尔雅", "线上", "在线")
+private val ONLINE_TIME_KEYWORDS = listOf("线上", "网络课", "网络授课", "网课", "慕课", "mooc", "超星", "智慧树", "尔雅")
+private val ONLINE_TITLE_KEYWORDS = listOf("网课", "慕课", "mooc", "尔雅", "智慧树", "超星")
 
 internal data class SelectionQuickFilter(val key: String, val label: String)
 
@@ -161,8 +163,11 @@ data class SelectionLesson(
 
     val isOnlineCourse: Boolean
         get() {
-            val haystack = (teachers + listOf(time, name, courseName)).joinToString(" ")
-            return ONLINE_KEYWORDS.any { haystack.contains(it, ignoreCase = true) }
+            val teacherText = teachers.joinToString(" ")
+            if (ONLINE_TEACHER_KEYWORDS.any { teacherText.contains(it, ignoreCase = true) }) return true
+            if (ONLINE_TIME_KEYWORDS.any { time.contains(it, ignoreCase = true) }) return true
+            val titleText = "$name $courseName"
+            return ONLINE_TITLE_KEYWORDS.any { titleText.contains(it, ignoreCase = true) }
         }
 
     val weekdays: List<Int>

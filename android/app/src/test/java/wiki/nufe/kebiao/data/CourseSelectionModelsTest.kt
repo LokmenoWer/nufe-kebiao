@@ -455,6 +455,17 @@ class CourseSelectionModelsTest {
         assertTrue(!mon.isOnlineCourse)
         assertEquals(listOf(1, 3), wed.weekdays)
 
+        val tongshiOnline = SelectionLesson(
+            id = 4, code = "A4", name = "逻辑学导论", courseName = "逻辑学导论",
+            teachers = listOf("通识网络课11"), time = "1~11周 星期三 11~13节", campus = "仙林校区", limitCount = 62, selected = false,
+        )
+        val offlineNetworkCourse = SelectionLesson(
+            id = 5, code = "A5", name = "计算机网络", courseName = "计算机网络",
+            teachers = listOf("张老师"), time = "星期二 3~4节", campus = "仙林校区", limitCount = 60, selected = false,
+        )
+        assertTrue(tongshiOnline.isOnlineCourse)
+        assertTrue(!offlineNetworkCourse.isOnlineCourse)
+
         val filters = extractSelectionFilters(listOf(mon, wed, online))
         assertEquals(listOf("all", "day:1", "day:3", "online"), filters.map { it.key })
         assertEquals(listOf("全部", "星期一", "星期三", "网课"), filters.map { it.label })
