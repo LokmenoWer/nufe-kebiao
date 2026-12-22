@@ -470,7 +470,13 @@ private fun ProgramModuleCard(
         barAnim.animateTo(1f, tween(500, easing = FastOutSlowInEasing))
     }
 
-    SectionCard(padding = PaddingValues(0.dp)) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+    ) {
+        Column {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -558,6 +564,7 @@ private fun ProgramModuleCard(
                     ProgramCourseRow(entry = entry, onClick = { onClickCourse(entry) })
                 }
             }
+        }
         }
     }
 }
