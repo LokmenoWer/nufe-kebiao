@@ -405,10 +405,23 @@ internal fun AcademicHubOverview(
         TimetableParser.courseColors(recentGrades.map { it.title })
     }
 
+    val anyRefreshing = refreshing || selectionLoading
+    var userRefreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(anyRefreshing) { if (!anyRefreshing) userRefreshing = false }
+
+    AppPullToRefreshBox(
+        isRefreshing = userRefreshing && anyRefreshing,
+        onRefresh = {
+            if (!anyRefreshing) {
+                userRefreshing = true
+                scope.launch { refreshHub(force = true) }
+            }
+        },
+        modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 24.dp),
     ) {
@@ -421,15 +434,6 @@ internal fun AcademicHubOverview(
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(
-                onClick = {
-                    haptic()
-                    scope.launch { refreshHub(force = true) }
-                },
-                enabled = !refreshing && !selectionLoading,
-            ) {
-                Text(if (refreshing || selectionLoading) "同步中…" else "刷新")
-            }
         }
         Spacer(Modifier.height(4.dp))
         Text(
@@ -644,6 +648,7 @@ internal fun AcademicHubOverview(
         }
 
         Spacer(Modifier.height(110.dp))
+    }
     }
 }
 

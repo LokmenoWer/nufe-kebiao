@@ -525,6 +525,8 @@ internal fun AcademicScreen(
                         )
                     }
                     Spacer(Modifier.height(6.dp))
+                    var userRefreshing by remember { mutableStateOf(false) }
+                    LaunchedEffect(loading) { if (!loading) userRefreshing = false }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             module.label,
@@ -534,15 +536,6 @@ internal fun AcademicScreen(
                             color = MaterialTheme.colorScheme.onBackground,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(
-                            onClick = {
-                                haptic()
-                                reload(manual = true)
-                            },
-                            enabled = !loading,
-                        ) {
-                            Text(if (loading) "刷新中…" else "刷新")
-                        }
                     }
                     AnimatedContent(
                         targetState = module,
@@ -764,6 +757,16 @@ internal fun AcademicScreen(
                                 }
                                 else -> Unit
                             }
+                            AppPullToRefreshBox(
+                                isRefreshing = userRefreshing && loading,
+                                onRefresh = {
+                                    if (!loading) {
+                                        userRefreshing = true
+                                        reload(manual = true)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            ) {
                             if (targetModule != module || (loading && result == null)) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(40.dp),
@@ -778,18 +781,20 @@ internal fun AcademicScreen(
                                     )
                                 }
                             } else if (error != null) {
-                                SectionCard {
-                                    Text("暂时无法读取", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                                    Spacer(Modifier.height(12.dp))
-                                    Button(
-                                        onClick = {
-                                            haptic()
-                                            reload()
-                                        },
-                                        shape = RoundedCornerShape(16.dp),
-                                    ) { Text("重新加载") }
+                                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                                    SectionCard {
+                                        Text("暂时无法读取", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                        Spacer(Modifier.height(12.dp))
+                                        Button(
+                                            onClick = {
+                                                haptic()
+                                                reload()
+                                            },
+                                            shape = RoundedCornerShape(16.dp),
+                                        ) { Text("重新加载") }
+                                    }
                                 }
                             } else if (targetModule == AcademicModule.Program && result != null) {
                                 ProgramDetailContent(result = requireNotNull(result), haptic = ::haptic)
@@ -917,6 +922,7 @@ internal fun AcademicScreen(
                                     }
                                     item { Spacer(Modifier.height(if (enteredFromOverview) 96.dp else 160.dp)) }
                                 }
+                            }
                             }
                         }
                     }

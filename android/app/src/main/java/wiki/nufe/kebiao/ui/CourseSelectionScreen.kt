@@ -447,6 +447,8 @@ internal fun CourseSelectionScreen(
             ?: "已结束".takeIf { turn.endAt > 0.0 && nowSec > turn.endAt }
     }
     val isRefreshing = overviewLoading || catalogLoading || pendingTurnId != null
+    var userRefreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(isRefreshing) { if (!isRefreshing) userRefreshing = false }
 
     Box(Modifier.fillMaxSize()) {
         AnimatedContent(
@@ -461,10 +463,24 @@ internal fun CourseSelectionScreen(
             label = "selection-page",
         ) { inCreator ->
             val showSkeleton = !hasLoaded && error == null
+            AppPullToRefreshBox(
+                isRefreshing = userRefreshing && isRefreshing,
+                onRefresh = {
+                    if (!saving && !isRefreshing) {
+                        userRefreshing = true
+                        if (inCreator) {
+                            val t = selectedTurn
+                            if (t != null) loadCatalog(t, activeScope) else refreshPulse++
+                        } else {
+                            refreshPulse++
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+            ) {
             Column(
                 Modifier
                     .fillMaxSize()
-                    .safeDrawingPadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = 24.dp),
             ) {
@@ -492,13 +508,6 @@ internal fun CourseSelectionScreen(
                             color = MaterialTheme.colorScheme.onBackground,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(
-                            onClick = {
-                                val t = selectedTurn
-                                if (t != null) loadCatalog(t, activeScope) else refreshPulse++
-                            },
-                            enabled = !isRefreshing,
-                        ) { Text(if (catalogLoading) "加载中…" else "刷新") }
                     }
                 } else {
                     if (onBack != null) {
@@ -536,9 +545,6 @@ internal fun CourseSelectionScreen(
                                 fontSize = 14.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        }
-                        TextButton(onClick = { refreshPulse++ }, enabled = !overviewLoading && !saving) {
-                            Text(if (overviewLoading) "刷新中…" else "刷新")
                         }
                     }
                 }
@@ -1029,6 +1035,7 @@ internal fun CourseSelectionScreen(
                     }
                 }
                 Spacer(Modifier.height(110.dp))
+            }
             }
         }
 
