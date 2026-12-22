@@ -287,11 +287,22 @@ internal fun HomeScreen(
     val plan = snapshot?.let { buildTodayPlan(it.payload, now) }
     val changed = plan?.slots?.any { it.lesson.changed } == true || plan?.cancelled?.isNotEmpty() == true
     val note = snapshot?.let { headerNote(it, plan?.day, now, compact = false, changed = changed) }
+    var userRefreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(busy) { if (!busy) userRefreshing = false }
 
+    AppPullToRefreshBox(
+        isRefreshing = userRefreshing && busy,
+        onRefresh = {
+            if (!busy) {
+                userRefreshing = true
+                onRefresh()
+            }
+        },
+        modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 24.dp),
     ) {
@@ -368,6 +379,7 @@ internal fun HomeScreen(
             )
         }
         Spacer(Modifier.height(110.dp))
+    }
     }
 }
 
@@ -604,34 +616,6 @@ private fun TodayCardView(
             Spacer(Modifier.weight(1f))
             activeNote?.let {
                 Text(it.text, fontSize = 11.sp, color = noteColor(it.tone))
-                Spacer(Modifier.width(6.dp))
-            }
-            TextButton(
-                onClick = {
-                    view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-                    onRefresh()
-                },
-                enabled = !busy,
-                contentPadding = PaddingValues(horizontal = 4.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (busy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 1.5.dp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_refresh),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(3.dp))
-                    Text(if (busy) "刷新中" else "刷新", fontSize = 12.sp)
-                }
             }
         }
         val syncText = snapshot?.let(::homeSyncText)
