@@ -311,17 +311,14 @@ private fun ProgramHeroCard(
         progressAnim.animateTo(1f, tween(650, easing = FastOutSlowInEasing))
     }
     val required = summary.requiredCredits.takeIf { it > 0.0 } ?: 0.0
-    val totalCourses = passedCount + takingCount + failedCount + unrepairedCount
     val earnedAndTaking = summary.passedCredits + summary.inProgressCredits
     val passedRatio = when {
         required > 0.0 -> (summary.passedCredits / required).toFloat().coerceIn(0f, 1f)
-        totalCourses > 0 -> (passedCount.toFloat() / totalCourses.toFloat()).coerceIn(0f, 1f)
         earnedAndTaking > 0.0 -> (summary.passedCredits / earnedAndTaking).toFloat().coerceIn(0f, 1f)
         else -> 0f
     }
     val takingRatio = when {
         required > 0.0 -> (summary.inProgressCredits / required).toFloat().coerceIn(0f, (1f - passedRatio).coerceAtLeast(0f))
-        totalCourses > 0 -> (takingCount.toFloat() / totalCourses.toFloat()).coerceIn(0f, (1f - passedRatio).coerceAtLeast(0f))
         earnedAndTaking > 0.0 -> (summary.inProgressCredits / earnedAndTaking).toFloat().coerceIn(0f, (1f - passedRatio).coerceAtLeast(0f))
         else -> 0f
     }
@@ -398,13 +395,15 @@ private fun ProgramHeroCard(
                     label = "本学期在修",
                     value = "${formatProgramCredit(summary.inProgressCredits)} 学分",
                 )
-                if (totalCourses > 0) {
-                    Text(
-                        "共 $totalCourses 门课程 · 完成度 $pct%",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    when {
+                        required > 0.0 && summary.passedCredits >= required -> "已修满毕业学分要求"
+                        required > 0.0 -> "还差 ${formatProgramCredit(required - summary.passedCredits)} 学分达标"
+                        else -> "已通过 $passedCount 门 · 在修 $takingCount 门"
+                    },
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -447,6 +446,9 @@ private fun ProgramStatChip(label: String, count: Int, tint: Color, modifier: Mo
     }
 }
 
+private val MODULE_CREDIT_RE = Regex("已修\\s*([0-9.]+)\\s*/\\s*([0-9.]+)\\s*学分")
+private val MODULE_TAKING_RE = Regex("在修\\s*([0-9.]+)\\s*学分")
+
 @Composable
 private fun ProgramModuleCard(
     group: AcademicGroup,
@@ -455,11 +457,15 @@ private fun ProgramModuleCard(
     onToggle: () -> Unit,
     onClickCourse: (AcademicEntry) -> Unit,
 ) {
-    val total = group.items.size.coerceAtLeast(1)
     val passed = group.items.count { entryStatusCategory(it) == "passed" }
     val taking = group.items.count { entryStatusCategory(it) == "taking" }
-    val passedFrac = (passed.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-    val takingFrac = (taking.toFloat() / total.toFloat()).coerceIn(0f, (1f - passedFrac).coerceAtLeast(0f))
+    val creditMatch = MODULE_CREDIT_RE.find(group.subtitle)
+    val modEarned = creditMatch?.groupValues?.get(1)?.toFloatOrNull()
+    val modRequired = creditMatch?.groupValues?.get(2)?.toFloatOrNull()?.takeIf { it > 0f }
+    val modTaking = MODULE_TAKING_RE.find(group.subtitle)?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
+    val hasCreditTarget = modEarned != null && modRequired != null
+    val passedFrac = if (hasCreditTarget) (modEarned!! / modRequired!!).coerceIn(0f, 1f) else 0f
+    val takingFrac = if (hasCreditTarget) (modTaking / modRequired!!).coerceIn(0f, (1f - passedFrac).coerceAtLeast(0f)) else 0f
     val chevronRot by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
         animationSpec = tween(180),
@@ -495,9 +501,15 @@ private fun ProgramModuleCard(
                 )
                 Spacer(Modifier.width(8.dp))
                 Tag(
-                    "$passed/${group.items.size} 门",
+                    if (hasCreditTarget) {
+                        "${formatProgramCredit(modEarned!!.toDouble())}/${formatProgramCredit(modRequired!!.toDouble())} 学分"
+                    } else if (taking > 0) {
+                        "在修 $taking 门"
+                    } else {
+                        "已过 $passed 门"
+                    },
                     when {
-                        passed == group.items.size -> SuccessGreen
+                        hasCreditTarget && modEarned!! >= modRequired!! -> SuccessGreen
                         taking > 0 -> TakingIndigo
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
@@ -518,33 +530,35 @@ private fun ProgramModuleCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Spacer(Modifier.height(8.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
-            ) {
-                val pW = passedFrac * barAnim.value
-                val tW = takingFrac * barAnim.value
-                if (tW > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth((pW + tW).coerceIn(0f, 1f))
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(50))
-                            .background(TakingIndigo),
-                    )
-                }
-                if (pW > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(pW.coerceIn(0f, 1f))
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(50))
-                            .background(SuccessGreen),
-                    )
+            if (hasCreditTarget) {
+                Spacer(Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                ) {
+                    val pW = passedFrac * barAnim.value
+                    val tW = takingFrac * barAnim.value
+                    if (tW > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth((pW + tW).coerceIn(0f, 1f))
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(50))
+                                .background(TakingIndigo),
+                        )
+                    }
+                    if (pW > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(pW.coerceIn(0f, 1f))
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(50))
+                                .background(SuccessGreen),
+                        )
+                    }
                 }
             }
         }

@@ -399,6 +399,23 @@ class AcademicClient(
             if (isNull(key)) "" else optString(key).trim().let { if (it.equals("null", ignoreCase = true)) "" else it }
         fun formatCreditVal(v: Double): String =
             if (v % 1.0 == 0.0) v.toInt().toString() else "%.1f".format(v)
+        val incompleteCreditsByModule = mutableMapOf<String, Double>()
+        val incompleteRoot = model.optJSONObject("incompletePreviewModule")
+        val hasIncompleteTree = incompleteRoot != null
+        fun collectIncomplete(node: JSONObject?) {
+            if (node == null) return
+            val name = node.cleanOpt("nameZh")
+            val fc = node.optDouble("failedCredits", Double.NaN)
+            if (name.isNotEmpty() && fc.isFinite() && fc >= 0.0) {
+                incompleteCreditsByModule[name] = (incompleteCreditsByModule[name] ?: 0.0) + fc
+            }
+            val children = node.optJSONArray("childrenModuleList") ?: return
+            for (k in 0 until children.length()) {
+                collectIncomplete(children.optJSONObject(k))
+            }
+        }
+        collectIncomplete(incompleteRoot)
+
         val items = mutableListOf<AcademicEntry>()
         val moduleGroups = mutableListOf<AcademicGroup>()
         val counts = mutableMapOf("PASSED" to 0, "TAKING" to 0, "FAILED" to 0, "UNREPAIRED" to 0)
@@ -411,6 +428,7 @@ class AcademicClient(
             var modPassed = 0
             var modTaking = 0
             var modPassedCredits = 0.0
+            var modTakingCredits = 0.0
             for (j in 0 until courses.length()) {
                 val course = courses.optJSONObject(j) ?: continue
                 val result = programResult(course)
@@ -442,12 +460,29 @@ class AcademicClient(
                     modPassedCredits += creditsVal ?: 0.0
                 } else if (result == "TAKING") {
                     modTaking++
+                    modTakingCredits += creditsVal ?: 0.0
                 }
             }
             if (groupItems.isNotEmpty()) {
+                val explicitModReq = listOf("requireCredits", "requiredCredits", "planCredits", "minCredits")
+                    .map { module.optDouble(it, Double.NaN) }
+                    .firstOrNull { it.isFinite() && it > 0.0 }
+                val modRemaining = incompleteCreditsByModule[moduleName]
+                    ?: module.optDouble("failedCredits", Double.NaN).takeIf { it.isFinite() && it >= 0.0 }
+                val modRequired = when {
+                    explicitModReq != null -> explicitModReq
+                    modRemaining != null && modPassedCredits + modRemaining > 0.0 -> modPassedCredits + modRemaining
+                    hasIncompleteTree && moduleName !in incompleteCreditsByModule && modPassedCredits > 0.0 -> modPassedCredits
+                    else -> null
+                }
                 val groupSubtitle = buildString {
-                    append("已修 ${formatCreditVal(modPassedCredits)} 学分 · $modPassed/${groupItems.size} 门")
-                    if (modTaking > 0) append(" · 在修 $modTaking 门")
+                    if (modRequired != null && modRequired > 0.0) {
+                        append("已修 ${formatCreditVal(modPassedCredits)}/${formatCreditVal(modRequired)} 学分")
+                    } else {
+                        append("已修 ${formatCreditVal(modPassedCredits)} 学分")
+                    }
+                    if (modTakingCredits > 0.0) append(" · 在修 ${formatCreditVal(modTakingCredits)} 学分")
+                    append(" · 已过 $modPassed 门")
                 }
                 moduleGroups += AcademicGroup(
                     title = moduleName,
@@ -463,10 +498,15 @@ class AcademicClient(
         val skipCredits = summary.optDouble("skipCredits", 0.0).takeUnless { it.isNaN() } ?: 0.0
         val earnedCredits = passedCredits + recognizedCredits + skipCredits
         val inProg = inProgressCredits(model)
-        // 缺少毕业要求时只展示已修和在修学分，不能用未通过或在修学分反推毕业门槛。
-        val required = listOf("requireCredits", "requiredCredits", "planCredits", "totalCredits")
+        val explicitRequired = listOf("requireCredits", "requiredCredits", "planCredits", "totalCredits")
             .map { summary.optDouble(it, Double.NaN) }
-            .firstOrNull { it.isFinite() && it > 0.0 } ?: 0.0
+            .firstOrNull { it.isFinite() && it > 0.0 }
+        val hasFailedCredits = summary.has("failedCredits") && !summary.isNull("failedCredits")
+        val failedCredits = summary.optDouble("failedCredits", Double.NaN).takeIf { it.isFinite() && it >= 0.0 }
+        val required = explicitRequired
+            ?: if (hasFailedCredits && failedCredits != null && earnedCredits + failedCredits > 0.0) {
+                earnedCredits + failedCredits
+            } else 0.0
         val progSummary = ProgramSummary(
             passedCredits = earnedCredits,
             inProgressCredits = inProg,

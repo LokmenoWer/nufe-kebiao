@@ -200,7 +200,7 @@ class AcademicClientHttpTest {
                 """.trimIndent()))
                 return requireNotNull(client.program().programSummary)
             }
-            assertEquals(0.0, program("failedCredits", 3).requiredCredits, 0.001)
+            assertEquals(23.0, program("failedCredits", 3).requiredCredits, 0.001)
             assertEquals(160.0, program("requiredCredits", 160).requiredCredits, 0.001)
         }
     }
@@ -212,7 +212,14 @@ class AcademicClientHttpTest {
             val client = AcademicClient(SchoolCookieJar(), "emulator-test", server.url("/"), allowed = { true })
             server.enqueue(MockResponse().setBody("""
                 <script>var model = {
-                  "completionSummary": {"passedCredits": 4, "inCredits": 2},
+                  "completionSummary": {"passedCredits": 4, "inCredits": 2, "failedCredits": 3},
+                  "incompletePreviewModule": {
+                    "nameZh": "root",
+                    "failedCredits": 3,
+                    "childrenModuleList": [
+                      {"nameZh": "专业基础课", "failedCredits": 3}
+                    ]
+                  },
                   "moduleList": [
                     {
                       "nameZh": "公共基础课",
@@ -240,6 +247,9 @@ class AcademicClientHttpTest {
             assertFalse(res.groups[0].items[1].detail.contains("null"))
             assertTrue(res.groups[0].items[1].detail.contains("成绩：未出成绩"))
             assertFalse(res.groups[1].items[0].detail.contains("null"))
+            assertEquals(7.0, res.programSummary!!.requiredCredits, 0.001)
+            assertTrue(res.groups[0].subtitle.contains("已修 4/4 学分"))
+            assertTrue(res.groups[1].subtitle.contains("已修 0/3 学分"))
         }
     }
 

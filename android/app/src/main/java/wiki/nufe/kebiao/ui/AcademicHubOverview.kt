@@ -658,19 +658,16 @@ private fun ProgramRingCard(
         progressAnim.animateTo(1f, tween(650, easing = FastOutSlowInEasing))
     }
     val required = summary?.requiredCredits?.takeIf { it > 0.0 } ?: 0.0
-    val totalCourses = summary?.let { it.passedCount + it.takingCount + it.failedCount + it.unrepairedCount } ?: 0
     val earnedAndTaking = summary?.let { it.passedCredits + it.inProgressCredits } ?: 0.0
     val passedRatio = when {
         summary == null -> 0f
         required > 0.0 -> (summary.passedCredits / required).toFloat().coerceIn(0f, 1f)
-        totalCourses > 0 -> (summary.passedCount.toFloat() / totalCourses.toFloat()).coerceIn(0f, 1f)
         earnedAndTaking > 0.0 -> (summary.passedCredits / earnedAndTaking).toFloat().coerceIn(0f, 1f)
         else -> 0f
     }
     val takingRatio = when {
         summary == null -> 0f
         required > 0.0 -> (summary.inProgressCredits / required).toFloat().coerceIn(0f, (1f - passedRatio).coerceAtLeast(0f))
-        totalCourses > 0 -> (summary.takingCount.toFloat() / totalCourses.toFloat()).coerceIn(0f, (1f - passedRatio).coerceAtLeast(0f))
         earnedAndTaking > 0.0 -> (summary.inProgressCredits / earnedAndTaking).toFloat().coerceIn(0f, (1f - passedRatio).coerceAtLeast(0f))
         else -> 0f
     }
