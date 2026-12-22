@@ -177,7 +177,8 @@ internal fun CourseSelectionScreen(
     var mode by remember {
         mutableStateOf(
             initialMatchTurn?.let { t ->
-                if (t.limitCount <= 1) "single" else (initialExistingPlan?.mode ?: "multiple")
+                if (t.limitCount <= 1) (if (initialExistingPlan?.mode == "race") "race" else "single")
+                else (initialExistingPlan?.mode ?: "multiple")
             } ?: "single",
         )
     }
@@ -316,7 +317,7 @@ internal fun CourseSelectionScreen(
         }
         editingPlan = existing
         chosen = existing?.lessons?.map { it.id }.orEmpty()
-        mode = if (turn.limitCount <= 1) "single" else (existing?.mode ?: "multiple")
+        mode = if (turn.limitCount <= 1) (if (existing?.mode == "race") "race" else "single") else (existing?.mode ?: "multiple")
         val seeded = mutableMapOf<Int, SelectionLesson>()
         existing?.lessons?.forEach { seeded[it.id] = it }
         knownLessons = seeded
@@ -785,7 +786,12 @@ internal fun CourseSelectionScreen(
                 Spacer(Modifier.height(12.dp))
 
                 if (canPlan && editBlock == null) {
-                    SelectionModeSwitch(mode = mode, enabled = !saving, onModeChange = { mode = it })
+                    SelectionModeSwitch(
+                        mode = mode,
+                        enabled = !saving,
+                        allowMultiple = currentTurn.limitCount > 1,
+                        onModeChange = { mode = it },
+                    )
                     Spacer(Modifier.height(6.dp))
                     Hint(
                         when (mode) {
@@ -1083,10 +1089,13 @@ internal fun CourseSelectionScreen(
         PopupCard(onDismissRequest = { showPrioritySheet = false }) {
             Text("志愿顺序", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
-            if (turn.limitCount > 1) {
-                SelectionModeSwitch(mode = mode, enabled = editBlock == null && !saving, onModeChange = { mode = it })
-                Spacer(Modifier.height(8.dp))
-            }
+            SelectionModeSwitch(
+                mode = mode,
+                enabled = editBlock == null && !saving,
+                allowMultiple = turn.limitCount > 1,
+                onModeChange = { mode = it },
+            )
+            Spacer(Modifier.height(8.dp))
             Hint(
                 when (mode) {
                     "race" -> "长按调整 2–10 个志愿的提交顺序。后面的课也可能先选中。"
@@ -1616,9 +1625,19 @@ private fun LessonListSkeleton() {
 }
 
 @Composable
-private fun SelectionModeSwitch(mode: String, enabled: Boolean, onModeChange: (String) -> Unit) {
+private fun SelectionModeSwitch(
+    mode: String,
+    enabled: Boolean,
+    allowMultiple: Boolean = true,
+    onModeChange: (String) -> Unit,
+) {
+    val options = if (allowMultiple) {
+        listOf("single" to "按序抢一门", "race" to "并行抢一门", "multiple" to "按序抢多门")
+    } else {
+        listOf("single" to "按序抢一门", "race" to "并行抢一门")
+    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("single" to "按序抢一门", "race" to "并行抢一门", "multiple" to "按序抢多门").forEach { (value, label) ->
+        options.forEach { (value, label) ->
             val active = mode == value
             Surface(
                 modifier = Modifier.weight(1f),
