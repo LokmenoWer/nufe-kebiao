@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -49,10 +50,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import wiki.nufe.kebiao.R
 import wiki.nufe.kebiao.data.Now
+import wiki.nufe.kebiao.data.Repository
+import wiki.nufe.kebiao.remind.ExamReminderReceiver
+import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.remind.LiveUpdates
 import wiki.nufe.kebiao.remind.OemIslandExtras
 import wiki.nufe.kebiao.remind.ReminderReceiver
 import wiki.nufe.kebiao.remind.Reminders
+import wiki.nufe.kebiao.sync.AcademicAlerts
 import wiki.nufe.kebiao.ui.MainActivity
 import wiki.nufe.kebiao.ui.canPostPromotedNotificationsCompat
 import wiki.nufe.kebiao.ui.detectLiveUpdateTier
@@ -151,6 +156,54 @@ class LiveUpdateTestActivity : ComponentActivity() {
                         ) { Text("打开通知设置") }
 
                         Spacer(Modifier.height(4.dp))
+                        HorizontalDivider()
+                        Spacer(Modifier.height(4.dp))
+                        Text("学业与考前通知测试（验证震动与深链）", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                val hide = Repository(this@LiveUpdateTestActivity).academicGradeAlertHideScore
+                                AcademicAlerts.postTestGradeAlert(this@LiveUpdateTestActivity, hideScore = hide)
+                                status = "已发送出分测试通知（当前隐私模式：${if (hide) "隐藏分数" else "显示分数"}），点击应直达成绩页。"
+                            },
+                        ) { Text("测试成绩出分通知") }
+
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                AcademicAlerts.postTestExamUpdateAlert(this@LiveUpdateTestActivity)
+                                status = "已发送排考更新测试通知，点击应直达考试页。"
+                            },
+                        ) { Text("测试排考更新通知") }
+
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                AcademicAlerts.postTestNoticeAlert(this@LiveUpdateTestActivity)
+                                status = "已发送教务公告测试通知，点击应直达公告页。"
+                            },
+                        ) { Text("测试教务公告通知") }
+
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                AcademicAlerts.postTestSelectionAlert(this@LiveUpdateTestActivity)
+                                status = "已发送选课开放测试通知，点击应直达学业 → 抢课页。"
+                            },
+                        ) { Text("测试选课开放通知") }
+
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { sendExamReminderTest(ExamReminders.Kind.BEFORE) },
+                        ) { Text("测试考前临场提醒（震动 + 灵动胶囊）") }
+
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { sendExamReminderTest(ExamReminders.Kind.EVE) },
+                        ) { Text("测试考前晚间 20:00 汇总预告") }
+
+                        Spacer(Modifier.height(4.dp))
                         Text(
                             "如果开始后状态栏没有胶囊/卡片：先看上面的 canPostPromotedNotifications " +
                                 "是否为 true，再到系统设置 → 通知与控制中心 → 流体云 / 实时动态里允许本应用。",
@@ -172,6 +225,39 @@ class LiveUpdateTestActivity : ComponentActivity() {
         }
         if (intent.getBooleanExtra("live_test", false)) {
             window.decorView.post { begin() }
+        }
+    }
+
+    private fun sendExamReminderTest(kind: ExamReminders.Kind) {
+        val zone = java.time.ZoneId.of("Asia/Shanghai")
+        val nowZdt = java.time.ZonedDateTime.now(zone)
+        val startZdt = nowZdt.plusMinutes(15)
+        val endZdt = startZdt.plusHours(2)
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+        val nowMs = nowZdt.toInstant().toEpochMilli()
+        val startMs = startZdt.toInstant().toEpochMilli()
+        val (title, text) = if (kind == ExamReminders.Kind.BEFORE) {
+            "1 小时后考试：概率论与数理统计" to "${startZdt.format(fmt)}–${endZdt.format(fmt)} · 仙林校区 · 德经楼 204"
+        } else {
+            "明天有 2 场考试" to "08:30 概率论与数理统计（德经楼204）、14:00 宏观经济学（德经楼101），记得带好证件。"
+        }
+        val intent = Intent(this, ExamReminderReceiver::class.java)
+            .setAction(ExamReminders.ACTION)
+            .putExtra("kind", kind.name)
+            .putExtra("at", nowMs)
+            .putExtra("title", title)
+            .putExtra("text", text)
+            .putExtra("date", startZdt.toLocalDate().toString())
+            .putExtra("start", startZdt.format(fmt))
+            .putExtra("end", endZdt.format(fmt))
+            .putExtra("course", "概率论与数理统计")
+            .putExtra("room", "德经楼 204")
+            .putExtra("exam_start_ms", startMs)
+        ExamReminderReceiver().onReceive(this, intent)
+        status = if (kind == ExamReminders.Kind.BEFORE) {
+            "已通过 ExamReminderReceiver 触发考前临场提醒（震动 + 灵动胶囊），点击直达考试页。"
+        } else {
+            "已通过 ExamReminderReceiver 触发考前晚间 20:00 汇总预告，点击直达考试页。"
         }
     }
 

@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -40,6 +42,7 @@ internal fun PermissionSetupDialog(
     onOpenExactAlarm: () -> Unit,
     onOpenPromoted: () -> Unit,
     onOpenAutoStart: () -> Unit,
+    onOpenPinWidget: () -> Unit,
     onOpenBattery: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -48,7 +51,7 @@ internal fun PermissionSetupDialog(
         onDismissRequest = onDismiss,
         title = { Text("先开启提醒权限") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     "开启以下权限后，课前提醒、桌面小组件${if (isLiveUpdateSupported()) "与$liveName" else ""}才能准时生效。点击对应项将直接跳转至系统授权页。" +
                         if (rom.needsAutoStart) "当前系统（${rom.displayName}）还需允许“自启动”，否则 App 被清理后提醒无法唤醒。" else "",
@@ -91,6 +94,13 @@ internal fun PermissionSetupDialog(
                         onClick = onOpenAutoStart,
                     )
                 }
+                PermissionDialogRow(
+                    title = "创建卡片",
+                    detail = rom.pinWidgetStep,
+                    allowed = false,
+                    action = "去设置",
+                    onClick = onOpenPinWidget,
+                )
                 PermissionDialogRow(
                     title = "后台运行",
                     detail = rom.batteryStep,

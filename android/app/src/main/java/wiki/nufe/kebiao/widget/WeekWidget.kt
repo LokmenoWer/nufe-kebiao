@@ -16,6 +16,7 @@ import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.layout.Alignment
@@ -38,6 +39,7 @@ import wiki.nufe.kebiao.data.Tone
 import wiki.nufe.kebiao.data.State
 import wiki.nufe.kebiao.data.WEEKDAY
 import wiki.nufe.kebiao.data.headerNote
+import wiki.nufe.kebiao.data.nearestClassWeek
 import wiki.nufe.kebiao.data.shortDate
 import wiki.nufe.kebiao.data.weekColumns
 import wiki.nufe.kebiao.data.weekToShow
@@ -138,11 +140,13 @@ private fun RowScope.PreviewColumn(blocks: List<PreviewBlock?>) {
 /**
  * 放不下的时候先省掉没课的日子（今天除外），还放不下就只画从今天（或这周第一个还没过去的日子）起的几天。
  */
-private fun visibleColumns(columns: List<DayColumn>, maxCols: Int, today: String): List<DayColumn> {
+internal fun visibleColumns(columns: List<DayColumn>, maxCols: Int, today: String): List<DayColumn> {
     if (columns.size <= maxCols) return columns
-    val busy = columns.filter { it.isToday || it.slots.isNotEmpty() || it.cancelled.isNotEmpty() }
+    // 只能显示一天时，空白的今天不能挤掉本周其余排课，否则会误报整周无课。
+    val busy = columns.filter { (it.isToday && maxCols > 1) || it.slots.isNotEmpty() || it.cancelled.isNotEmpty() }
+    if (busy.isEmpty()) return columns.filter { it.isToday }
     if (busy.size <= maxCols) return busy
-    val from = busy.indexOfFirst { it.day.date >= today }.let { if (it < 0) 0 else it }
+    val from = busy.indexOfFirst { it.day.date >= today }.let { if (it < 0) busy.lastIndex else it }
     val start = from.coerceAtMost(busy.size - maxCols)
     return busy.subList(start, start + maxCols)
 }
@@ -196,7 +200,49 @@ private fun WeekContent(context: Context, data: WidgetData) {
             val colW = if (columns.isEmpty()) 0f else usableW / columns.size - COL_GAP
             val layout = if (gridH > 0) layoutGrid(cells, gridH, colW - CHIP_PAD_H, m, labelH, endH) else null
             if (layout == null) {
-                Label(if (block?.week == null) "假期中" else "这周没有课", size = 14.sp, bold = true)
+                // 高度不足也可能导致排版失败，只有确实没有排课才显示空周。
+                if (cells.any { it.isNotEmpty() }) {
+                    Label("拉高小组件查看课表", size = 11.sp, bold = true)
+                    return@Column
+                }
+                val isHoliday = block?.week == null
+                val accent = if (isHoliday) REST else ACCENT
+                val nextWeekTarget = block?.week?.let { nearestClassWeek(snapshot.payload.weeks, it) }
+                Box(
+                    modifier = GlanceModifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = GlanceModifier
+                                .cornerRadius(12.dp)
+                                .background(widgetTintBg(accent))
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Label(
+                                if (isHoliday) "假期中" else "本周无排课",
+                                size = 12.sp,
+                                bold = true,
+                                color = solid(accent),
+                            )
+                        }
+                        Spacer(GlanceModifier.height(6.dp))
+                        Label(
+                            if (isHoliday) "假期期间没有课程安排" else "这周没有课，点按查看完整课表",
+                            size = 11.sp,
+                            color = GlanceTheme.colors.onSurfaceVariant,
+                        )
+                        if (!isHoliday && nextWeekTarget != null) {
+                            Spacer(GlanceModifier.height(4.dp))
+                            Label(
+                                "最近有课：第 $nextWeekTarget 周",
+                                size = 10.sp,
+                                bold = true,
+                                color = solid(ACCENT),
+                            )
+                        }
+                    }
+                }
                 return@Column
             }
             Row(modifier = GlanceModifier.fillMaxWidth().height(DAY_ROW_H.dp)) {

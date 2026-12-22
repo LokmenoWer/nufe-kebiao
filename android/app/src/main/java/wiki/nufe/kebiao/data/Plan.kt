@@ -101,24 +101,51 @@ fun emptyText(day: Day?, payload: Payload, now: Now, tomorrow: Boolean): String 
 /** 是否是"没课/休息"类绿色文案（区别于"今天课程已上完!"）。 */
 fun isRestMessage(text: String): Boolean = text.contains("好好休息")
 
-/** 今天之后第一个有课的日子：明天有课就是明天，否则用服务端给的 upcoming（两周内）。 */
+/** 今天之后第一个有课的日子：优先明天、服务端 upcoming，再兜底扫描本机整学期 weeks（不限两周）。 */
 fun nextClassDay(payload: Payload, now: Now, tomorrow: Day?): Day? {
     if (tomorrow != null && tomorrow.lessons.isNotEmpty()) return tomorrow
-    val up = payload.upcoming ?: return null
-    return if (up.date > now.date && up.lessons.isNotEmpty()) up else null
+    val up = payload.upcoming
+    if (up != null && up.date > now.date && up.lessons.isNotEmpty()) return up
+    return payload.weeks
+        .asSequence()
+        .flatMap { it.days.asSequence() }
+        .filter { it.date > now.date && it.lessons.isNotEmpty() }
+        .minByOrNull { it.date }
 }
 
 fun dayLabel(day: Day, now: Now): String {
-    val tomorrowIso = LocalDate.parse(now.date).plusDays(1).toString()
-    if (day.date == tomorrowIso) return "明天 · 周${WEEKDAY[day.weekday]}"
-    return "下次上课 · 周${WEEKDAY[day.weekday]} ${shortDate(day.date)}"
+    val diff = runCatching { daysBetween(now.date, day.date) }.getOrDefault(0L)
+    return when (diff) {
+        1L -> "明天 · 周${WEEKDAY[day.weekday]}"
+        2L -> "后天 · 周${WEEKDAY[day.weekday]} ${shortDate(day.date)}"
+        in 3L..365L -> "${diff} 天后 · 周${WEEKDAY[day.weekday]} ${shortDate(day.date)}"
+        else -> "下次上课 · 周${WEEKDAY[day.weekday]} ${shortDate(day.date)}"
+    }
 }
 
-data class Preview(val title: String, val day: Day, val slots: List<Slot>, val cancelled: List<Cancelled>)
+enum class EmptyKind {
+    NONE,
+    STALE,
+    BEFORE_TERM,
+    AFTER_TERM,
+    HOLIDAY,
+    ALL_CANCELLED,
+    FINISHED,
+    REST_WEEKEND,
+    REST_WEEKDAY,
+}
+
+data class Preview(
+    val title: String,
+    val day: Day,
+    val slots: List<Slot>,
+    val cancelled: List<Cancelled>,
+    val daysAway: Int = 1,
+)
 
 /**
- * 今天小组件要画的内容。标题恒为"今天"，课上完/没课时把"明天"降级成一行说明 + 课表预告，
- * 不再把整块切成"明天"视图，避免"今天/明天"来回跳导致的歧义。
+ * 今天小组件与课表日视图的展示模型。标题恒为"今天"，课上完/没课时保留明天/下次上课预告，
+ * 并通过 emptyKind / statusSummary / emptySubtitle 提供精细的无课情景表达。
  */
 data class DayPlan(
     val title: String,
@@ -130,34 +157,137 @@ data class DayPlan(
     val tomorrowHint: String? = null,
     val preview: Preview? = null,
     val showPreviewTitle: Boolean = true,
+    val emptyKind: EmptyKind = EmptyKind.NONE,
+    val statusSummary: String = "今日无事",
+    val emptySubtitle: String? = null,
 )
 
-private fun previewOf(day: Day, now: Now) =
-    Preview(dayLabel(day, now), day, annotate(day.lessons, -1, false), cancelledOn(day))
+private fun previewOf(day: Day, now: Now): Preview {
+    val diff = runCatching { daysBetween(now.date, day.date).toInt().coerceAtLeast(1) }.getOrDefault(1)
+    return Preview(dayLabel(day, now), day, annotate(day.lessons, -1, false), cancelledOn(day), daysAway = diff)
+}
 
-/** 今天还有课就画今天；今天的课都上完或本来就没课时，统一用"今天"标题 + 明天/下次上课预告。 */
+/** 今天还有课就画今天；今天的课都上完或本来就没课时，统一用"今天"标题 + 情景化空态 + 下次上课预告。 */
 fun buildTodayPlan(payload: Payload, now: Now): DayPlan {
     val (today, tomorrow) = resolveDays(payload, now)
-    if (today == null) return DayPlan("今天", null, emptyList(), 0, emptyList(), "数据过旧，点按刷新")
+    if (today == null) {
+        return DayPlan(
+            title = "今天",
+            day = null,
+            slots = emptyList(),
+            total = 0,
+            cancelled = emptyList(),
+            empty = "数据过旧，点按刷新",
+            emptyKind = EmptyKind.STALE,
+            statusSummary = "课表需刷新",
+            emptySubtitle = "本机缓存日期已过，点击右上角刷新同步",
+        )
+    }
     val all = annotate(today.lessons, now.minutes)
     val remaining = all.filter { it.state != State.PAST }
     val cancelled = cancelledOn(today, now.minutes)
     if (remaining.isNotEmpty()) return DayPlan("今天", today, remaining, all.size, cancelled, "")
-    val headline = if (all.isNotEmpty()) "今天课程已上完!" else emptyText(today, payload, now, tomorrow = false)
-    val base = DayPlan("今天", today, emptyList(), all.size, cancelled, headline)
-    val normalDay = termState(payload, now) is TermPhase.During && today.week != null
-    return when {
-        // 上课日且明天有课：说明"明天还有 x 节课"，下面直接列明天课表（不再显示"明天"标题）。
-        normalDay && tomorrow != null && tomorrow.lessons.isNotEmpty() ->
-            base.copy(tomorrowHint = "明天还有 ${tomorrow.lessons.size} 节课",
-                preview = previewOf(tomorrow, now), showPreviewTitle = false)
-        // 上课日且明天没课：今天上完课才补一句"明天没课"；今天本就空堂时不再重复，只预告下次上课。
-        normalDay ->
-            base.copy(tomorrowHint = if (all.isEmpty()) null else "明天没课，好好休息吧!",
-                preview = nextClassDay(payload, now, null)?.let { previewOf(it, now) })
-        // 假期 / 开学前 / 结课：只给"下次上课"预告。
-        else -> base.copy(preview = nextClassDay(payload, now, tomorrow)?.let { previewOf(it, now) })
+
+    val phase = termState(payload, now)
+    val nextDay = nextClassDay(payload, now, tomorrow)
+    // 首次导入的空课表也有按日历生成的 weeks，不能仅凭它断言已经结课。
+    val hasWeeksCatalog = payload.term != null && payload.weeks.isNotEmpty()
+    val allTermClassesDone = phase is TermPhase.After || (phase is TermPhase.During && today.week != null && hasWeeksCatalog && nextDay == null)
+    val allCancelledToday = all.isEmpty() && today.cancelled.isNotEmpty()
+
+    val (kind, headline, statusSummary, subtitle) = when {
+        // 学期首末日按剩余排课计算，首课或末课被取消时，今天可能已落在该范围之外。
+        allCancelledToday -> Quad(
+            EmptyKind.ALL_CANCELLED,
+            "今天课程已停课",
+            "今日停课",
+            "今天原定 ${today.cancelled.size} 门课已全部停课，注意调课安排",
+        )
+        phase is TermPhase.Before -> Quad(
+            EmptyKind.BEFORE_TERM,
+            "距开学还有 ${phase.days} 天",
+            "距开学 ${phase.days} 天",
+            "新学期即将开始，提前做好准备",
+        )
+        allTermClassesDone && all.isEmpty() -> Quad(
+            EmptyKind.AFTER_TERM,
+            "本学期课程已结束",
+            "本学期已结课",
+            "本学期后续已无排课，安心备考或好好休息",
+        )
+        phase is TermPhase.During && today.week == null -> Quad(
+            EmptyKind.HOLIDAY,
+            "假期中",
+            "假期中",
+            if (nextDay != null) "好好享受假期，返校前记得留意课表" else "好好享受假期",
+        )
+        all.isNotEmpty() -> Quad(
+            EmptyKind.FINISHED,
+            "今天课程已上完!",
+            "今日已下课",
+            if (allTermClassesDone) "今天 ${all.size} 门课已结束，本学期排课也已全部完结"
+            else "已完成今天全部 ${all.size} 门课，辛苦了",
+        )
+        today.weekday >= 6 -> Quad(
+            EmptyKind.REST_WEEKEND,
+            "今天没课，好好休息吧!",
+            "周末无课",
+            "周末空档，留点时间给自己",
+        )
+        else -> Quad(
+            EmptyKind.REST_WEEKDAY,
+            "今天没课，好好休息吧!",
+            "今日无课",
+            "今天没有排课，可以自由安排自习或休息",
+        )
     }
+
+    val base = DayPlan(
+        title = "今天",
+        day = today,
+        slots = emptyList(),
+        total = all.size,
+        cancelled = cancelled,
+        empty = headline,
+        emptyKind = kind,
+        statusSummary = statusSummary,
+        emptySubtitle = subtitle,
+    )
+    val normalDay = phase is TermPhase.During && today.week != null
+    return when {
+        // 上课日且明天有课：说明"明天还有 x 节课"，下面列明天课表（保持小组件兼容）。
+        normalDay && tomorrow != null && tomorrow.lessons.isNotEmpty() ->
+            base.copy(
+                tomorrowHint = "明天还有 ${tomorrow.lessons.size} 节课",
+                preview = previewOf(tomorrow, now),
+                showPreviewTitle = false,
+            )
+        // 上课日且明天没课：今天上完课才补一句"明天没课"；同时向整学期扫描下次上课。
+        normalDay ->
+            base.copy(
+                tomorrowHint = if (all.isEmpty() || allTermClassesDone) null else "明天没课，好好休息吧!",
+                preview = nextDay?.let { previewOf(it, now) },
+            )
+        // 假期 / 开学前 / 结课：若后面有排课则给"下次上课"预告。
+        else -> base.copy(preview = nextDay?.let { previewOf(it, now) })
+    }
+}
+
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+/** 空周跳转目标：优先寻找 viewWeekNo 之后最近的有课周，若无则找之前最近的有课周。 */
+fun nearestClassWeek(weeks: List<WeekBlock>, viewWeekNo: Int): Int? {
+    if (weeks.isEmpty()) return null
+    val hasLesson: (Int) -> Boolean = { idx ->
+        weeks.getOrNull(idx - 1)?.days.orEmpty().any { it.lessons.isNotEmpty() }
+    }
+    for (w in (viewWeekNo + 1)..weeks.size) {
+        if (hasLesson(w)) return w
+    }
+    for (w in (viewWeekNo - 1) downTo 1) {
+        if (hasLesson(w)) return w
+    }
+    return null
 }
 
 /** 本周剩下的课都上完（含今天已结束的课不算）、且下周有课时改看下周（不限周末）。 */

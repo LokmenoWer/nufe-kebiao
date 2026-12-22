@@ -140,4 +140,133 @@ class AcademicClientHttpTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun gradesSupportsExplicitSemesterAndPopulatesGradeMeta() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setBody("""
+                <script>var personId = 123456; var currentSemester = {'id': 901};</script>
+                <select id="allSemesters">
+                  <option value="900">2025-2026-2</option>
+                  <option selected value="901">2026-2027-1</option>
+                  <option value="902">2026-2027-2</option>
+                </select>
+            """.trimIndent()))
+            server.enqueue(MockResponse().setResponseCode(302)
+                .addHeader("Location", "/student/for-std/grade/sheet/info/654321"))
+            server.enqueue(MockResponse().setBody("<html>grades</html>"))
+            server.enqueue(MockResponse().setBody("""
+                {"semesterId2studentGrades":{"900":[{
+                  "courseName":"线性代数","courseCode":"MA106","lessonCode":"01",
+                  "credits":3.0,"gaGrade":"90","gp":4.0,"passed":true,"published":true,
+                  "courseType":"学科基础课","courseProperty":"考试","compulsory":true,
+                  "semesterName":"2025-2026-2"
+                }],"901":[{"courseName":"下一学期的课","credits":4,"gp":2,"published":true}]}}
+            """.trimIndent()))
+            val client = AcademicClient(SchoolCookieJar(), "emulator-test", server.url("/"), allowed = { true })
+
+            val result = client.grades(semesterId = 900)
+            assertEquals(listOf("2026-2027-1", "2025-2026-2"), result.semesters.map { it.name })
+            assertEquals(4.0, result.weightedGpa ?: 0.0, 0.001)
+            assertEquals(900, result.selectedSemesterId)
+            assertEquals(901, result.currentSemesterId)
+            assertEquals(1, result.items.size)
+            assertEquals("90", result.items[0].grade?.grade)
+            assertEquals(4.0, result.items[0].grade?.gradePoint)
+            assertEquals("学科基础课", result.items[0].grade?.courseType)
+            assertEquals("2025-2026-2", result.items[0].grade?.semester)
+
+            assertEquals("/student/for-std/course-table", take(server).path)
+            assertEquals("/student/for-std/grade/sheet", take(server).path)
+            assertEquals("/student/for-std/grade/sheet/info/654321", take(server).path)
+            assertEquals("/student/for-std/grade/sheet/info/654321?semester=900", take(server).path)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun graduationProgressUsesOnlyAnExplicitCreditRequirement() {
+        MockWebServer().use { server ->
+            server.start()
+            val client = AcademicClient(SchoolCookieJar(), "emulator-test", server.url("/"), allowed = { true })
+            fun program(key: String, value: Int): ProgramSummary {
+                server.enqueue(MockResponse().setBody("""
+                    <script>var model = {"completionSummary":{"passedCredits":20,"inCredits":4,"$key":$value}};</script>
+                """.trimIndent()))
+                return requireNotNull(client.program().programSummary)
+            }
+            assertEquals(0.0, program("failedCredits", 3).requiredCredits, 0.001)
+            assertEquals(160.0, program("requiredCredits", 160).requiredCredits, 0.001)
+        }
+    }
+
+    @Test
+    fun latestGradesFallsBackToMostRecentSemesterWithPublishedGrades() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setBody("""
+                <script>var personId = 123456; var currentSemester = {'id': 901};</script>
+                <select id="allSemesters">
+                  <option value="900">2025-2026-2</option>
+                  <option selected value="901">2026-2027-1</option>
+                </select>
+            """.trimIndent()))
+            server.enqueue(MockResponse().setResponseCode(302)
+                .addHeader("Location", "/student/for-std/grade/sheet/info/654321"))
+            server.enqueue(MockResponse().setBody("<html>grades</html>"))
+            server.enqueue(MockResponse().setBody("""{"semesterId2studentGrades":{}}"""))
+            server.enqueue(MockResponse().setResponseCode(302)
+                .addHeader("Location", "/student/for-std/grade/sheet/info/654321"))
+            server.enqueue(MockResponse().setBody("<html>grades</html>"))
+            server.enqueue(MockResponse().setBody("""
+                {"semesterId2studentGrades":{"900":[{
+                  "courseName":"高等数学","courseCode":"MA101","lessonCode":"01",
+                  "credits":4.0,"gaGrade":"92","gp":4.2,"passed":true,"published":true,
+                  "semesterName":"2025-2026-2"
+                }]}}
+            """.trimIndent()))
+            val client = AcademicClient(SchoolCookieJar(), "emulator-test", server.url("/"), allowed = { true })
+
+            val result = client.latestGrades()
+            assertEquals(900, result.selectedSemesterId)
+            assertEquals(901, result.currentSemesterId)
+            assertEquals(1, result.items.size)
+            assertEquals(4.2, result.weightedGpa ?: 0.0, 0.001)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun freeRoomsOmitsJsonNullFieldsInsteadOfRenderingNullLiterals() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(MockResponse().setBody("""
+                {"roomList":[
+                  {"nameZh":"德经楼204","floor":2,"seatsForLesson":120,"remark":null,
+                   "building":{"nameZh":"德经楼","campus":{"nameZh":"仙林校区"}}},
+                  {"nameZh":"德业楼101","floor":null,"seatsForLesson":0,"remark":"null",
+                   "building":{"nameZh":"德业楼","campus":null}}
+                ]}
+            """.trimIndent()))
+            val client = AcademicClient(SchoolCookieJar(), "emulator-test", server.url("/"), allowed = { true })
+
+            val result = client.freeRooms("2026-12-15", listOf(5, 6), 2)
+            assertEquals(2, result.items.size)
+            assertEquals("仙林校区 · 德经楼 · 2 层", result.items[0].subtitle)
+            assertEquals("", result.items[0].detail)
+            assertEquals("120 座", result.items[0].badge)
+
+            assertEquals("德业楼", result.items[1].subtitle)
+            assertEquals("", result.items[1].detail)
+            assertEquals("", result.items[1].badge)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

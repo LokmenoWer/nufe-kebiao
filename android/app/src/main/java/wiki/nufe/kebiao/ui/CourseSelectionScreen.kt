@@ -25,6 +25,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +49,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -99,63 +101,79 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import wiki.nufe.kebiao.R
 import wiki.nufe.kebiao.data.CourseSelectionClient
 import wiki.nufe.kebiao.data.Hosting
+import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.data.SelectionCatalog
 import wiki.nufe.kebiao.data.SelectionLesson
 import wiki.nufe.kebiao.data.SelectionPlan
 import wiki.nufe.kebiao.data.SelectionTurn
 import wiki.nufe.kebiao.data.VpnClient
+import wiki.nufe.kebiao.data.cleanTurnTitle
+import wiki.nufe.kebiao.data.formatCompactTurnTime
 
 @Composable
 internal fun CourseSelectionScreen(
     onNeedHosting: () -> Unit,
     onOpenVpnSettings: () -> Unit = {},
+    onBack: (() -> Unit)? = null,
+    backLabel: String = "返回",
+    initialTurnId: Int? = null,
+    onInitialTurnConsumed: () -> Unit = {},
     onCreatingChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val hosted = Hosting.state(context).hosted
-    val initialOverview = remember(hosted) {
-        if (hosted) CourseSelectionClient.cachedOverview else {
-            CourseSelectionClient.clearCache()
-            null
-        }
-    }
+    val repo = remember { Repository(context) }
+    val epoch = remember { repo.accountEpoch }
+    val initialOverview = remember { CourseSelectionClient.cachedOverview?.takeIf { it.hosted == hosted } }
+    var overviewReady by remember { mutableStateOf(false) }
+    var serverOverview by remember(hosted) { mutableStateOf(false) }
+    val canPlan = hosted && serverOverview
+    var nowSec by remember { mutableStateOf(System.currentTimeMillis() / 1000.0) }
     var turns by remember { mutableStateOf(initialOverview?.turns.orEmpty()) }
     var plans by remember { mutableStateOf(initialOverview?.plans.orEmpty()) }
     var hasLoaded by remember { mutableStateOf(initialOverview != null) }
     var selectedTurn by remember { mutableStateOf<SelectionTurn?>(null) }
     var catalog by remember { mutableStateOf<SelectionCatalog?>(null) }
+    var activeScope by remember { mutableStateOf<String?>(null) }
+    var knownLessons by remember { mutableStateOf<Map<Int, SelectionLesson>>(emptyMap()) }
     var mode by remember { mutableStateOf("single") }
     var chosen by remember { mutableStateOf<List<Int>>(emptyList()) }
-    var swapOnDrag by remember { mutableStateOf(false) }
-    var draggingId by remember(selectedTurn?.id) { mutableStateOf<Int?>(null) }
-    var dragOffset by remember(selectedTurn?.id) { mutableFloatStateOf(0f) }
-    val choiceHeights = remember(selectedTurn?.id) { mutableStateMapOf<Int, Float>() }
+    var showPrioritySheet by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    var loading by remember { mutableStateOf(false) }
+    var overviewLoading by remember { mutableStateOf(false) }
+    var catalogJob by remember { mutableStateOf<Job?>(null) }
+    var catalogLoading by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshPulse by remember { mutableIntStateOf(0) }
     var confirmRun by remember { mutableStateOf<SelectionPlan?>(null) }
     var confirmCancel by remember { mutableStateOf<SelectionPlan?>(null) }
+    var confirmRemoveLesson by remember { mutableStateOf<SelectionLesson?>(null) }
     var detailLesson by remember { mutableStateOf<SelectionLesson?>(null) }
-    var vpn by remember { mutableStateOf(if (hosted) CourseSelectionClient.cachedVpn else null) }
-    // 「新建计划」是主页上的二级页面：进入时隐藏底部导航，系统返回键回到计划列表。
+    var vpn by remember(hosted) { mutableStateOf<VpnClient.Status?>(null) }
+    // 「选课 / 计划编辑」是二级页面：进入时可通过返回回到批次与计划总览。
     var creating by remember { mutableStateOf(false) }
     var editingPlan by remember { mutableStateOf<SelectionPlan?>(null) }
     var lessonPage by remember { mutableIntStateOf(0) }
     var pageDir by remember { mutableIntStateOf(1) }
 
     fun clearSelection() {
+        catalogJob?.cancel()
+        catalogLoading = false
         selectedTurn = null
         catalog = null
+        activeScope = null
+        knownLessons = emptyMap()
         chosen = emptyList()
+        showPrioritySheet = false
         query = ""
         lessonPage = 0
         detailLesson = null
@@ -168,7 +186,7 @@ internal fun CourseSelectionScreen(
     }
 
     fun handleBack() {
-        if (selectedTurn != null && editingPlan == null) clearSelection() else closeCreator()
+        if (creating) closeCreator() else onBack?.invoke()
     }
 
     BackHandler(enabled = creating) { handleBack() }
@@ -178,68 +196,100 @@ internal fun CourseSelectionScreen(
     LaunchedEffect(hosted, refreshPulse) {
         if (hosted) {
             val fresh = withContext(Dispatchers.IO) { runCatching { VpnClient.status(context) }.getOrNull() }
-            if (fresh != null) {
-                vpn = fresh
-                CourseSelectionClient.cachedVpn = fresh
-            }
+            if (repo.accountEpoch == epoch && fresh != null) vpn = fresh
         }
     }
 
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
 
+    fun setPlans(fresh: List<SelectionPlan>) {
+        if (repo.accountEpoch != epoch) return
+        plans = fresh
+        CourseSelectionClient.updatePlans(repo, epoch, fresh)
+    }
+
     suspend fun loadPlans() {
-        runCatching {
-            val fresh = withContext(Dispatchers.IO) { CourseSelectionClient.plans(context) }
-            plans = fresh
-            CourseSelectionClient.cachedOverview = CourseSelectionClient.Overview(turns, fresh)
+        val fresh = withContext(Dispatchers.IO) {
+            runCatching { CourseSelectionClient.plans(context, epoch) }.getOrNull()
         }
+        if (fresh != null) setPlans(fresh)
     }
 
     suspend fun loadOverview() {
-        if (loading) return
-        loading = true
+        if (overviewLoading) return
+        overviewLoading = true
         error = null
         try {
-            val result = withContext(Dispatchers.IO) { CourseSelectionClient.overview(context) }
+            val result = withContext(Dispatchers.IO) { CourseSelectionClient.overview(context, epoch) }
+            if (repo.accountEpoch != epoch) return
             turns = result.turns
             plans = result.plans
+            serverOverview = result.hosted
             hasLoaded = true
-            CourseSelectionClient.cachedOverview = result
-            if (selectedTurn != null && result.turns.none { it.id == selectedTurn?.id }) {
-                selectedTurn = null
-                catalog = null
+            if (selectedTurn != null && result.turns.none { it.id == selectedTurn?.id && it.studentId == selectedTurn?.studentId }) {
+                closeCreator()
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            error = e.message ?: "读取选课批次失败"
+            error = selectionErrorMessage(e, "读取选课批次失败")
         } finally {
-            loading = false
+            overviewLoading = false
+            overviewReady = true
         }
     }
 
-    fun select(turn: SelectionTurn, initialChoices: List<Int>? = null) {
-        if (selectedTurn?.id == turn.id && initialChoices == null) {
-            clearSelection()
-            return
-        }
-        selectedTurn = turn
-        catalog = null
-        error = null
-        lessonPage = 0
-        val existing = plans.firstOrNull { it.turnId == turn.id && it.status in setOf("scheduled", "failed", "running", "monitoring") }
-        chosen = initialChoices ?: existing?.lessons?.map { it.id }.orEmpty()
-        mode = existing?.mode ?: if (turn.limitCount > 1) "multiple" else "single"
-        scope.launch {
-            loading = true
+    fun loadCatalog(turn: SelectionTurn, scopeKey: String? = null) {
+        catalogJob?.cancel()
+        catalogJob = scope.launch {
+            catalogLoading = true
+            error = null
             try {
-                catalog = withContext(Dispatchers.IO) { CourseSelectionClient.lessons(context, turn) }
+                val loaded = withContext(Dispatchers.IO) {
+                    CourseSelectionClient.lessons(context, epoch, turn, canPlan, scope = scopeKey)
+                }
+                if (repo.accountEpoch == epoch && selectedTurn == turn) {
+                    catalog = loaded
+                    activeScope = loaded.activeScope.ifBlank { scopeKey }
+                    val merged = knownLessons.toMutableMap()
+                    loaded.lessons.forEach { merged[it.id] = it }
+                    knownLessons = merged
+                    lessonPage = 0
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                error = e.message ?: "读取教学班失败"
+                error = selectionErrorMessage(e, "读取教学班失败")
             } finally {
-                loading = false
+                if (selectedTurn == turn && coroutineContext[Job]?.isActive == true) catalogLoading = false
             }
         }
+    }
+
+    fun select(turn: SelectionTurn) {
+        if (saving || (hosted && (!overviewReady || overviewLoading))) return
+        selectedTurn = turn
+        catalog = null
+        activeScope = null
+        error = null
+        lessonPage = 0
+        val existing = plans.firstOrNull {
+            canPlan && it.turnId == turn.id && (it.studentId == null || it.studentId == turn.studentId) && it.status != "cancelled"
+        }
+        editingPlan = existing
+        chosen = existing?.lessons?.map { it.id }.orEmpty()
+        mode = existing?.mode ?: if (turn.limitCount > 1) "multiple" else "single"
+        val seeded = mutableMapOf<Int, SelectionLesson>()
+        existing?.lessons?.forEach { seeded[it.id] = it }
+        knownLessons = seeded
+        creating = true
+        loadCatalog(turn, scopeKey = null)
+    }
+
+    LaunchedEffect(initialTurnId, hasLoaded, turns, overviewReady) {
+        val targetId = initialTurnId ?: return@LaunchedEffect
+        if (!hasLoaded || !overviewReady) return@LaunchedEffect
+        val match = turns.firstOrNull { it.id == targetId }
+        onInitialTurnConsumed()
+        if (match != null) select(match)
     }
 
     fun moveChoiceTo(fromIndex: Int, toIndex: Int) {
@@ -251,31 +301,45 @@ internal fun CourseSelectionScreen(
     }
 
     fun editPlan(plan: SelectionPlan) {
-        val match = turns.firstOrNull { it.id == plan.turnId }
+        val match = turns.firstOrNull { it.id == plan.turnId && (plan.studentId == null || plan.studentId == it.studentId) }
         if (match == null) {
             toast("当前选课批次已关闭或不可编辑")
             return
         }
-        editingPlan = plan
-        creating = true
-        select(match, initialChoices = plan.lessons.map { it.id })
-        mode = plan.mode
+        select(match)
     }
 
     fun save() {
         val turn = selectedTurn ?: return
-        if (chosen.isEmpty() || saving) return
+        if (chosen.isEmpty() || saving || !canPlan) return
+        if (plans.any { it.turnId == turn.id && it.editBlockReason(turn) != null }) return
+        val choices = chosen
+        val saveMode = mode
+        val now = System.currentTimeMillis() / 1000.0
+        val inProgress = turn.startAt > 0.0 && now >= turn.startAt && (turn.endAt <= 0.0 || now <= turn.endAt)
         saving = true
         scope.launch {
             try {
-                val plan = withContext(Dispatchers.IO) { CourseSelectionClient.save(context, turn, chosen, mode) }
-                plans = plans.filterNot { it.id == plan.id || it.turnId == plan.turnId } + plan
-                CourseSelectionClient.cachedOverview = CourseSelectionClient.Overview(turns, plans)
-                toast("抢课计划已启用，服务器会到点自动执行")
+                val saved = withContext(Dispatchers.IO) { CourseSelectionClient.save(context, epoch, turn, choices, saveMode) }
+                setPlans(plans.filterNot { it.id == saved.id || it.turnId == saved.turnId } + saved)
                 closeCreator()
+                if (!inProgress) {
+                    toast("抢课计划已启用，服务器会到点自动执行")
+                    return@launch
+                }
+                // 保存和立即执行是两次独立请求，调度器也可能已经领取了计划。
+                try {
+                    val result = withContext(Dispatchers.IO) { CourseSelectionClient.run(context, epoch, saved) }
+                    setPlans(plans.filterNot { it.id == result.id } + result)
+                    toast("已提交选课请求")
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    toast("计划已保存，立即执行结果未确认，请查看计划状态")
+                    loadPlans()
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                toast(e.message ?: "保存失败")
+                toast(selectionErrorMessage(e, "保存失败"))
             } finally {
                 saving = false
             }
@@ -283,17 +347,30 @@ internal fun CourseSelectionScreen(
     }
 
     LaunchedEffect(hosted, refreshPulse) {
-        if (hosted) loadOverview()
+        if (!hasLoaded && refreshPulse == 0) {
+            val disk = withContext(Dispatchers.IO) { CourseSelectionClient.loadDiskOverview(context, epoch) }
+            if (disk != null && repo.accountEpoch == epoch) {
+                turns = disk.turns
+                plans = disk.plans
+                hasLoaded = true
+            }
+        }
+        loadOverview()
     }
-    LaunchedEffect(hosted) {
-        if (!hosted) return@LaunchedEffect
+    LaunchedEffect(canPlan, saving, overviewLoading) {
         while (true) {
             delay(3000)
-            if (plans.any { it.status in setOf("running", "monitoring") || (it.status == "scheduled" && it.nextAttemptAt != null) }) loadPlans()
+            nowSec = System.currentTimeMillis() / 1000.0
+            if (canPlan && !saving && !overviewLoading && plans.any { it.shouldPoll(nowSec) }) loadPlans()
         }
     }
 
-    val activePlans = plans.filterNot { it.status == "cancelled" }
+    val activePlans = if (canPlan) plans.filterNot { it.status == "cancelled" } else emptyList()
+    val editBlock = selectedTurn?.let { turn ->
+        activePlans.firstOrNull { it.turnId == turn.id }?.editBlockReason(turn)
+            ?: "已结束".takeIf { turn.endAt > 0.0 && nowSec > turn.endAt }
+    }
+    val isRefreshing = overviewLoading || catalogLoading
 
     Box(Modifier.fillMaxSize()) {
         AnimatedContent(
@@ -307,17 +384,12 @@ internal fun CourseSelectionScreen(
             },
             label = "selection-page",
         ) { inCreator ->
-            val showSkeleton = hosted && !hasLoaded && error == null
-            val emptyState = if (inCreator) {
-                hosted && hasLoaded && turns.isEmpty() && error == null
-            } else {
-                hosted && hasLoaded && activePlans.isEmpty() && error == null
-            }
+            val showSkeleton = !hasLoaded && error == null
             Column(
                 Modifier
                     .fillMaxSize()
                     .safeDrawingPadding()
-                    .then(if (emptyState) Modifier else Modifier.verticalScroll(rememberScrollState()))
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = 24.dp),
             ) {
                 if (inCreator) {
@@ -337,16 +409,38 @@ internal fun CourseSelectionScreen(
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            if (editingPlan != null) "修改计划" else "新建计划",
-                            fontSize = 34.sp,
+                            if (editingPlan != null) "调整抢课志愿" else "选择课程",
+                            fontSize = 30.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.5).sp,
                             color = MaterialTheme.colorScheme.onBackground,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(onClick = { refreshPulse++ }, enabled = !loading) { Text(if (loading) "刷新中…" else "刷新") }
+                        TextButton(
+                            onClick = {
+                                val t = selectedTurn
+                                if (t != null) loadCatalog(t, activeScope) else refreshPulse++
+                            },
+                            enabled = !isRefreshing,
+                        ) { Text(if (catalogLoading) "加载中…" else "刷新") }
                     }
                 } else {
+                    if (onBack != null) {
+                        Row(
+                            modifier = Modifier.clickable(onClick = onBack).padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_chevron_right),
+                                contentDescription = backLabel,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = 180f },
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(backLabel, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(
@@ -357,287 +451,537 @@ internal fun CourseSelectionScreen(
                                 color = MaterialTheme.colorScheme.onBackground,
                             )
                             Spacer(Modifier.height(4.dp))
-                            Text("预设志愿，服务器到点直发选课请求。", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                if (turns.any { it.startAt > 0.0 && nowSec >= it.startAt && (it.endAt <= 0.0 || nowSec <= it.endAt) }) {
+                                    "当前有批次正在选课，可直接提交或预设志愿。"
+                                } else {
+                                    "预设志愿，服务器到点直发选课请求。"
+                                },
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
-                        if (hosted) {
-                            TextButton(onClick = { refreshPulse++ }, enabled = !loading) { Text(if (loading) "刷新中…" else "刷新") }
+                        TextButton(onClick = { refreshPulse++ }, enabled = !overviewLoading && !saving) {
+                            Text(if (overviewLoading) "刷新中…" else "刷新")
                         }
                     }
                 }
-                Spacer(Modifier.height(20.dp))
-                if (!hosted) {
-                    SectionCard {
-                        Text("需要开启服务器托管", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(8.dp))
-                        Hint("抢课由服务器在后台执行，需要有效的学校登录态。课表本机优先的使用方式不受影响。")
-                        Spacer(Modifier.height(12.dp))
-                        Button(onClick = onNeedHosting, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-                            Text("前往“我的 → 设置 → 互助与同步”")
-                        }
+                AnimatedVisibility(
+                    visible = overviewLoading || catalogLoading,
+                    enter = fadeIn(tween(140)),
+                    exit = fadeOut(tween(180)),
+                ) {
+                    Column {
+                        Spacer(Modifier.height(10.dp))
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp)
+                                .clip(RoundedCornerShape(50)),
+                        )
                     }
-                    Spacer(Modifier.height(110.dp))
-                    return@Column
                 }
+                Spacer(Modifier.height(18.dp))
                 vpn?.takeUnless { it.active }?.let {
                     VpnShortcut(it, onOpenVpnSettings)
                     Spacer(Modifier.height(12.dp))
                 }
-                error?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                error?.let { errMsg ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.08f),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.28f),
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                errMsg,
+                                color = MaterialTheme.colorScheme.error,
+                                fontSize = 13.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = {
+                                val t = selectedTurn
+                                if (inCreator && t != null) loadCatalog(t, activeScope) else refreshPulse++
+                            }) { Text("重试", fontSize = 12.sp) }
+                        }
+                    }
                     Spacer(Modifier.height(12.dp))
                 }
                 if (showSkeleton) {
-                    SelectionSkeleton()
+                    SelectionHubSkeleton()
                     Spacer(Modifier.height(110.dp))
                     return@Column
                 }
                 if (!inCreator) {
-                    activePlans.forEach { plan ->
-                        SelectionPlanCard(
-                            plan = plan,
-                            onClick = { editPlan(plan) },
-                            onRun = { confirmRun = plan },
-                            onCancel = { confirmCancel = plan },
-                        )
-                        Spacer(Modifier.height(12.dp))
-                    }
-                }
-                if (emptyState) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(bottom = 96.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                    // 1. 当前选课批次区（主页一眼可见是否有可选课程）
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Surface(
-                            modifier = Modifier.size(64.dp),
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
-                        ) {
-                            Column(
-                                Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.Center,
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_nav_flash),
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(28.dp),
-                                )
+                        Text(
+                            "当前选课批次",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (turns.isNotEmpty()) {
+                            val anyOpenNow = turns.any { it.startAt > 0.0 && nowSec >= it.startAt && (it.endAt <= 0.0 || nowSec <= it.endAt) }
+                            Tag("${turns.size} 个批次", if (anyOpenNow) SuccessGreen else MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    if (turns.isEmpty()) {
+                        SectionCard {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("暂无开放的选课批次", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                    Spacer(Modifier.height(3.dp))
+                                    Hint("学校暂未开放或当前没有对你可见的选课批次，开放后将在此直接显示。")
+                                }
+                                TextButton(onClick = { refreshPulse++ }, enabled = !overviewLoading && !saving) {
+                                    Text("刷新", fontSize = 12.sp)
+                                }
                             }
                         }
-                        Spacer(Modifier.height(16.dp))
-                        Text(if (inCreator) "暂无可选批次" else "还没有抢课计划", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            if (inCreator) "学校暂未开放或当前没有对你可见的选课批次。\n开放后点击下方按钮或右上角“刷新”即可设置志愿。"
-                            else "点击右下角“+新建计划”，选择批次并设置志愿。",
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(Modifier.height(18.dp))
-                        if (inCreator) {
-                            Button(
-                                onClick = { refreshPulse++ },
-                                enabled = !loading,
-                                shape = RoundedCornerShape(16.dp),
-                            ) { Text(if (loading) "刷新中…" else "立即刷新") }
-                        }
-                    }
-                    return@Column
-                }
-                if (!inCreator) {
-                    Spacer(Modifier.height(110.dp))
-                    return@Column
-                }
-                AnimatedContent(
-                    targetState = selectedTurn?.id,
-                    transitionSpec = {
-                        (slideInVertically(tween(360, easing = QuadraticEaseInOut)) { if (targetState != null) it / 4 else -it / 4 } +
-                            fadeIn(tween(180))) togetherWith
-                            (slideOutVertically(tween(280, easing = QuadraticEaseInOut)) { if (targetState != null) -it / 4 else it / 4 } +
-                                fadeOut(tween(140)))
-                    },
-                    label = "turn-picker",
-                ) { activeTurnId ->
-                    val visibleTurns = activeTurnId?.let { id -> turns.filter { it.id == id } } ?: turns
-                    Column {
-                        visibleTurns.forEach { turn ->
-                            val active = activeTurnId == turn.id
+                    } else {
+                        turns.forEach { turn ->
+                            val existing = activePlans.firstOrNull { it.turnId == turn.id }
+                            var showRules by remember(turn.id) { mutableStateOf(false) }
+                            val inProgress = turn.startAt > 0.0 && nowSec >= turn.startAt && (turn.endAt <= 0.0 || nowSec <= turn.endAt)
+                            val statusLabel = when {
+                                turn.endAt > 0.0 && nowSec > turn.endAt -> "已结束"
+                                inProgress -> "进行中"
+                                else -> "即将开始"
+                            }
+                            val statusColor = when (statusLabel) {
+                                "进行中" -> SuccessGreen
+                                "已结束" -> MaterialTheme.colorScheme.onSurfaceVariant
+                                else -> MaterialTheme.colorScheme.primary
+                            }
                             Surface(
-                                modifier = Modifier.fillMaxWidth().clickable { select(turn) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .clickable { select(turn) },
                                 shape = RoundedCornerShape(22.dp),
-                                color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
+                                color = MaterialTheme.colorScheme.surface,
                                 border = androidx.compose.foundation.BorderStroke(
                                     1.dp,
-                                    if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
+                                    if (existing != null) SuccessGreen.copy(alpha = 0.55f)
+                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
                                 ),
                             ) {
                                 Column(Modifier.padding(18.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Tag(statusLabel, statusColor)
+                                        Spacer(Modifier.weight(1f))
+                                        Text(
+                                            when {
+                                                existing != null -> "已设志愿"
+                                                inProgress -> "立即选课"
+                                                else -> "去选课"
+                                            },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (inProgress && existing == null) SuccessGreen else MaterialTheme.colorScheme.primary,
+                                        )
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_chevron_right),
+                                            contentDescription = null,
+                                            tint = if (inProgress && existing == null) SuccessGreen else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    Spacer(Modifier.height(10.dp))
                                     Text(
-                                        turn.name,
+                                        cleanTurnTitle(turn.name),
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Spacer(Modifier.height(5.dp))
-                                    Hint(if (turn.startText.isNotEmpty()) turn.startText else selectionTime(turn.startAt))
-                                    if (turn.rules.isNotEmpty()) {
-                                        Spacer(Modifier.height(3.dp))
-                                        Hint(turn.rules.joinToString("；"))
-                                    }
-                                }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                        }
-                    }
-                }
-                if (loading) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                        CircularProgressIndicator()
-                    }
-                    Spacer(Modifier.height(12.dp))
-                }
-                AnimatedVisibility(
-                    visible = catalog != null,
-                    enter = fadeIn(tween(340, easing = QuadraticEaseInOut)),
-                    exit = fadeOut(tween(220, easing = QuadraticEaseInOut)),
-                ) {
-                    catalog?.let { data ->
-                        Column {
-                            Spacer(Modifier.height(4.dp))
-                            SectionCard {
-                                val existing = plans.firstOrNull { it.turnId == data.turn.id && it.status in setOf("running", "monitoring", "success") }
-                                Text("设置志愿顺序", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                                Spacer(Modifier.height(10.dp))
-                                SelectionModeSwitch(mode = mode, enabled = existing == null, onModeChange = { mode = it })
-                                Spacer(Modifier.height(8.dp))
-                                Hint(if (mode == "multiple") {
-                                    "本批次限选 ${data.turn.limitCount} 门 · 按序提交抢课，最多十项，长按调整。"
-                                } else {
-                                    "按序提交抢课，最多十项，长按调整。"
-                                })
-                                Spacer(Modifier.height(12.dp))
-                                PriorityChoicesList(
-                                    chosen = chosen,
-                                    editable = existing == null,
-                                    resolveLesson = { id ->
-                                        data.lessons.firstOrNull { it.id == id }
-                                            ?: plans.flatMap { it.lessons }.firstOrNull { it.id == id }
-                                    },
-                                    onInspect = { detailLesson = it },
-                                    onMoveTo = ::moveChoiceTo,
-                                    onRemove = { id -> chosen = chosen.filterNot { it == id } },
-                                )
-                                Button(
-                                    onClick = ::save,
-                                    enabled = chosen.isNotEmpty() && !saving && existing == null,
-                                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                                    shape = RoundedCornerShape(16.dp),
-                                ) {
-                                    Text(
-                                        when {
-                                            saving -> "正在验证并保存…"
-                                            existing != null -> "计划正在执行或已完成，不可修改"
-                                            editingPlan != null -> "重新提交抢课计划"
-                                            else -> "保存并启用抢课"
-                                        },
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(14.dp))
-                            OutlinedTextField(
-                                value = query,
-                                onValueChange = {
-                                    query = it
-                                    lessonPage = 0
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                label = { Text("搜索课程、教师、上课时间") },
-                                shape = RoundedCornerShape(16.dp),
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            val filtered = data.lessons.filter { lesson ->
-                                query.isBlank() || listOf(lesson.name, lesson.courseName, lesson.code, lesson.time, lesson.teachers.joinToString(" "))
-                                    .joinToString(" ").contains(query.trim(), ignoreCase = true)
-                            }
-                            if (filtered.isEmpty()) {
-                                Hint("没有匹配的教学班")
-                            } else {
-                                val pageSize = 10
-                                val totalPages = ((filtered.size + pageSize - 1) / pageSize).coerceAtLeast(1)
-                                val currentPage = lessonPage.coerceIn(0, totalPages - 1)
-                                if (filtered.size > pageSize) {
-                                    LessonPagerBar(
-                                        currentPage = currentPage,
-                                        totalPages = totalPages,
-                                        totalItems = filtered.size,
-                                        onSelect = { next ->
-                                            pageDir = if (next > currentPage) 1 else -1
-                                            lessonPage = next
-                                        },
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     Spacer(Modifier.height(6.dp))
-                                }
-                                AnimatedContent(
-                                    targetState = currentPage,
-                                    transitionSpec = {
-                                        (slideInHorizontally(
-                                            animationSpec = tween(360, easing = QuadraticEaseInOut),
-                                            initialOffsetX = { it * pageDir },
-                                        ) + fadeIn(tween(160))) togetherWith
-                                            (slideOutHorizontally(
-                                                animationSpec = tween(300, easing = QuadraticEaseInOut),
-                                                targetOffsetX = { -it * pageDir },
-                                            ) + fadeOut(tween(140)))
-                                    },
-                                    label = "lesson-page",
-                                ) { targetPage ->
-                                    val pageItems = filtered.drop(targetPage * pageSize).take(pageSize)
-                                    Column {
-                                        pageItems.forEach { lesson ->
-                                            SelectionLessonRow(
-                                                lesson = lesson,
-                                                rank = chosen.indexOf(lesson.id).let { if (it < 0) null else it + 1 },
-                                                canAdd = chosen.size < 10,
-                                                onClick = { detailLesson = lesson },
-                                                onAdd = { if (!chosen.contains(lesson.id) && chosen.size < 10) chosen = chosen + lesson.id },
-                                            )
-                                            Spacer(Modifier.height(8.dp))
+                                    Hint(
+                                        "${formatCompactTurnTime(turn.startAt, turn.endAt, turn.startText, nowSec)} · 限选 ${turn.limitCount} 门",
+                                    )
+                                    if (turn.rules.isNotEmpty()) {
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            if (showRules) "收起规则 ▴" else "查看选课规则 ▾",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { showRules = !showRules }
+                                                .padding(vertical = 2.dp),
+                                        )
+                                        if (showRules) {
+                                            Spacer(Modifier.height(4.dp))
+                                            Hint(turn.rules.joinToString("\n") { "• $it" })
                                         }
                                     }
                                 }
                             }
-                            if (data.truncated) Hint("课程较多，目前只显示前 500 个教学班，请使用搜索缩小范围。")
+                            Spacer(Modifier.height(10.dp))
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    // 2. 我的抢课计划区
+                    Text(
+                        "我的抢课计划",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                    if (!hosted) {
+                        SectionCard {
+                            Text("开启服务器托管以启用自动代抢", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(6.dp))
+                            Hint("当前已可直接查看选课批次与可选课程；如需预设志愿由服务器到点自动代抢，请先开启服务器托管。")
+                            Spacer(Modifier.height(12.dp))
+                            Button(
+                                onClick = onNeedHosting,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                            ) { Text("前往“我的 → 设置 → 互助与同步”") }
+                        }
+                    } else if (!canPlan) {
+                        SectionCard {
+                            Hint(if (overviewLoading) "正在加载服务器计划…" else "暂未获取服务器计划，目前仅可本机浏览，请刷新后再编辑。")
+                        }
+                    } else if (activePlans.isEmpty()) {
+                        SectionCard {
+                            Hint(
+                                if (turns.isNotEmpty()) "还没有已保存的计划，点击上方选课批次即可预设志愿。"
+                                else "当前没有正在进行或待执行的抢课计划。",
+                            )
+                        }
+                    } else {
+                        activePlans.forEach { plan ->
+                            SelectionPlanCard(
+                                plan = plan,
+                                now = nowSec,
+                                enabled = !saving && !overviewLoading,
+                                onClick = { editPlan(plan) },
+                                onRun = { confirmRun = plan },
+                                onCancel = { confirmCancel = plan },
+                            )
+                            Spacer(Modifier.height(12.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(110.dp))
+                    return@Column
+                }
+
+                // 二级选课页（方案 A：批次摘要 + 分类 Tab + 搜索 + 教学班列表，底部悬浮志愿栏）
+                val currentTurn = selectedTurn
+                if (currentTurn == null) {
+                    turns.forEach { turn ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).clickable { select(turn) },
+                            shape = RoundedCornerShape(22.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
+                        ) {
+                            Column(Modifier.padding(18.dp)) {
+                                Text(turn.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(4.dp))
+                                Hint(if (turn.startText.isNotEmpty()) turn.startText else selectionTime(turn.startAt))
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    Spacer(Modifier.height(40.dp))
+                    return@Column
+                }
+
+                // 批次摘要条
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                cleanTurnTitle(currentTurn.name),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Hint(
+                                "${formatCompactTurnTime(currentTurn.startAt, currentTurn.endAt, currentTurn.startText, nowSec)} · 限选 ${currentTurn.limitCount} 门",
+                            )
+                        }
+                        if (turns.size > 1) {
+                            TextButton(onClick = { closeCreator() }) { Text("换批次", fontSize = 12.sp) }
                         }
                     }
                 }
-                Spacer(Modifier.height(36.dp))
+                Spacer(Modifier.height(12.dp))
+
+                // 课程分类 Tab（对接后端 scope/tabs）
+                val availableTabs = catalog?.tabs.orEmpty()
+                val showDefaultScope = activeScope == "default" ||
+                    availableTabs.count { it.id in setOf("plan", "public", "retake") } > 1
+                if (availableTabs.size > 1) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val renderedTabs = buildList {
+                            if (showDefaultScope) add(wiki.nufe.kebiao.data.SelectionTab("default", "默认"))
+                            addAll(availableTabs)
+                        }
+                        val effectiveScope = activeScope?.takeIf { s -> renderedTabs.any { it.id == s } }
+                            ?: renderedTabs.firstOrNull()?.id
+                        renderedTabs.forEach { tabItem ->
+                            val selected = effectiveScope == tabItem.id
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable(enabled = !catalogLoading && !selected) {
+                                        loadCatalog(currentTurn, tabItem.id)
+                                    },
+                                shape = RoundedCornerShape(50),
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+                                ),
+                            ) {
+                                Text(
+                                    tabItem.label,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = {
+                        query = it
+                        lessonPage = 0
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("搜索课程、教师、上课时间") },
+                    shape = RoundedCornerShape(16.dp),
+                )
+                Spacer(Modifier.height(12.dp))
+
+                if (catalogLoading) {
+                    LessonListSkeleton()
+                } else {
+                    val data = catalog
+                    if (data != null) {
+                        val filtered = data.lessons.filter { lesson ->
+                            query.isBlank() || listOf(lesson.name, lesson.courseName, lesson.code, lesson.time, lesson.teachers.joinToString(" "))
+                                .joinToString(" ").contains(query.trim(), ignoreCase = true)
+                        }
+                        if (filtered.isEmpty()) {
+                            SectionCard {
+                                Hint("没有匹配的教学班")
+                            }
+                        } else {
+                            val pageSize = 10
+                            val totalPages = ((filtered.size + pageSize - 1) / pageSize).coerceAtLeast(1)
+                            val currentPage = lessonPage.coerceIn(0, totalPages - 1)
+                            if (filtered.size > pageSize) {
+                                LessonPagerBar(
+                                    currentPage = currentPage,
+                                    totalPages = totalPages,
+                                    totalItems = filtered.size,
+                                    onSelect = { next ->
+                                        pageDir = if (next > currentPage) 1 else -1
+                                        lessonPage = next
+                                    },
+                                )
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            AnimatedContent(
+                                targetState = currentPage,
+                                transitionSpec = {
+                                    (slideInHorizontally(
+                                        animationSpec = tween(360, easing = QuadraticEaseInOut),
+                                        initialOffsetX = { it * pageDir },
+                                    ) + fadeIn(tween(160))) togetherWith
+                                        (slideOutHorizontally(
+                                            animationSpec = tween(300, easing = QuadraticEaseInOut),
+                                            targetOffsetX = { -it * pageDir },
+                                        ) + fadeOut(tween(140)))
+                                },
+                                label = "lesson-page",
+                            ) { targetPage ->
+                                val pageItems = filtered.drop(targetPage * pageSize).take(pageSize)
+                                Column {
+                                    pageItems.forEach { lesson ->
+                                        SelectionLessonRow(
+                                            lesson = lesson,
+                                            rank = chosen.indexOf(lesson.id).let { if (it < 0) null else it + 1 },
+                                            canAdd = canPlan && !saving && editBlock == null && chosen.size < 10,
+                                            allowAdd = canPlan,
+                                            onClick = { detailLesson = lesson },
+                                            onAdd = {
+                                                if (!chosen.contains(lesson.id) && chosen.size < 10) {
+                                                    chosen = chosen + lesson.id
+                                                    knownLessons = knownLessons + (lesson.id to lesson)
+                                                }
+                                            },
+                                            onRequestRemove = { if (editBlock == null && !saving) confirmRemoveLesson = lesson },
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                    }
+                                }
+                            }
+                        }
+                        if (data.truncated) Hint("仅展示已加载的 ${data.lessons.size} 个教学班，搜索范围限于已加载课程。")
+                    }
+                }
+                Spacer(Modifier.height(110.dp))
             }
         }
+
+        // 底部悬浮志愿栏（仅在二级选课页且已选定批次时展示）
+        val activeTurn = selectedTurn
         AnimatedVisibility(
-            visible = hosted && !creating,
+            visible = creating && activeTurn != null,
             modifier = Modifier
-                .align(Alignment.BottomEnd)
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(end = 24.dp, bottom = 92.dp),
-            enter = fadeIn(tween(260)) + scaleIn(tween(320, easing = QuadraticEaseInOut), initialScale = 0.92f),
-            exit = fadeOut(tween(180)) + scaleOut(tween(220, easing = QuadraticEaseInOut), targetScale = 0.92f),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            enter = fadeIn(tween(220)) + slideInVertically(tween(260)) { it / 2 },
+            exit = fadeOut(tween(160)),
         ) {
-            Button(
-                onClick = {
-                    creating = true
-                    if (!loading) refreshPulse++
-                },
-                modifier = Modifier.height(48.dp),
-                shape = RoundedCornerShape(16.dp),
-            ) { Text("+ 新建计划", fontSize = 14.sp, fontWeight = FontWeight.Medium) }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 10.dp,
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+            ) {
+                if (!canPlan) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("当前为浏览模式", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(if (hosted) "服务器计划未加载，请返回刷新" else "开启托管后可保存志愿自动代抢", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        if (!hosted) Button(onClick = onNeedHosting, shape = RoundedCornerShape(14.dp)) {
+                            Text("开启托管", fontSize = 13.sp)
+                        }
+                    }
+                } else Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showPrioritySheet = true }
+                            .padding(vertical = 4.dp, horizontal = 4.dp),
+                    ) {
+                        Text(
+                            "已选 ${chosen.size} 门 · 调整志愿 ›",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            if (mode == "multiple") "多门志愿（限选 ${activeTurn?.limitCount ?: 1} 门）" else "单门志愿",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    val activeInProgress = activeTurn != null &&
+                        activeTurn.startAt > 0.0 && nowSec >= activeTurn.startAt &&
+                        (activeTurn.endAt <= 0.0 || nowSec <= activeTurn.endAt)
+                    Button(
+                        onClick = ::save,
+                        enabled = chosen.isNotEmpty() && !saving && editBlock == null,
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text(
+                            when {
+                                saving -> if (activeInProgress) "提交中…" else "保存中…"
+                                editBlock != null -> editBlock
+                                activeInProgress -> "保存并立即选课"
+                                editingPlan != null -> "重新提交"
+                                else -> "保存并预约"
+                            },
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPrioritySheet && selectedTurn != null) {
+        val turn = selectedTurn!!
+        PopupCard(onDismissRequest = { showPrioritySheet = false }) {
+            Text("志愿顺序", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            SelectionModeSwitch(mode = mode, enabled = editBlock == null && !saving, onModeChange = { mode = it })
+            Spacer(Modifier.height(8.dp))
+            Hint(
+                if (mode == "multiple") "本批次限选 ${turn.limitCount} 门 · 按序提交抢课，最多十项，长按调整。"
+                else "按序提交抢课，最多十项，长按调整。",
+            )
+            Spacer(Modifier.height(10.dp))
+            if (chosen.isEmpty()) {
+                Hint("还没有加入任何志愿，返回列表点击「+ 加入」即可。")
+            } else {
+                PriorityChoicesList(
+                    chosen = chosen,
+                    editable = editBlock == null && !saving,
+                    resolveLesson = { id ->
+                        knownLessons[id]
+                            ?: catalog?.lessons?.firstOrNull { it.id == id }
+                            ?: plans.flatMap { it.lessons }.firstOrNull { it.id == id }
+                    },
+                    onInspect = { detailLesson = it },
+                    onMoveTo = ::moveChoiceTo,
+                    onRemove = { id -> chosen = chosen.filterNot { it == id } },
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { showPrioritySheet = false }) { Text("完成") }
+            }
         }
     }
 
@@ -646,7 +990,9 @@ internal fun CourseSelectionScreen(
             onDismissRequest = { confirmRun = null },
             title = { Text("立即提交选课请求？") },
             text = {
-                Text(if (plan.mode == "multiple") {
+                Text(if (plan.autoDrop) {
+                    "这个计划已开启自动退选。第一志愿出现空位时，服务器会先退掉已选的备选课，再尝试第一志愿。退选后可能两门都选不上。确认立即执行？"
+                } else if (plan.mode == "multiple") {
                     "将按 1–${plan.lessons.size} 志愿顺序尝试，达到本批次限选 ${plan.limitCount ?: plan.targetCount} 门即完成；已选中的志愿会保留。"
                 } else {
                     "将从第一志愿“${plan.lessons.firstOrNull()?.name ?: "未设置"}”开始直接提交；未选中时按顺序尝试后续志愿。"
@@ -655,15 +1001,18 @@ internal fun CourseSelectionScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmRun = null
+                    saving = true
                     scope.launch {
                         try {
-                            val result = withContext(Dispatchers.IO) { CourseSelectionClient.run(context, plan) }
-                            plans = plans.filterNot { it.id == result.id } + result
-                            CourseSelectionClient.cachedOverview = CourseSelectionClient.Overview(turns, plans)
+                            val result = withContext(Dispatchers.IO) { CourseSelectionClient.run(context, epoch, plan) }
+                            setPlans(plans.filterNot { it.id == result.id } + result)
                             toast("已开始提交选课请求")
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
-                            toast(e.message ?: "执行失败")
+                            toast(selectionErrorMessage(e, "执行失败"))
+                            loadPlans()
+                        } finally {
+                            saving = false
                         }
                     }
                 }) { Text("立即抢课") }
@@ -679,15 +1028,18 @@ internal fun CourseSelectionScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmCancel = null
+                    saving = true
                     scope.launch {
                         try {
-                            withContext(Dispatchers.IO) { CourseSelectionClient.cancel(context, plan) }
-                            plans = plans.filterNot { it.id == plan.id }
-                            CourseSelectionClient.cachedOverview = CourseSelectionClient.Overview(turns, plans)
+                            withContext(Dispatchers.IO) { CourseSelectionClient.cancel(context, epoch, plan) }
+                            setPlans(plans.filterNot { it.id == plan.id })
                             if (selectedTurn?.id == plan.turnId) chosen = emptyList()
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
-                            toast(e.message ?: "取消失败")
+                            toast(selectionErrorMessage(e, "取消失败"))
+                            loadPlans()
+                        } finally {
+                            saving = false
                         }
                     }
                 }) { Text("取消计划") }
@@ -698,6 +1050,22 @@ internal fun CourseSelectionScreen(
     detailLesson?.let { lesson ->
         val rank = chosen.indexOf(lesson.id).let { if (it < 0) null else it + 1 }
         SelectionLessonDetailDialog(lesson = lesson, rank = rank, onDismiss = { detailLesson = null })
+    }
+    confirmRemoveLesson?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmRemoveLesson = null },
+            title = { Text("移除志愿") },
+            text = { Text("确认将「${target.displayTitle}」从志愿列表中移除吗？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    chosen = chosen.filterNot { it == target.id }
+                    confirmRemoveLesson = null
+                }) { Text("移除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveLesson = null }) { Text("取消") }
+            },
+        )
     }
 }
 
@@ -844,7 +1212,7 @@ private fun PriorityChoicesList(
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    lesson.name,
+                                    lesson.displayTitle,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
@@ -1013,7 +1381,7 @@ private fun LessonPagerBar(
 }
 
 @Composable
-private fun SelectionSkeleton() {
+private fun SelectionHubSkeleton() {
     val transition = rememberInfiniteTransition(label = "selection-skeleton")
     val pulse by transition.animateFloat(
         initialValue = 0.35f,
@@ -1033,19 +1401,48 @@ private fun SelectionSkeleton() {
             Box(Modifier.fillMaxWidth(0.55f).height(12.dp).background(barColor, RoundedCornerShape(8.dp)))
             Spacer(Modifier.height(12.dp))
             Box(Modifier.fillMaxWidth(0.85f).height(13.dp).background(barColor, RoundedCornerShape(8.dp)))
-            Spacer(Modifier.height(6.dp))
-            Box(Modifier.fillMaxWidth(0.7f).height(13.dp).background(barColor, RoundedCornerShape(8.dp)))
         }
-        if (idx == 0) Spacer(Modifier.height(12.dp))
+        if (idx == 0) Spacer(Modifier.height(14.dp))
     }
-    Spacer(Modifier.height(18.dp))
-    Text(
-        "加载中…",
-        fontSize = 13.sp,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth(),
+}
+
+@Composable
+private fun LessonListSkeleton() {
+    val transition = rememberInfiniteTransition(label = "lesson-skeleton")
+    val pulse by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.75f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "lesson-skeleton-pulse",
     )
+    val barColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f * pulse)
+    Text(
+        "正在读取可选教学班…",
+        fontSize = 12.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(bottom = 8.dp),
+    )
+    repeat(3) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+        ) {
+            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Box(Modifier.fillMaxWidth(0.52f).height(15.dp).background(barColor, RoundedCornerShape(6.dp)))
+                    Spacer(Modifier.height(8.dp))
+                    Box(Modifier.fillMaxWidth(0.78f).height(11.dp).background(barColor, RoundedCornerShape(6.dp)))
+                    Spacer(Modifier.height(6.dp))
+                    Box(Modifier.fillMaxWidth(0.42f).height(11.dp).background(barColor, RoundedCornerShape(6.dp)))
+                }
+                Spacer(Modifier.width(12.dp))
+                Box(Modifier.width(56.dp).height(28.dp).background(barColor, RoundedCornerShape(50)))
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
 }
 
 @Composable
@@ -1121,34 +1518,55 @@ private fun VpnShortcut(vpn: VpnClient.Status, onOpen: () -> Unit) {
 @Composable
 private fun SelectionPlanCard(
     plan: SelectionPlan,
+    now: Double,
+    enabled: Boolean,
     onClick: () -> Unit,
     onRun: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    val now = System.currentTimeMillis() / 1000.0
-    val canRun = plan.status in setOf("scheduled", "failed") && plan.startAt <= now && now <= plan.endAt
+    val inProgress = plan.startAt > 0.0 && plan.startAt <= now && (plan.endAt <= 0.0 || now <= plan.endAt)
+    val canRun = enabled && plan.status in setOf("scheduled", "failed") && inProgress
     val selectedIds = plan.selectedLessonIds.toSet() + listOfNotNull(plan.selectedLessonId)
     val status = when {
         plan.mode == "multiple" && selectedIds.isNotEmpty() && plan.status in setOf("scheduled", "running") ->
             "已选 ${selectedIds.size} / ${plan.limitCount ?: plan.targetCount} 门 · 继续"
         plan.status == "failed" && selectedIds.isNotEmpty() -> "部分选中"
         plan.status == "scheduled" && plan.nextAttemptAt != null -> "等待自动重试"
+        plan.status == "scheduled" && inProgress -> "待提交"
         else -> selectionStatus(plan.status)
+    }
+    val statusColor = when {
+        plan.status == "failed" || (plan.status == "scheduled" && inProgress) -> WarmOrange
+        plan.status in setOf("success", "running", "monitoring") -> SuccessGreen
+        else -> MaterialTheme.colorScheme.primary
     }
     SectionCard(
         modifier = Modifier
             .clip(RoundedCornerShape(26.dp))
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(plan.turnName, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Tag(
-                status,
-                if (plan.status == "failed") WarmOrange else MaterialTheme.colorScheme.primary,
+            Text(
+                cleanTurnTitle(plan.turnName),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
+            Spacer(Modifier.width(8.dp))
+            Tag(status, statusColor)
         }
         Spacer(Modifier.height(5.dp))
-        Hint("${selectionTime(plan.startAt)} 开始 · 第 ${plan.attempts} 次执行")
+        Hint(
+            if (inProgress) "选课进行中 · 第 ${plan.attempts} 次执行"
+            else "${formatCompactTurnTime(plan.startAt, plan.endAt, "", now)} · 第 ${plan.attempts} 次执行",
+        )
+        if (plan.autoDrop) {
+            Text("已开启自动退选备选课", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+        } else if (plan.monitorFirst) {
+            Hint("已开启第一志愿监控")
+        }
         plan.nextAttemptAt?.let {
             Spacer(Modifier.height(4.dp))
             Text("将于 ${selectionTime(it)} 自动重试，无需保持 App 在线", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
@@ -1156,7 +1574,7 @@ private fun SelectionPlanCard(
         Spacer(Modifier.height(7.dp))
         plan.lessons.forEachIndexed { index, lesson ->
             Text(
-                "${index + 1}. ${lesson.name}" + if (lesson.id in selectedIds) "（已选中）" else "",
+                "${index + 1}. ${lesson.displayTitle}" + if (lesson.id in selectedIds) "（已选中）" else "",
                 fontSize = 12.sp,
                 color = if (lesson.id in selectedIds) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1171,12 +1589,20 @@ private fun SelectionPlanCard(
         }
         if (plan.status in setOf("scheduled", "failed", "monitoring")) {
             Spacer(Modifier.height(8.dp))
-            Row {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 if (plan.status in setOf("scheduled", "failed")) {
-                    TextButton(onClick = onRun, enabled = canRun) { Text(if (plan.status == "failed") "重试" else "立即抢课") }
+                    if (inProgress) {
+                        Button(
+                            onClick = onRun,
+                            enabled = canRun,
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text(if (plan.status == "failed") "重试" else "立即选课", fontSize = 12.sp) }
+                    } else {
+                        TextButton(onClick = onRun, enabled = canRun) { Text(if (plan.status == "failed") "重试" else "立即抢课") }
+                    }
                     Spacer(Modifier.width(8.dp))
                 }
-                TextButton(onClick = onCancel) { Text("取消计划") }
+                TextButton(onClick = onCancel, enabled = enabled) { Text("取消计划") }
             }
         }
     }
@@ -1187,41 +1613,92 @@ private fun SelectionLessonRow(
     lesson: SelectionLesson,
     rank: Int?,
     canAdd: Boolean,
+    allowAdd: Boolean = true,
     onClick: () -> Unit,
     onAdd: () -> Unit,
+    onRequestRemove: () -> Unit,
 ) {
+    val full = lesson.selectedCount != null && lesson.limitCount != null && lesson.selectedCount >= lesson.limitCount
     Surface(
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            if (rank != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+        ),
     ) {
         Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(lesson.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                Text("${lesson.code} · ${lesson.courseName}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(lesson.displayTitle, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                if (lesson.displaySubtitle.isNotEmpty()) {
+                    Text(lesson.displaySubtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 Spacer(Modifier.height(3.dp))
                 Text(
                     "${lesson.teachers.joinToString("、").ifEmpty { "教师待定" }} · ${lesson.time.ifEmpty { "时间待定" }}",
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    lesson.campus + (lesson.limitCount?.let { " · 容量 $it" } ?: ""),
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (lesson.campus.isNotEmpty()) {
+                        Text(lesson.campus, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    val countText = when {
+                        lesson.selectedCount != null && lesson.limitCount != null ->
+                            "已选 ${lesson.selectedCount}/${lesson.limitCount}${if (full) " · 已满" else ""}"
+                        lesson.limitCount != null -> "容量 ${lesson.limitCount}"
+                        else -> null
+                    }
+                    if (countText != null) {
+                        Text(
+                            countText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (full) WarmOrange else SuccessGreen,
+                        )
+                    }
+                }
             }
             Spacer(Modifier.width(8.dp))
-            TextButton(onClick = onAdd, enabled = !lesson.selected && rank == null && canAdd) {
-                Text(when {
-                    lesson.selected -> "教务已选"
-                    rank != null -> "第 $rank 志愿"
-                    else -> "加入志愿"
-                }, fontSize = 12.sp)
+            when {
+                lesson.selected -> Tag("已选", SuccessGreen)
+                rank != null -> Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable(onClick = onRequestRemove),
+                ) {
+                    Tag("第 $rank 志愿 ×", MaterialTheme.colorScheme.primary)
+                }
+                full -> Tag("已满", WarmOrange)
+                !allowAdd -> Tag("可选", SuccessGreen)
+                else -> TextButton(onClick = onAdd, enabled = canAdd) {
+                    Text("+ 加入", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
+}
+
+private fun selectionErrorMessage(e: Exception, fallback: String): String = when (e) {
+    is CourseSelectionClient.SelectionRejected -> e.message?.takeIf { it.isNotBlank() } ?: fallback
+    is java.net.SocketTimeoutException,
+    is java.net.ConnectException,
+    -> "暂时无法连接学校教务系统，请检查校园网或本机 VPN 后重试"
+    is java.net.UnknownHostException -> "无法解析服务器地址，请检查网络连接后重试"
+    is java.io.IOException -> {
+        val msg = e.message?.trim().orEmpty()
+        if (msg.isBlank() ||
+            msg.contains("failed to connect", ignoreCase = true) ||
+            msg.contains("timeout", ignoreCase = true) ||
+            msg.contains("unable to resolve", ignoreCase = true)
+        ) {
+            "网络连接失败，请检查校园网或本机 VPN 后重试"
+        } else msg
+    }
+    else -> e.message?.takeIf { it.isNotBlank() } ?: fallback
 }
 
 private fun selectionStatus(status: String) = when (status) {
@@ -1249,7 +1726,7 @@ private fun SelectionLessonDetailDialog(lesson: SelectionLesson, rank: Int?, onD
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                lesson.name,
+                lesson.displayTitle,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
@@ -1273,7 +1750,14 @@ private fun SelectionLessonDetailDialog(lesson: SelectionLesson, rank: Int?, onD
         SelectionDetailLine("时间", lesson.time.ifEmpty { "时间待定" })
         SelectionDetailLine("教师", lesson.teachers.joinToString("、").ifEmpty { "教师待定" })
         if (lesson.campus.isNotEmpty()) SelectionDetailLine("校区", lesson.campus)
-        SelectionDetailLine("容量", lesson.limitCount?.toString() ?: "不限")
+        SelectionDetailLine(
+            "容量",
+            when {
+                lesson.selectedCount != null && lesson.limitCount != null -> "已选 ${lesson.selectedCount} / ${lesson.limitCount}"
+                lesson.limitCount != null -> lesson.limitCount.toString()
+                else -> "不限"
+            },
+        )
         Spacer(Modifier.height(10.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(

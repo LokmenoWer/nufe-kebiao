@@ -28,8 +28,11 @@ class AcademicModulePickerTest {
 
         compose.onNodeWithText("选择功能").performClick()
         compose.onNodeWithText("学籍").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("成绩").performClick()
-        assertEquals(AcademicModule.Grades, selected)
+        compose.onNodeWithText("抢课").performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(AcademicModule.CourseSelection, selected) }
+        compose.onNodeWithText("选择功能").performClick()
+        compose.onNodeWithText("成绩").performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(AcademicModule.Grades, selected) }
     }
 
     @Test

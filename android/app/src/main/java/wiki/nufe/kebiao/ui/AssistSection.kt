@@ -41,7 +41,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import wiki.nufe.kebiao.assist.AssistWorker
 import wiki.nufe.kebiao.assist.Community
-import wiki.nufe.kebiao.data.CasSessionManager
 import wiki.nufe.kebiao.data.Hosting
 import wiki.nufe.kebiao.data.Repository
 
@@ -84,7 +83,7 @@ internal fun AssistSection(repo: Repository, onLogin: () -> Unit, onHostingChang
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    Hosting.enroll(context, CasSessionManager(context).load(), keepSession = true)
+                    Hosting.enroll(context, keepSession = true)
                 }
             }
             busyOn = null
@@ -107,7 +106,7 @@ internal fun AssistSection(repo: Repository, onLogin: () -> Unit, onHostingChang
                         if (Hosting.active(context)) {
                             Hosting.setDataSource(context, true)
                         } else {
-                            Hosting.enroll(context, CasSessionManager(context).load(), keepSession = false, dataSource = true)
+                            Hosting.enroll(context, keepSession = false, dataSource = true)
                         }
                     } else {
                         Hosting.setDataSource(context, false)

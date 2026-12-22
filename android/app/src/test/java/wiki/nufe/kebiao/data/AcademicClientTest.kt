@@ -2,12 +2,33 @@ package wiki.nufe.kebiao.data
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.remind.Reminders
+import wiki.nufe.kebiao.ui.ExamBadgeTone
+import wiki.nufe.kebiao.ui.HubPriorityCard
+import wiki.nufe.kebiao.ui.RoomQuickPreset
+import wiki.nufe.kebiao.ui.TTL_ROOMS_MS
+import wiki.nufe.kebiao.ui.aggregateRoomsByBuilding
+import wiki.nufe.kebiao.ui.examDetailCountdown
+import wiki.nufe.kebiao.ui.examStatusBadge
+import wiki.nufe.kebiao.ui.formatExamDate
+import wiki.nufe.kebiao.ui.formatExamTimeRange
+import wiki.nufe.kebiao.ui.formatRoomDateLabel
+import wiki.nufe.kebiao.ui.formatRoomUnitsLabel
+import wiki.nufe.kebiao.ui.gradeBarFraction
+import wiki.nufe.kebiao.ui.recentCurrentSemesterGrades
+import wiki.nufe.kebiao.ui.remainingRoomSlots
+import wiki.nufe.kebiao.ui.resolveHubCardOrder
+import wiki.nufe.kebiao.ui.resolveRoomPreset
+import wiki.nufe.kebiao.ui.roomDateToUtcMillis
+import wiki.nufe.kebiao.ui.utcMillisToRoomDate
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.ZonedDateTime
 
 class AcademicClientTest {
     @Test
@@ -104,12 +125,13 @@ class AcademicClientTest {
     }
 
     @Test
-    fun examUsesExistingLocalAlarmPlan() {
+    fun legacyExamUsesOnlyTheIndependentExamAlarmPlan() {
         val start = "2099-01-10T08:40:00+08:00"
         val payload = Payload.parse("{}").copy(nextExam = Exam("期末课程", start,
             "2099-01-10T10:40:00+08:00", "2099-01-10 08:40~10:40", "仙林校区", "A101", "期末"))
         val now = OffsetDateTime.parse("2099-01-10T08:00:00+08:00").toInstant().toEpochMilli()
-        val items = Reminders.plan(payload, Now(now), 30)
+        assertTrue(Reminders.plan(payload, Now(now), 30).isEmpty())
+        val items = ExamReminders.plan(null, payload.nextExam, now, 30, includeEve = false)
         assertEquals(1, items.size)
         assertTrue(items[0].title.contains("期末课程"))
         assertEquals(OffsetDateTime.parse("2099-01-10T08:10:00+08:00").toInstant().toEpochMilli(), items[0].atMs)
@@ -143,6 +165,221 @@ class AcademicClientTest {
         assertEquals(listOf("范围外", "无日期"), groups[2].items.map { it.title })
         assertTrue(groups.all { group -> group.items.all { it.finished } })
         assertEquals("2026-09-07 至 2027-01-17", groups[0].subtitle)
+        assertEquals("2026-2027-1", groups[0].items[0].exam?.semester)
+        assertEquals("Z4-101", groups[0].items[0].exam?.room)
+    }
+
+    @Test
+    fun formatsExamBadgesCountdownsAndDateTimeDetails() {
+        val pending = AcademicEntry(
+            title = "高等数学",
+            subtitle = "2027-01-10 08:40~10:40",
+            detail = "仙林校区 · 德业楼 · Z4-101",
+            badge = "期末",
+            finished = false,
+            exam = ExamMeta(
+                time = "2027-01-10 08:40~10:40",
+                campus = "仙林校区",
+                building = "德业楼",
+                room = "Z4-101",
+                type = "期末",
+                status = "未开始",
+                startAt = "2027-01-10T08:40:00+08:00",
+                endAt = "2027-01-10T10:40:00+08:00",
+                semester = "2026-2027-1",
+            ),
+        )
+        val badgeSoon = examStatusBadge(pending, OffsetDateTime.parse("2027-01-08T12:00:00+08:00"))
+        assertEquals("2 天后", badgeSoon.label)
+        assertEquals(ExamBadgeTone.Urgent, badgeSoon.tone)
+
+        val detailCountdown = examDetailCountdown(pending, OffsetDateTime.parse("2027-01-08T06:40:00+08:00"))
+        assertEquals("还有 2 天 2 小时", detailCountdown.label)
+        assertEquals(ExamBadgeTone.Urgent, detailCountdown.tone)
+
+        val ongoing = examDetailCountdown(pending, OffsetDateTime.parse("2027-01-10T09:40:00+08:00"))
+        assertEquals("进行中 · 剩 60 分钟", ongoing.label)
+        assertEquals(ExamBadgeTone.Urgent, ongoing.tone)
+
+        val done = examStatusBadge(pending.copy(finished = true), OffsetDateTime.parse("2027-01-08T12:00:00+08:00"))
+        assertEquals("已结束", done.label)
+        assertEquals(ExamBadgeTone.Finished, done.tone)
+
+        assertEquals("2027-01-10（周日）", formatExamDate(pending.exam?.startAt, pending.subtitle))
+        assertEquals("08:40–10:40（120 分钟）", formatExamTimeRange(pending.exam?.startAt, pending.exam?.endAt, pending.subtitle))
+    }
+
+    @Test
+    fun keepsCurrentSemesterInExamGroupsEvenWhenNoExamsAreScheduledYet() {
+        val pastExam = ParsedExam(
+            course = "上学期课程",
+            time = "2026-06-20 08:40~10:40",
+            campus = "仙林校区", building = "德业楼", room = "Z4-101", type = "期末",
+            status = "已结束", finished = true,
+            startAt = "2026-06-20T08:40:00+08:00",
+            endAt = "2026-06-20T10:40:00+08:00",
+        )
+        val ranges = listOf(
+            SemesterRange(121, "2024-2025-1", LocalDate.parse("2024-09-02"), LocalDate.parse("2025-01-12")),
+            SemesterRange(141, "2025-2026-2", LocalDate.parse("2026-02-23"), LocalDate.parse("2026-07-12")),
+            SemesterRange(161, "2026-2027-1", LocalDate.parse("2026-09-07"), LocalDate.parse("2027-01-17")),
+        )
+        val groups = AcademicClient.groupExams(listOf(pastExam), ranges, currentSemesterId = 161)
+
+        assertEquals(listOf("2026-2027-1", "2025-2026-2"), groups.map { it.title })
+        assertTrue(groups[0].isCurrent)
+        assertTrue(groups[0].items.isEmpty())
+        assertEquals(false, groups[1].isCurrent)
+        assertEquals(listOf("上学期课程"), groups[1].items.map { it.title })
+    }
+
+    @Test
+    fun resultCacheStoresAndClearsEntries() {
+        AcademicClient.clearCache()
+        val sample = AcademicResult(listOf(AcademicEntry("数据结构")), summary = "1 门")
+        assertNull(AcademicClient.cachedResult("grades:901"))
+        AcademicClient.putCachedResult("grades:901", sample)
+        assertEquals(sample, AcademicClient.cachedResult("grades:901"))
+        AcademicClient.clearCache()
+        assertNull(AcademicClient.cachedResult("grades:901"))
+    }
+
+    @Test
+    fun hubCacheSerializesAndRestoresAllVisualSections() {
+        val snap = AcademicHubCache.Snapshot(
+            program = AcademicHubCache.Section(
+                AcademicResult(
+                    items = listOf(AcademicEntry("高数", "通识 · MA101", "4.0 学分", "已完成")),
+                    summary = "已完成 1 门",
+                    programSummary = ProgramSummary(98.5, 18.0, 160.0, 42, 7, 0, 10),
+                ),
+                fetchedAtMs = 1_000_000L,
+            ),
+            grades = AcademicHubCache.Section(
+                AcademicResult(
+                    items = listOf(AcademicEntry("数据结构", "CS201 · 01", "4.0 学分 · 通过", "93",
+                        grade = GradeMeta("CS201", "01", 4.0, "93", 4.3, true, true, "专业课", "考试", true, "2025-2026-2"))),
+                    summary = "1 门 · 加权绩点 4.30",
+                    semesters = listOf(SemesterOption(901, "2026-2027-1"), SemesterOption(900, "2025-2026-2")),
+                    selectedSemesterId = 900,
+                    currentSemesterId = 901,
+                    weightedGpa = 4.3,
+                ),
+                fetchedAtMs = 2_000_000L,
+            ),
+            notices = AcademicHubCache.Section(
+                AcademicResult(listOf(AcademicEntry("选课通知", "2026-12-10", "内容", "未读")), "1 条未读", unreadNotices = 1),
+                fetchedAtMs = 3_000_000L,
+            ),
+        )
+        val restored = AcademicHubCache.fromJson(AcademicHubCache.toJson(snap))
+        assertEquals(98.5, restored.program?.result?.programSummary?.passedCredits ?: 0.0, 0.001)
+        assertEquals(160.0, restored.program?.result?.programSummary?.requiredCredits ?: 0.0, 0.001)
+        assertEquals(4.3, restored.grades?.result?.weightedGpa ?: 0.0, 0.001)
+        assertEquals(900, restored.grades?.result?.selectedSemesterId)
+        assertEquals("专业课", restored.grades?.result?.items?.single()?.grade?.courseType)
+        assertEquals(1, restored.notices?.result?.unreadNotices)
+        val progSection = requireNotNull(restored.program)
+        assertTrue(progSection.isFresh(AcademicHubCache.TTL_PROGRAM_MS, 1_000_000L + 3_600_000L))
+        assertEquals(false, progSection.isFresh(AcademicHubCache.TTL_PROGRAM_MS, 1_000_000L + AcademicHubCache.TTL_PROGRAM_MS + 1))
+    }
+
+    @Test
+    fun resolvesRoomPresetsAggregatesBuildingsAndComputesGradeBars() {
+        val afternoon = ZonedDateTime.parse("2026-12-15T14:20:00+08:00")
+        assertEquals("2026-12-15", resolveRoomPreset(RoomQuickPreset.Now, afternoon).date)
+        assertEquals("5,6", resolveRoomPreset(RoomQuickPreset.Now, afternoon).units)
+        assertEquals("7,8", resolveRoomPreset(RoomQuickPreset.Next, afternoon).units)
+        assertEquals("10,11", resolveRoomPreset(RoomQuickPreset.Evening, afternoon).units)
+
+        val lateNight = ZonedDateTime.parse("2026-12-15T21:30:00+08:00")
+        assertEquals("2026-12-16", resolveRoomPreset(RoomQuickPreset.Now, lateNight).date)
+        assertEquals("1,2", resolveRoomPreset(RoomQuickPreset.Now, lateNight).units)
+
+        val agg = aggregateRoomsByBuilding(listOf(
+            AcademicEntry("Z4-101", "仙林校区 · 德业楼 · 1 层"),
+            AcademicEntry("Z4-102", "仙林校区 · 德业楼 · 1 层"),
+            AcademicEntry("201", "仙林校区 · 德经楼 · 2 层"),
+        ))
+        assertEquals(listOf("德业楼" to 2, "德经楼" to 1), agg.map { it.building to it.count })
+
+        val high = AcademicEntry("高数", badge = "95", grade = GradeMeta("M1", "01", 4.0, "95", 4.5, true, true))
+        val low = AcademicEntry("线代", badge = "65", grade = GradeMeta("M2", "01", 3.0, "65", 1.5, true, true))
+        assertTrue(gradeBarFraction(high) > gradeBarFraction(low))
+    }
+
+    @Test
+    fun hubPriorityOrderStacksExamsGradesThenFreeRoomsAndFiltersCurrentSemesterGrades() {
+        val exam = AcademicEntry("概率论", finished = false)
+        val publishedGrade = AcademicEntry(
+            "高等数学",
+            badge = "92",
+            grade = GradeMeta("M1", "01", 4.0, "92", 4.2, passed = true, published = true),
+        )
+        val unpublishedGrade = AcademicEntry(
+            "线性代数",
+            badge = "未发布",
+            grade = GradeMeta("M2", "01", 3.0, "", null, passed = false, published = false),
+        )
+        val currentGrades = AcademicResult(
+            items = listOf(publishedGrade, unpublishedGrade),
+            selectedSemesterId = 161,
+            currentSemesterId = 161,
+        )
+        val fallbackPrevGrades = AcademicResult(
+            items = listOf(publishedGrade),
+            selectedSemesterId = 141,
+            currentSemesterId = 161,
+        )
+        assertEquals(listOf(publishedGrade), recentCurrentSemesterGrades(currentGrades))
+        assertTrue(recentCurrentSemesterGrades(fallbackPrevGrades).isEmpty())
+
+        assertEquals(
+            listOf(HubPriorityCard.Exams, HubPriorityCard.RecentGrades, HubPriorityCard.FreeRooms),
+            resolveHubCardOrder(listOf(exam), listOf(publishedGrade)),
+        )
+        assertEquals(
+            listOf(HubPriorityCard.Exams, HubPriorityCard.FreeRooms),
+            resolveHubCardOrder(listOf(exam), emptyList()),
+        )
+        assertEquals(
+            listOf(HubPriorityCard.RecentGrades, HubPriorityCard.FreeRooms),
+            resolveHubCardOrder(emptyList(), listOf(publishedGrade)),
+        )
+        assertEquals(
+            listOf(HubPriorityCard.FreeRooms),
+            resolveHubCardOrder(emptyList(), emptyList()),
+        )
+
+        AcademicClient.clearCache()
+        AcademicClient.putCachedResult("rooms:2:2026-12-15:1,2", AcademicResult(emptyList()), nowMs = 10_000L)
+        assertTrue(AcademicClient.isCacheFresh("rooms:2:2026-12-15:1,2", TTL_ROOMS_MS, nowMs = 10_000L + 60_000L))
+        assertFalse(AcademicClient.isCacheFresh("rooms:2:2026-12-15:1,2", TTL_ROOMS_MS, nowMs = 10_000L + TTL_ROOMS_MS))
+        AcademicClient.clearCache()
+    }
+
+    @Test
+    fun roomDatePickerRoundTripsUtcMillisWithoutTimezoneShift() {
+        val millis = roomDateToUtcMillis("2026-12-15")
+        assertEquals("2026-12-15", utcMillisToRoomDate(millis))
+        assertEquals("12月15日 周二", formatRoomDateLabel("2026-12-15"))
+        assertEquals("1月1日 周五", formatRoomDateLabel("2027-01-01"))
+        assertEquals("第 1–2 节", formatRoomUnitsLabel("1,2"))
+        assertEquals("第 1–4 节", formatRoomUnitsLabel("1, 2, 3, 4"))
+        assertEquals("第 1,3,5 节", formatRoomUnitsLabel("1,3,5"))
+        assertEquals("选择节次", formatRoomUnitsLabel(""))
+
+        val afternoon = ZonedDateTime.parse("2026-12-15T13:45:00+08:00")
+        assertEquals(
+            listOf("5,6", "7,8", "10,11"),
+            remainingRoomSlots("2026-12-15", afternoon).map { it.units },
+        )
+        val lateNight = ZonedDateTime.parse("2026-12-15T21:30:00+08:00")
+        assertTrue(remainingRoomSlots("2026-12-15", lateNight).isEmpty())
+        assertEquals(
+            listOf("1,2", "3,4", "5,6", "7,8", "10,11"),
+            remainingRoomSlots("2026-12-16", afternoon).map { it.units },
+        )
     }
 
     @Test

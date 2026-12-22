@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Android 13+：上课提醒、实时提醒通知 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 通知通道震动提醒（上课提醒、调课、学业更新等） -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Android 16：Live Updates / 流体云 / 实时动态 / 原子岛 / 灵动胶囊 / Now Bar -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- 魅族 Flyme 11+：实况通知状态栏胶囊 -->
@@ -75,6 +77,7 @@
         </provider>
 
         <receiver android:name=".remind.ReminderReceiver" android:exported="false" />
+        <receiver android:name=".remind.ExamReminderReceiver" android:exported="false" />
         <receiver android:name=".sync.WidgetBoundaryReceiver" android:exported="false" />
         <service
             android:name=".remind.LiveUpdateGuardService"

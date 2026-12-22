@@ -3,7 +3,10 @@ package wiki.nufe.kebiao.ui
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.os.SystemClock
+import android.view.HapticFeedbackConstants
+import android.widget.Toast
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -28,17 +32,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import wiki.nufe.kebiao.R
 import wiki.nufe.kebiao.data.Repository
@@ -48,14 +48,96 @@ import wiki.nufe.kebiao.widget.TodayReceiver
 import wiki.nufe.kebiao.widget.WeekReceiver
 
 @Composable
-internal fun WidgetSection() {
+internal fun AddWidgetCard() {
     val context = LocalContext.current
+    val view = LocalView.current
     val manager = remember { AppWidgetManager.getInstance(context) }
-    val scope = rememberCoroutineScope()
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var showPicker by remember { mutableStateOf(false) }
     var lastPinAt by remember { mutableLongStateOf(0L) }
     var showGuide by remember { mutableStateOf(false) }
+
+    fun pin(receiver: Class<*>) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPinAt < PIN_COOLDOWN_MS) return
+        lastPinAt = now
+        val provider = ComponentName(context, receiver)
+        val ok = runCatching { manager.requestPinAppWidget(provider, null, null) }.getOrDefault(false)
+        if (!ok) {
+            Toast.makeText(
+                context,
+                "当前桌面不支持直接添加，请点击「帮助」查看手动添加步骤",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    SectionCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    showPicker = true
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "添加课表小组件到桌面",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                painter = painterResource(R.drawable.ic_chevron_right),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+
+    if (showPicker) {
+        WidgetPickerDialog(
+            onDismiss = { showPicker = false },
+            onPick = { receiver ->
+                showPicker = false
+                pin(receiver)
+            },
+            onOpenHelp = {
+                showPicker = false
+                showGuide = true
+            },
+        )
+    }
+
+    if (showGuide) {
+        AlertDialog(
+            onDismissRequest = { showGuide = false },
+            title = { Text("手动添加小组件") },
+            text = {
+                Text(
+                    "部分系统桌面（如 OPPO、一加、vivo、华为等）需开启「创建卡片」权限或从桌面手动添加：\n\n$MANUAL_ADD",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showGuide = false }) { Text("知道了") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showGuide = false
+                        openPinWidgetSettings(context)
+                    },
+                ) { Text("去开启权限") }
+            },
+        )
+    }
+}
+
+@Composable
+internal fun WidgetSection() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val repo = remember { Repository(context) }
     var punctual by remember { mutableStateOf(repo.widgetPunctual) }
     var smallList by remember { mutableStateOf(repo.widgetSmallList) }
@@ -72,48 +154,9 @@ internal fun WidgetSection() {
         scope.launch(Dispatchers.IO) { Sync.armBoundary(context) }
     }
 
-    fun pin(receiver: Class<*>) {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastPinAt < PIN_COOLDOWN_MS) return
-        lastPinAt = now
-        val provider = ComponentName(context, receiver)
-        val before = manager.getAppWidgetIds(provider).size
-        if (manager.requestPinAppWidget(provider, null, null)) {
-            scope.launch {
-                delay(PIN_CHECK_DELAY_MS)
-                lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
-                delay(PIN_CHECK_DELAY_MS)
-                if (manager.getAppWidgetIds(provider).size <= before) showGuide = true
-            }
-        } else {
-            showGuide = true
-        }
-    }
-
     SectionCard {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { showPicker = true },
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "添加课表小组件到桌面",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f),
-            )
-            Icon(
-                painter = painterResource(R.drawable.ic_chevron_right),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        HorizontalDivider(
-            modifier = Modifier.padding(vertical = 14.dp),
-            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
-        )
+        Text("桌面小组件", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(10.dp))
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("小号显示课程列表", fontSize = 14.sp)
@@ -138,29 +181,14 @@ internal fun WidgetSection() {
             }
         }
     }
-
-    if (showPicker) {
-        WidgetPickerDialog(
-            onDismiss = { showPicker = false },
-            onPick = { receiver ->
-                showPicker = false
-                pin(receiver)
-            },
-        )
-    }
-
-    if (showGuide) {
-        AlertDialog(
-            onDismissRequest = { showGuide = false },
-            title = { Text("没加到桌面？") },
-            text = { Text("部分系统桌面（如 OPPO、一加、vivo、华为等）不支持从应用内直接添加小组件，请按以下步骤手动添加：\n\n$MANUAL_ADD") },
-            confirmButton = { TextButton(onClick = { showGuide = false }) { Text("知道了") } },
-        )
-    }
 }
 
 @Composable
-private fun WidgetPickerDialog(onDismiss: () -> Unit, onPick: (Class<*>) -> Unit) {
+private fun WidgetPickerDialog(
+    onDismiss: () -> Unit,
+    onPick: (Class<*>) -> Unit,
+    onOpenHelp: () -> Unit,
+) {
     PopupCard(onDismissRequest = onDismiss) {
         Text("添加课表小组件", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(4.dp))
@@ -172,12 +200,36 @@ private fun WidgetPickerDialog(onDismiss: () -> Unit, onPick: (Class<*>) -> Unit
             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
         )
         WidgetOption("本周", "标准教务课表网格，按节次排列并标注准确起止时间", WeekReceiver::class.java, onPick)
-        Spacer(Modifier.height(4.dp))
-        TextButton(
-            onClick = onDismiss,
-            contentPadding = PaddingValues(horizontal = 8.dp),
-            modifier = Modifier.align(Alignment.End),
-        ) { Text("取消", fontSize = 12.sp) }
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .clickable(onClick = onOpenHelp)
+                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "帮助",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            TextButton(
+                onClick = onDismiss,
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) { Text("取消", fontSize = 12.sp) }
+        }
     }
 }
 

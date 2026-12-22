@@ -19,6 +19,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -29,6 +30,7 @@ import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.data.lessonMs
 import wiki.nufe.kebiao.data.resolveDays
 import wiki.nufe.kebiao.diag.Diag
+import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.remind.Reminders
 import wiki.nufe.kebiao.widget.TodayWidget
 import wiki.nufe.kebiao.widget.WeekWidget
@@ -134,16 +136,31 @@ object Sync {
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val repo = Repository(applicationContext)
+        val epoch = repo.accountEpoch
         if (!repo.hasTimetable) return Result.success()
         val snapshot = repo.fetch(refresh = inputData.getBoolean(REFRESH, false))
-        snapshot?.let { LoginAlert.update(applicationContext, it.payload) }
+        val current = repo.ifAccountCurrent(epoch) {
+            snapshot?.let { LoginAlert.update(applicationContext, it.payload) }
+        }
+        if (!current) return Result.success()
         Reminders.reschedule(applicationContext)
+        // 即使离线或排考更新通知关闭，也要滚动推进本地 14 天考试提醒窗口。
+        ExamReminders.reschedule(applicationContext)
         Sync.redraw(applicationContext)
+        try {
+            AcademicAlerts.checkInBackground(applicationContext)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Diag.w("academic alerts unavailable: ${error.javaClass.simpleName}")
+        }
         val payload = snapshot?.payload
         val next = if (payload != null) Sync.nextRedrawMs(payload, Now.current())
         else System.currentTimeMillis() + 30 * 60_000L
         // 离线时也按时重画（课的状态要按时切换），但不要比 5 分钟更勤
-        Sync.scheduleNext(applicationContext, if (snapshot?.offline == true) maxOf(next, System.currentTimeMillis() + 5 * 60_000L) else next)
+        repo.ifAccountCurrent(epoch) {
+            Sync.scheduleNext(applicationContext, if (snapshot?.offline == true) maxOf(next, System.currentTimeMillis() + 5 * 60_000L) else next)
+        }
         return Result.success()
     }
 

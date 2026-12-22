@@ -9,32 +9,43 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun EnterUp(delayMillis: Int = 0, content: @Composable () -> Unit) {
@@ -107,12 +118,56 @@ internal fun Hint(text: String) {
     )
 }
 
+/** 底部右下角悬浮主操作按钮：点击后微放大再弹性回缩（与 GlassNav 手感一致）并附带震动反馈。 */
+@Composable
+internal fun BouncyActionButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val scale = remember { Animatable(1f) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+
+    LaunchedEffect(pressed) {
+        if (pressed) {
+            scale.animateTo(1.06f, tween(75))
+        } else if (scale.value != 1f) {
+            scale.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 420f))
+        }
+    }
+
+    Button(
+        onClick = {
+            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            scope.launch {
+                scale.animateTo(1.07f, tween(80))
+                scale.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 420f))
+            }
+            onClick()
+        },
+        interactionSource = interactionSource,
+        modifier = modifier
+            .height(48.dp)
+            .graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            },
+        shape = RoundedCornerShape(16.dp),
+    ) {
+        Text(text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
 internal enum class RomFamily(
     val displayName: String,
     val needsAutoStart: Boolean,
     val autoStartStep: String,
     val batteryStep: String,
     val batteryToast: String,
+    val pinWidgetStep: String,
 ) {
     COLOR_OS(
         displayName = "ColorOS",
@@ -120,6 +175,7 @@ internal enum class RomFamily(
         autoStartStep = "打开系统设置 → 应用 → 自启动，勾选本 app",
         batteryStep = "在耗电管理中设为「完全允许后台行为」",
         batteryToast = "请在「耗电管理」中设为完全允许后台行为，并开启「自启动」",
+        pinWidgetStep = "在应用详情 → 权限中开启「创建桌面快捷方式 / 创建卡片」",
     ),
     HYPER_OS(
         displayName = "HyperOS / MIUI",
@@ -127,6 +183,7 @@ internal enum class RomFamily(
         autoStartStep = "打开应用设置 → 权限管理 → 开启「后台自启动」",
         batteryStep = "在电量消耗 / 省电策略中设为「无限制」",
         batteryToast = "请点击「电量消耗 / 省电策略」设为无限制，并在权限中开启「自启动」",
+        pinWidgetStep = "在应用权限管理 → 其他权限中开启「桌面快捷方式」",
     ),
     ORIGIN_OS(
         displayName = "OriginOS",
@@ -134,6 +191,7 @@ internal enum class RomFamily(
         autoStartStep = "打开应用权限 → 权限 → 开启「自启动 / 关联启动」",
         batteryStep = "在系统耗电管理中开启「允许后台高耗电」",
         batteryToast = "请在权限中开启「自启动」，并在耗电管理中开启「允许后台高耗电」",
+        pinWidgetStep = "在应用权限管理中开启「桌面快捷方式」",
     ),
     MAGIC_OS(
         displayName = "MagicOS",
@@ -141,6 +199,7 @@ internal enum class RomFamily(
         autoStartStep = "打开系统管家 → 应用启动管理 → 改为手动管理并允许自启动",
         batteryStep = "在应用启动管理中开启「允许自启动、关联启动、后台活动」",
         batteryToast = "请在「应用启动管理」中关闭自动管理，开启自启动与后台活动",
+        pinWidgetStep = "在应用权限中开启「创建桌面快捷方式 / 桌面卡片」",
     ),
     HARMONY_OS(
         displayName = "HarmonyOS / EMUI",
@@ -148,6 +207,7 @@ internal enum class RomFamily(
         autoStartStep = "打开系统设置 → 应用和服务 → 应用启动管理 → 手动允许自启动",
         batteryStep = "在应用启动管理中开启「允许自启动、关联启动、后台活动」",
         batteryToast = "请在「应用启动管理」中关闭自动管理，开启自启动与后台活动",
+        pinWidgetStep = "在应用权限中开启「创建桌面快捷方式」",
     ),
     FLYME(
         displayName = "Flyme",
@@ -155,6 +215,7 @@ internal enum class RomFamily(
         autoStartStep = "打开手机管家 → 权限管理 → 后台管理 → 允许后台运行",
         batteryStep = "在后台管理中设为「允许后台运行」",
         batteryToast = "请在权限与后台管理中允许本应用自启动及后台运行",
+        pinWidgetStep = "在权限管理中开启「创建桌面快捷方式」",
     ),
     ZUI(
         displayName = "ZUI",
@@ -162,6 +223,7 @@ internal enum class RomFamily(
         autoStartStep = "打开安全中心 → 自启管理 → 允许本应用自启动",
         batteryStep = "在电池优化与耗电保护中设为「无限制」",
         batteryToast = "请在应用设置中允许自启动并关闭电池优化限制",
+        pinWidgetStep = "在应用权限中开启「创建桌面快捷方式」",
     ),
     ONE_UI(
         displayName = "One UI",
@@ -169,6 +231,7 @@ internal enum class RomFamily(
         autoStartStep = "打开系统设置 → 应用程序 → 选择本应用 → 电池 → 设为「不受限制」",
         batteryStep = "在应用电池设置中设为「不受限制」，避免深度休眠推迟提醒",
         batteryToast = "请在应用电池设置中将本应用设为「不受限制」",
+        pinWidgetStep = "允许从应用内直接添加小组件到桌面",
     ),
     OTHER(
         displayName = "Android",
@@ -176,6 +239,7 @@ internal enum class RomFamily(
         autoStartStep = "打开系统设置 → 应用 → 允许自启动",
         batteryStep = "在耗电管理或后台行为中，设置为完全允许后台行为",
         batteryToast = "请在电池设置中将本应用设为无限制",
+        pinWidgetStep = "在应用权限中允许创建桌面快捷方式 / 小组件卡片",
     ),
 }
 
@@ -463,6 +527,43 @@ internal fun openAppDetailsSettings(context: Context): Boolean {
         Uri.parse("package:${context.packageName}"),
     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     return runCatching { context.startActivity(details) }.isSuccess
+}
+
+/**
+ * 尝试打开系统“创建桌面卡片 / 桌面快捷方式”权限页；
+ * 不同 ROM 路径不一，若直达失败则 Toast 提示路径并跳转至本应用详情页。
+ */
+internal fun openPinWidgetSettings(context: Context) {
+    val pkg = context.packageName
+    val family = detectRomFamily()
+    val candidates = when (family) {
+        RomFamily.HYPER_OS -> listOf(
+            Intent("miui.intent.action.APP_PERM_EDITOR").putExtra("extra_pkgname", pkg),
+            Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity"))
+                .putExtra("extra_pkgname", pkg),
+            Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.permissions.AppPermissionsEditorActivity"))
+                .putExtra("extra_pkgname", pkg),
+        )
+        RomFamily.ORIGIN_OS -> listOf(
+            Intent().setComponent(ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.SoftPermissionDetailActivity"))
+                .putExtra("packagename", pkg),
+            Intent().setComponent(ComponentName("com.iqoo.secure", "com.iqoo.secure.safeguard.SoftPermissionDetailActivity"))
+                .putExtra("packagename", pkg),
+        )
+        RomFamily.FLYME -> listOf(
+            Intent("com.meizu.safe.security.SHOW_APPSEC").putExtra("packageName", pkg),
+        )
+        else -> emptyList()
+    }
+    for (intent in candidates) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(intent) }.isSuccess) return
+    }
+    Toast.makeText(context, family.pinWidgetStep, Toast.LENGTH_LONG).show()
+    if (openAppDetailsSettings(context)) return
+    runCatching {
+        context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
 }
 
 internal fun openNotificationSettings(context: Context) {

@@ -74,10 +74,17 @@ object Hosting {
      * 用本机的学校会话向本站证明身份并绑定这台设备。阻塞调用。
      * keepSession=true 是服务器托管（本站存登录态、后台替你刷）；false 只验明身份，本站不留登录态，课表靠手机推送。
      */
-    fun enroll(context: Context, jar: SchoolCookieJar, keepSession: Boolean = true, dataSource: Boolean? = null) {
+    fun enroll(
+        context: Context,
+        keepSession: Boolean = true,
+        dataSource: Boolean? = null,
+        epoch: Long = Repository(context).accountEpoch,
+    ) {
         val app = context.applicationContext
+        val repo = Repository(app)
         val cookies = JSONArray()
-        val stored = jar.serialize()
+        val stored = CasSessionManager(app).load().serialize()
+        if (repo.accountEpoch != epoch || stored.length() == 0) throw HostingRejected("学校会话已变化，请重新登录")
         for (i in 0 until stored.length()) {
             val c = stored.getJSONObject(i)
             cookies.put(JSONObject().put("name", c.getString("name")).put("value", c.getString("value"))
@@ -93,10 +100,15 @@ object Hosting {
             val reply = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrDefault(JSONObject())
             if (!response.isSuccessful) throw HostingRejected(reply.optString("detail").ifEmpty { "托管失败（${response.code}）" })
             val now = System.currentTimeMillis()
-            prefs(app).edit().putString(KEY_TOKEN, reply.getString("token")).putString(KEY_DEVICE, reply.getString("device_id"))
-                .putString(KEY_STATUS, "ok").putLong(KEY_CHECKED, now).putLong(KEY_SERVER_OK, now)
-                .remove(KEY_ERROR).putBoolean(KEY_WANTED, keepSession).putBoolean(KEY_KEEP, keepSession)
-                .apply { dataSource?.let { putBoolean(KEY_SOURCE, it) } }.remove(KEY_PUSHED).apply()
+            // 旧登录的托管请求可能晚于清除或重新导入返回，不能再绑定到新课表。
+            val accepted = repo.ifAccountCurrent(epoch) {
+                prefs(app).edit().putString(KEY_TOKEN, reply.getString("token")).putString(KEY_DEVICE, reply.getString("device_id"))
+                    .putString(KEY_STATUS, "ok").putLong(KEY_CHECKED, now).putLong(KEY_SERVER_OK, now)
+                    .remove(KEY_ERROR).putBoolean(KEY_WANTED, keepSession).putBoolean(KEY_KEEP, keepSession)
+                    .apply { dataSource?.let { putBoolean(KEY_SOURCE, it) } }.remove(KEY_PUSHED).apply()
+                CourseSelectionClient.clearCache(app)
+            }
+            if (!accepted) throw HostingRejected("登录状态已变化，请刷新")
         }
     }
 
@@ -133,6 +145,7 @@ object Hosting {
         val request = signed(app, Request.Builder().url("${Community.site(app)}/mobile/me/forget-session")
             .post(ByteArray(0).toRequestBody(null)))
         Community.http.newCall(request.build()).execute().use { if (!it.isSuccessful) throw IOException("HTTP ${it.code}") }
+        CourseSelectionClient.clearCache(app)
         prefs(app).edit().putBoolean(KEY_KEEP, false).putBoolean(KEY_WANTED, false).remove(KEY_STATUS).apply()
     }
 
@@ -209,6 +222,7 @@ object Hosting {
     }
 
     private fun forget(context: Context, error: String?) {
+        CourseSelectionClient.clearCache(context)
         prefs(context).edit().remove(KEY_TOKEN).remove(KEY_DEVICE).remove(KEY_STATUS).remove(KEY_CHECKED)
             .remove(KEY_KEEP).remove(KEY_PUSHED)
             .remove(KEY_SERVER_OK).apply { if (error != null) putString(KEY_ERROR, error) else remove(KEY_ERROR) }.apply()

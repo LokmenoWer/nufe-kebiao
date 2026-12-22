@@ -2,6 +2,7 @@ package wiki.nufe.kebiao.data
 
 import android.content.Context
 import java.io.IOException
+import java.util.Base64
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -11,50 +12,177 @@ import wiki.nufe.kebiao.assist.Community
 object CourseSelectionClient {
     class SelectionRejected(message: String) : IOException(message)
 
-    data class Overview(val turns: List<SelectionTurn>, val plans: List<SelectionPlan>)
+    data class Overview(
+        val turns: List<SelectionTurn>,
+        val plans: List<SelectionPlan>,
+        // 只有服务器返回的完整总览能用于编辑计划。本机回退、冷启动缓存都只有批次。
+        val hosted: Boolean = true,
+    )
 
-    @Volatile var cachedOverview: Overview? = null
-    @Volatile var cachedVpn: VpnClient.Status? = null
+    const val TTL_OVERVIEW_MS = 3 * 60_000L
+    private const val CACHE_PREFS = "selection_overview_cache"
+    private const val CACHE_PURPOSE = "selection-overview-v1"
+    private data class Cached(val overview: Overview, val updatedAtMs: Long)
 
-    fun clearCache() {
-        cachedOverview = null
-        cachedVpn = null
+    @Volatile private var cached: Cached? = null
+
+    val cachedOverview: Overview?
+        get() = cached?.takeIf { isFresh(it.updatedAtMs, System.currentTimeMillis()) }?.overview
+
+    internal fun isFresh(updatedAtMs: Long, nowMs: Long): Boolean =
+        updatedAtMs > 0 && nowMs - updatedAtMs in 0 until TTL_OVERVIEW_MS
+
+    fun isOverviewFresh(nowMs: Long = System.currentTimeMillis()): Boolean =
+        cached?.let { isFresh(it.updatedAtMs, nowMs) } == true
+
+    fun clearCache(context: Context) {
+        cached = null
+        LocalCourseSelectionClient.clearTokenCache()
+        context.applicationContext.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
 
-    fun overview(context: Context): Overview =
-        parseOverview(request(context, "/mobile/me/course-selection/turns", "GET"))
+    internal fun updatePlans(repo: Repository, epoch: Long, plans: List<SelectionPlan>) {
+        repo.ifAccountCurrent(epoch) {
+            val entry = cached
+            if (entry != null && entry.overview.hosted) {
+                cached = entry.copy(overview = entry.overview.copy(plans = plans))
+            }
+        }
+    }
 
-    fun plans(context: Context): List<SelectionPlan> =
-        parsePlans(request(context, "/mobile/me/course-selection/plans", "GET"))
+    fun loadDiskOverview(context: Context, epoch: Long = Repository(context).accountEpoch): Overview? {
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+        if (prefs.contains("overview_json")) prefs.edit().remove("overview_json").apply()
+        val raw = prefs.getString("encrypted", null) ?: return null
+        val entry = runCatching {
+            val plain = DeviceKeys.decrypt(Base64.getDecoder().decode(raw), CACHE_PURPOSE)
+            val obj = JSONObject(String(plain, Charsets.UTF_8))
+            val ts = obj.getLong("updated_at")
+            if (!isFresh(ts, System.currentTimeMillis())) return null
+            Cached(parseOverview(obj), ts)
+        }.getOrNull() ?: return null
+        val repo = Repository(app)
+        var result = entry.overview
+        val current = repo.ifAccountCurrent(epoch) {
+            // 磁盘不含计划，托管用户必须刷新，不能把空计划当成服务器的最新状态。
+            val hosted = Hosting.state(app).hosted
+            val fresh = cachedOverview?.takeIf { it.hosted == hosted }
+            if (fresh != null) result = fresh else if (!hosted) cached = entry
+        }
+        return result.takeIf { current }
+    }
 
-    fun lessons(context: Context, turn: SelectionTurn): SelectionCatalog =
-        parseCatalog(turn, request(context, "/mobile/me/course-selection/turns/${turn.id}/lessons?student_id=${turn.studentId}", "GET"))
+    internal fun diskPayload(overview: Overview, now: Long): JSONObject {
+        val turnsArr = JSONArray().apply {
+            overview.turns.forEach { t ->
+                put(
+                    JSONObject()
+                        .put("id", t.id)
+                        .put("student_id", t.studentId)
+                        .put("name", t.name)
+                        .put("start_at", t.startAt)
+                        .put("end_at", t.endAt)
+                        .put("start_text", t.startText)
+                        .put("limit_count", t.limitCount)
+                        .put("rules", JSONArray(t.rules)),
+                )
+            }
+        }
+        return JSONObject().put("turns", turnsArr).put("updated_at", now)
+    }
 
-    fun save(context: Context, turn: SelectionTurn, lessonIds: List<Int>, mode: String = "single"): SelectionPlan {
+    fun overview(context: Context, epoch: Long = Repository(context).accountEpoch): Overview {
+        val app = context.applicationContext
+        val repo = Repository(app)
+        if (repo.accountEpoch != epoch) throw SelectionRejected("登录状态已变化，请刷新")
+        val hosted = Hosting.state(app).hosted
+        val result = if (hosted) {
+            try {
+                parseOverview(request(app, epoch, "/mobile/me/course-selection/turns", "GET"))
+            } catch (error: IOException) {
+                val turns = try {
+                    LocalCourseSelectionClient.turns(app, epoch)
+                } catch (_: IOException) {
+                    throw error
+                }
+                Overview(turns, emptyList(), hosted = false)
+            }
+        } else {
+            Overview(LocalCourseSelectionClient.turns(app, epoch), emptyList(), hosted = false)
+        }
+        val now = System.currentTimeMillis()
+        val published = repo.ifAccountCurrent(epoch) {
+            // 服务器不可达时允许本机浏览，下次打开仍应尝试获取完整计划。
+            if (Hosting.state(app).hosted != hosted) throw SelectionRejected("托管状态已变化，请刷新")
+            if (hosted == result.hosted) cached = Cached(result, now)
+            runCatching {
+                val encrypted = DeviceKeys.encrypt(diskPayload(result, now).toString().toByteArray(), CACHE_PURPOSE)
+                app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE).edit()
+                    .remove("overview_json").putString("encrypted", Base64.getEncoder().encodeToString(encrypted)).apply()
+            }
+        }
+        if (!published) throw SelectionRejected("登录状态已变化，请刷新")
+        return result
+    }
+
+    fun plans(context: Context, epoch: Long): List<SelectionPlan> =
+        parsePlans(request(context, epoch, "/mobile/me/course-selection/plans", "GET"))
+
+    fun lessons(context: Context, epoch: Long, turn: SelectionTurn, hosted: Boolean, scope: String? = null): SelectionCatalog {
+        val app = context.applicationContext
+        if (!hosted) return LocalCourseSelectionClient.lessons(app, epoch, turn, scope)
+        val scopeQuery = scope?.takeIf { it.isNotBlank() }?.let {
+            "&scope=${java.net.URLEncoder.encode(it, "UTF-8")}"
+        }.orEmpty()
+        return parseCatalog(
+            turn,
+            request(
+                app, epoch,
+                "/mobile/me/course-selection/turns/${turn.id}/lessons?student_id=${turn.studentId}$scopeQuery",
+                "GET",
+            ),
+        )
+    }
+
+    fun save(context: Context, epoch: Long, turn: SelectionTurn, lessonIds: List<Int>, mode: String = "single"): SelectionPlan {
         val body = buildSaveBody(turn, lessonIds, mode)
-        return SelectionPlan.parse(request(context, "/mobile/me/course-selection/plans", "POST", body))
+        return SelectionPlan.parse(request(context, epoch, "/mobile/me/course-selection/plans", "POST", body))
     }
 
-    fun cancel(context: Context, plan: SelectionPlan) {
-        request(context, "/mobile/me/course-selection/plans/${plan.id}/cancel", "POST", JSONObject())
+    fun cancel(context: Context, epoch: Long, plan: SelectionPlan) {
+        request(context, epoch, "/mobile/me/course-selection/plans/${plan.id}/cancel", "POST", JSONObject())
     }
 
-    fun run(context: Context, plan: SelectionPlan): SelectionPlan = SelectionPlan.parse(
-        request(context, "/mobile/me/course-selection/plans/${plan.id}/run", "POST", JSONObject()),
+    fun run(context: Context, epoch: Long, plan: SelectionPlan): SelectionPlan = SelectionPlan.parse(
+        request(context, epoch, "/mobile/me/course-selection/plans/${plan.id}/run", "POST", JSONObject()),
     )
 
     internal fun parseOverview(body: JSONObject): Overview {
         val turns = body.optJSONArray("turns")?.let { array ->
             List(array.length()) { SelectionTurn.parse(array.getJSONObject(it)) }
         }.orEmpty()
-        return Overview(turns, parsePlans(body))
+        val hosted = body.optJSONArray("plans") != null
+        return Overview(turns, if (hosted) parsePlans(body) else emptyList(), hosted)
     }
 
     internal fun parseCatalog(turn: SelectionTurn, body: JSONObject): SelectionCatalog {
         val lessons = body.optJSONArray("lessons")?.let { array ->
             List(array.length()) { SelectionLesson.parse(array.getJSONObject(it)) }
         }.orEmpty()
-        return SelectionCatalog(turn, lessons, body.optInt("total"), body.optBoolean("truncated"))
+        val tabs = body.optJSONArray("tabs")?.let { array ->
+            List(array.length()) { SelectionTab.parse(array.getJSONObject(it)) }
+                .filter { it.id.isNotBlank() && it.label.isNotBlank() }
+        }.orEmpty()
+        val activeScope = if (body.isNull("active_scope")) "" else body.optString("active_scope")
+        return SelectionCatalog(
+            turn = turn,
+            lessons = lessons,
+            total = body.optInt("total"),
+            truncated = body.optBoolean("truncated"),
+            tabs = tabs,
+            activeScope = activeScope,
+        )
     }
 
     internal fun buildSaveBody(turn: SelectionTurn, lessonIds: List<Int>, mode: String = "single"): JSONObject {
@@ -67,9 +195,9 @@ object CourseSelectionClient {
     internal fun parsePlans(body: JSONObject): List<SelectionPlan> =
         body.optJSONArray("plans")?.let { array ->
             List(array.length()) { SelectionPlan.parse(array.getJSONObject(it)) }
-        }.orEmpty()
+        } ?: throw IOException("服务器未返回抢课计划")
 
-    private fun request(context: Context, path: String, method: String, body: JSONObject? = null): JSONObject {
+    private fun request(context: Context, epoch: Long, path: String, method: String, body: JSONObject? = null): JSONObject {
         val app = context.applicationContext
         if (!Hosting.state(app).hosted) throw SelectionRejected("请先在“我的 → 设置 → 互助与同步”中开启服务器托管")
         val payload = body?.toString()?.toRequestBody(Community.JSON)
@@ -79,8 +207,17 @@ object CourseSelectionClient {
             "POST" -> builder.post(payload ?: ByteArray(0).toRequestBody(null))
             else -> throw IllegalArgumentException("Unsupported method")
         }
-        Community.http.newCall(Hosting.signed(app, builder).build()).execute().use { response ->
-            val reply = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrDefault(JSONObject())
+        val repo = Repository(app)
+        // 仅在同一账号下签名，避免旧页面的写请求使用新账号的绑定信息。
+        if (!repo.ifAccountCurrent(epoch) { Hosting.signed(app, builder) }) {
+            throw SelectionRejected("登录状态已变化，请刷新")
+        }
+        Community.http.newCall(builder.build()).execute().use { response ->
+            if (repo.accountEpoch != epoch) throw SelectionRejected("登录状态已变化，请刷新")
+            val reply = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrElse {
+                if (response.isSuccessful) throw IOException("服务器返回的选课数据格式异常")
+                JSONObject()
+            }
             if (!response.isSuccessful) {
                 throw SelectionRejected(reply.optString("detail").ifEmpty { "抢课请求失败（${response.code}）" })
             }

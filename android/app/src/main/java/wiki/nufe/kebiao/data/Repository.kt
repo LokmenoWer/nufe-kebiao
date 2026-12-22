@@ -11,9 +11,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import wiki.nufe.kebiao.diag.Diag
+import wiki.nufe.kebiao.remind.ExamReminders
+import wiki.nufe.kebiao.remind.LiveUpdates
+import wiki.nufe.kebiao.sync.AcademicAlerts
 import wiki.nufe.kebiao.sync.ChangeAlert
 import wiki.nufe.kebiao.sync.LoginAlert
-import wiki.nufe.kebiao.ui.isColorOsLike
 
 /** 灵动显示（流体云 / 超级岛 / 原子岛 / 实况通知等）自动收起时机。 */
 enum class LiveDismissMode(val code: String, val label: String, val desc: String) {
@@ -45,6 +47,15 @@ class Repository(context: Context) {
         }
     }
 
+    /** 各 Repository 实例共享登录代数。发起异步读取前记录，写回时与导入、清除互斥。 */
+    internal val accountEpoch: Long get() = synchronized(cacheLock) { generation.get() }
+
+    internal fun ifAccountCurrent(epoch: Long, block: () -> Unit): Boolean = synchronized(cacheLock) {
+        if (epoch != generation.get()) return false
+        block()
+        true
+    }
+
     val hasTimetable: Boolean get() = timetableFile.baseFile.exists() || legacyCache.exists()
     val needsLogin: Boolean get() = !session.exists || prefs.getBoolean("needs_login", false)
     val lastError: String? get() = prefs.getString("local_error", null)
@@ -58,24 +69,16 @@ class Repository(context: Context) {
         set(value) = prefs.edit().putBoolean("alarm_enabled", value).apply()
 
     var liveUpdateEnabled: Boolean
-        get() = prefs.getBoolean("live_update_enabled", false)
+        get() = prefs.getBoolean("live_update_enabled", true)
         set(value) = prefs.edit().putBoolean("live_update_enabled", value).apply()
 
     var liveDismissMode: LiveDismissMode
         get() = LiveDismissMode.fromCode(prefs.getString("live_dismiss_mode", null))
         set(value) = prefs.edit().putString("live_dismiss_mode", value.code).apply()
 
-    /**
-     * 是否在灵动卡片/岛展开态展示进度条：ColorOS 16 流体云无进度条时三行文字排版更干净（默认关），
-     * 其他系统（原生 Android 16、One UI、HyperOS、OriginOS 等）默认开；用户可手动切换。
-     */
+    /** 是否在灵动卡片/岛展开态展示进度条（默认开启；用户可手动切换）。 */
     var liveProgressEnabled: Boolean
-        get() {
-            if (prefs.contains("live_progress_enabled")) {
-                return prefs.getBoolean("live_progress_enabled", false)
-            }
-            return !isColorOsLike()
-        }
+        get() = prefs.getBoolean("live_progress_enabled", true)
         set(value) = prefs.edit().putBoolean("live_progress_enabled", value).apply()
 
     /** 是否启用系统 Chronometer 秒级跳动倒计时（默认关闭，按分钟刷新）。 */
@@ -87,6 +90,65 @@ class Repository(context: Context) {
     var rhythmClock12h: Boolean
         get() = prefs.getBoolean(KEY_RHYTHM_12H, true)
         set(value) = prefs.edit().putBoolean(KEY_RHYTHM_12H, value).apply()
+
+    /** “学业Hub”默认进入页（"Overview" 为总览页，或对应 AcademicModule.name）。 */
+    var defaultAcademicModule: String
+        get() = prefs.getString("default_academic_module", "Overview") ?: "Overview"
+        set(value) = prefs.edit().putString("default_academic_module", value).apply()
+
+    /** 学业更新通知开关：本学期出分提醒（默认开）。 */
+    var academicGradeAlertEnabled: Boolean
+        get() = prefs.getBoolean("academic_grade_alert", true)
+        set(value) = prefs.edit().putBoolean("academic_grade_alert", value).apply()
+
+    /** 出分通知隐藏具体分数以保护锁屏隐私（默认开）。 */
+    var academicGradeAlertHideScore: Boolean
+        get() = prefs.getBoolean("academic_grade_alert_hide_score", true)
+        set(value) = prefs.edit().putBoolean("academic_grade_alert_hide_score", value).apply()
+
+    /** 学业更新通知开关：排考新增/考场变更提醒（默认开）。 */
+    var academicExamAlertEnabled: Boolean
+        get() = prefs.getBoolean("academic_exam_alert", true)
+        set(value) = prefs.edit().putBoolean("academic_exam_alert", value).apply()
+
+    /** 学业更新通知开关：新选课批次开放提醒（默认开，支持本机查询）。 */
+    var academicSelectionAlertEnabled: Boolean
+        get() = prefs.getBoolean("academic_selection_alert", true)
+        set(value) = prefs.edit().putBoolean("academic_selection_alert", value).apply()
+
+    /** 学业更新通知开关：教务新公告提醒（默认关，低打扰）。 */
+    var academicNoticeAlertEnabled: Boolean
+        get() = prefs.getBoolean("academic_notice_alert", false)
+        set(value) = prefs.edit().putBoolean("academic_notice_alert", value).apply()
+
+    /** 考前提醒总开关（独立于上课提醒，期末停课周仍生效）。 */
+    var examReminderEnabled: Boolean
+        get() = prefs.getBoolean("exam_reminder_enabled", true)
+        set(value) = prefs.edit().putBoolean("exam_reminder_enabled", value).apply()
+
+    /** 考前临场提醒提前量（分钟，默认 45 分钟，支持 1–120 分钟滚轮选择）。 */
+    var examRemindLeadMinutes: Int
+        get() = prefs.getInt("exam_remind_lead_minutes", DEFAULT_EXAM_REMIND_MINUTES).coerceIn(1, 120)
+        set(value) = prefs.edit().putInt("exam_remind_lead_minutes", value.coerceIn(1, 120)).apply()
+
+    /** 考前一天 20:00 晚间汇总预告开关（默认开）。 */
+    var examEveReminderEnabled: Boolean
+        get() = prefs.getBoolean("exam_eve_reminder_enabled", true)
+        set(value) = prefs.edit().putBoolean("exam_eve_reminder_enabled", value).apply()
+
+    /** 首页“大学进度”手动校准的入学年份；null 表示按学号/学期自动推断。 */
+    var universityEnrollYear: Int?
+        get() = if (prefs.contains("university_enroll_year")) prefs.getInt("university_enroll_year", 0).takeIf { it in 2015..2040 } else null
+        set(value) {
+            val ed = prefs.edit()
+            if (value == null) ed.remove("university_enroll_year") else ed.putInt("university_enroll_year", value)
+            ed.apply()
+        }
+
+    /** 首页“大学进度”学制年数（默认 4 年，支持 3/4/5 年）。 */
+    var universityDurationYears: Int
+        get() = prefs.getInt("university_duration_years", 4).coerceIn(3, 5)
+        set(value) = prefs.edit().putInt("university_duration_years", value.coerceIn(3, 5)).apply()
 
     /**
      * 小组件上下课重画用闹钟时钟：部分 ROM 上更准时，但状态栏可能显示闹钟图标。
@@ -135,6 +197,7 @@ class Repository(context: Context) {
     }
 
     fun cached(): Snapshot? {
+        val readEpoch = generation.get()
         val data = stored()
         if (data != null) {
             val now = Now.current()
@@ -142,6 +205,7 @@ class Repository(context: Context) {
             val status = if (needsLogin && !Hosting.coversForLocal(app)) "needs_rebind" else "ok"
             val payload = synchronized(cacheLock) {
                 val epoch = generation.get()
+                if (readEpoch != epoch) return null
                 val p = cachedPayload
                 if (p != null && cachedEpoch == epoch && cachedPayloadDate == now.date &&
                     cachedPayloadStatus == status && kotlin.math.abs(now.ms - cachedPayloadNowMs) < 300_000L
@@ -216,7 +280,7 @@ class Repository(context: Context) {
                 val keepalive = runCatching { client.touchSso() }.getOrDefault(true)
                 if (!keepalive) Diag.w("sso keepalive refused; CASTGC likely expired")
                 prefs.edit().putBoolean("needs_login", !keepalive).putBoolean("local_offline", false).remove("local_error").apply()
-                syncHosting(jar)
+                syncHosting(epoch)
                 cached().also { it?.let { snap ->
                     LoginAlert.update(app, snap.payload)
                     ChangeAlert.update(app, snap.payload)
@@ -269,12 +333,13 @@ class Repository(context: Context) {
     }
 
     /** 双层兜底之二：本机刚刷新成功、而本站那边的登录态坏了，就把本机的新会话再交一次。 */
-    private fun syncHosting(jar: SchoolCookieJar) {
+    private fun syncHosting(epoch: Long) {
+        if (accountEpoch != epoch) return
         if (Hosting.active(app) && Hosting.recheckDue(app)) {
             runCatching {
                 val server = Hosting.pull(app)
                 if (server.optString("status") != "ok") {
-                    Hosting.enroll(app, jar, keepSession = true)
+                    Hosting.enroll(app, keepSession = true, epoch = epoch)
                     Diag.i("hosting re-enrolled with fresh local session")
                 }
             }.onFailure { Diag.w("hosting sync failed: ${it.javaClass.simpleName}") }
@@ -311,16 +376,29 @@ class Repository(context: Context) {
             }
         }
 
-    private fun commitImport(timetable: JSONObject, jar: SchoolCookieJar, agent: String, epoch: Long): Snapshot {
-        // 与 fetch 同理：解析/导入期间被清除就不写回，避免复活旧数据与登录态。
-        if (!saveTimetable(timetable, epoch)) throw SchoolPageException("本机数据已清除，请重新登录后再导入")
-        session.save(jar.serialize())
-        // 只有真取到学校凭据才算登录成功；抓到空 jar 时保持需登录，别让 App 以为已连上。
-        prefs.edit().putString("school_user_agent", agent).putBoolean("needs_login", !jar.hasSession)
-            .putBoolean("local_offline", false).remove("local_error").remove("change_alert_at").remove(ChangeAlert.PREF_SIGNATURE).apply()
-        LoginAlert.clear(app)
-        return requireNotNull(cached())
-    }
+    private fun commitImport(timetable: JSONObject, jar: SchoolCookieJar, agent: String, epoch: Long): Snapshot =
+        synchronized(cacheLock) {
+            val oldCode = stored()?.optJSONObject("student")?.optString("code").orEmpty()
+            val newCode = timetable.optJSONObject("student")?.optString("code").orEmpty()
+            if (!saveTimetable(timetable, epoch)) throw SchoolPageException("本机数据已清除，请重新登录后再导入")
+            // 客户端、选课令牌、后台请求和会话都必须随一次新导入失效。
+            cachedEpoch = generation.incrementAndGet()
+            clearAcademicData()
+            if (oldCode.isBlank() || oldCode != newCode) {
+                clearUniversityConfig()
+                // 确认换号时先解除原设备绑定，避免新账号托管失败后仍操作旧账号的计划。
+                if (oldCode.isNotBlank() && newCode.isNotBlank() && Hosting.active(app)) {
+                    Hosting.leaveAndResetAsync(app)
+                }
+            }
+            session.replace(jar.serialize())
+            prefs.edit().putString("school_user_agent", agent).putBoolean("needs_login", !jar.hasSession)
+                .putBoolean("local_offline", false).remove("local_error").remove("exam_fetched_at")
+                .remove("change_alert_at").remove(ChangeAlert.PREF_SIGNATURE).apply()
+            LoginAlert.clear(app)
+            ChangeAlert.clear(app)
+            requireNotNull(cached())
+        }
 
     /** 在缓存锁内复核代数后落盘：clearLocalData 也持这把锁，二者不会交错写回已清除的数据。 */
     private fun saveTimetable(timetable: JSONObject, epoch: Long): Boolean = synchronized(cacheLock) {
@@ -375,6 +453,20 @@ class Repository(context: Context) {
         }
         LoginAlert.clear(app)
         ChangeAlert.clear(app)
+        clearUniversityConfig()
+        clearAcademicData()
+    }
+
+    private fun clearUniversityConfig() {
+        prefs.edit().remove("university_enroll_year").remove("university_duration_years").apply()
+    }
+
+    private fun clearAcademicData() {
+        AcademicAlerts.clear(app)
+        ExamReminders.clear(app)
+        LiveUpdates.cancel(app)
+        CourseSelectionClient.clearCache(app)
+        AcademicHubCache.clear(app)
     }
 
     companion object {
@@ -392,5 +484,6 @@ class Repository(context: Context) {
         private var cachedPayloadStatus: String = ""
         private var cachedPayloadNowMs: Long = 0L
         const val DEFAULT_REMIND_MINUTES = 20
+        const val DEFAULT_EXAM_REMIND_MINUTES = 45
     }
 }

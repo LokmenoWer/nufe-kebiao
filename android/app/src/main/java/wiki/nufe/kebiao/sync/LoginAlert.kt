@@ -6,7 +6,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import wiki.nufe.kebiao.R
@@ -21,7 +20,8 @@ import wiki.nufe.kebiao.ui.MainActivity
  * 每次失效只发一次，恢复后撤掉；没有通知权限时不记，拿到权限后的下一次同步再发。
  */
 object LoginAlert {
-    private const val CHANNEL = "account"
+    private const val CHANNEL = "account_v2"
+    private const val LEGACY_CHANNEL = "account"
     private const val NOTIFICATION_ID = 41_001
     private const val KEY_SENT = "login_alert_sent"
 
@@ -42,19 +42,19 @@ object LoginAlert {
     }
 
     private fun post(context: Context, payload: Payload): Boolean {
-        if (Build.VERSION.SDK_INT >= 26) {
-            context.getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL, "账号提醒", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                    description = "登录失效、课表停止更新时提醒"
-                },
-            )
-        }
+        val channel = Reminders.ensureAlertChannel(
+            context, LEGACY_CHANNEL,
+            NotificationChannel(CHANNEL, "账号提醒", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "登录失效、课表停止更新时提醒"
+            },
+        )
         val target = Intent(context, wiki.nufe.kebiao.ui.SchoolLoginActivity::class.java)
         val open = PendingIntent.getActivity(context, NOTIFICATION_ID, target, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val notification = NotificationCompat.Builder(context, CHANNEL)
+        val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notify_calendar)
             .setContentTitle(if (payload.status == "captcha") "课表需要重新验证" else "课表登录已失效")
             .setContentText("点这里在本机重新登录学校；已缓存的课表仍可离线查看。")
+            .setVibrate(Reminders.VIBRATION_PATTERN)
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()

@@ -47,11 +47,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import wiki.nufe.kebiao.data.AcademicHubCache
 import wiki.nufe.kebiao.data.Profile
 import wiki.nufe.kebiao.data.AppUpdater
 import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.diag.Diag
-import wiki.nufe.kebiao.remind.LiveUpdates
+import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.remind.Reminders
 import wiki.nufe.kebiao.sync.LoginAlert
 import wiki.nufe.kebiao.sync.Sync
@@ -96,10 +97,14 @@ internal fun AppRoot(
     var widgetWeek by remember { mutableStateOf(false) }
     var widgetPulse by remember { mutableIntStateOf(0) }
     var rhythmClock12h by remember { mutableStateOf(repo.rhythmClock12h) }
+    var universityEnrollYear by remember { mutableStateOf(repo.universityEnrollYear) }
+    var universityDurationYears by remember { mutableIntStateOf(repo.universityDurationYears) }
     var focusVpn by remember { mutableStateOf(false) }
     var hostingVersion by remember { mutableIntStateOf(0) }
     var minePage by remember { mutableStateOf(MinePage.Main) }
-    var selectionCreating by remember { mutableStateOf(false) }
+    // 仅本次通知打开的页面使用目标模块，手动切回学业时仍尊重默认页。
+    var academicSubpagePulse by remember { mutableStateOf<Int?>(null) }
+    var academicDeepLink by remember { mutableStateOf<Pair<Int, AcademicModule>?>(null) }
     var notificationsOk by remember { mutableStateOf(Reminders.canNotify(context)) }
     var exactOk by remember {
         mutableStateOf(Build.VERSION.SDK_INT < 31 || exactAlarms?.canScheduleExactAlarms() == true)
@@ -121,6 +126,7 @@ internal fun AppRoot(
     ) { granted ->
         notificationsOk = granted
         Reminders.rescheduleAsync(context)
+        ExamReminders.rescheduleAsync(context)
     }
 
     // cached() 要用 Keystore 解密整学期课表再投影，放到 IO 线程，避免每 30 秒/每次回前台卡主线程。
@@ -149,10 +155,14 @@ internal fun AppRoot(
             if (result.resultCode == Activity.RESULT_OK) {
                 message = null
                 tab = Tab.Timetable
+                academicDeepLink = null
+                universityEnrollYear = repo.universityEnrollYear
+                universityDurationYears = repo.universityDurationYears
                 LoginAlert.clear(context)
                 Sync.schedule(context)
                 Sync.armBoundary(context)
                 Reminders.rescheduleAsync(context)
+                ExamReminders.rescheduleAsync(context)
                 Sync.redraw(context)
             }
         }
@@ -169,6 +179,11 @@ internal fun AppRoot(
     LaunchedEffect(widgetVersion) {
         reloadLocalNow()
         profile = repo.cachedProfile()
+    }
+    LaunchedEffect(needsLogin) {
+        if (!needsLogin) {
+            withContext(Dispatchers.IO) { AcademicHubCache.load(context) }
+        }
     }
 
     // 整学期缓存按当前日生成视图，跨零点也不需要网络才能切换。
@@ -205,6 +220,7 @@ internal fun AppRoot(
                 }
                 snapshot?.let { LoginAlert.update(context, it.payload) }
                 Reminders.rescheduleAsync(context)
+                ExamReminders.rescheduleAsync(context)
                 Sync.armBoundary(context)
                 Sync.redraw(context)
             } catch (error: CancellationException) {
@@ -271,7 +287,9 @@ internal fun AppRoot(
         repo.clearLocalData()
         LoginAlert.clear(context)
         Sync.cancelAll(context)
-        LiveUpdates.cancel(context)
+        academicDeepLink = null
+        universityEnrollYear = repo.universityEnrollYear
+        universityDurationYears = repo.universityDurationYears
         Reminders.rescheduleAsync(context)
         scope.launch { Sync.redraw(context) }
         reloadLocal()
@@ -316,6 +334,19 @@ internal fun AppRoot(
         val view = widgetView ?: return@LaunchedEffect
         consumeWidgetView()
         minePage = MinePage.Main
+        val academicTarget = when (view) {
+            MainActivity.VIEW_ACADEMIC_GRADES -> AcademicModule.Grades
+            MainActivity.VIEW_ACADEMIC_EXAMS -> AcademicModule.Exams
+            MainActivity.VIEW_ACADEMIC_NOTICES -> AcademicModule.Notices
+            MainActivity.VIEW_ACADEMIC_SELECTION -> AcademicModule.CourseSelection
+            else -> null
+        }
+        if (academicTarget != null) {
+            tab = Tab.Academic
+            pagePulse++
+            academicDeepLink = pagePulse to academicTarget
+            return@LaunchedEffect
+        }
         tab = Tab.Timetable
         if (view == MainActivity.VIEW_CHANGES) {
             // 通知是用户显式要求查看详情；即使此前关过卡片，这次也必须重新展示当前明细。
@@ -348,7 +379,7 @@ internal fun AppRoot(
                             fadeIn(tween(160))) togetherWith fadeOut(tween(120))
                     },
                     label = "tab-page",
-                ) { (target, _) ->
+                ) { (target, targetPulse) ->
                     when (target) {
                         Tab.Timetable -> HomeScreen(
                             snapshot = snapshot,
@@ -372,15 +403,27 @@ internal fun AppRoot(
                             viewPulse = widgetPulse,
                             onViewConsumed = { widgetPulse = 0 },
                             rhythmClock12h = rhythmClock12h,
+                            profile = profile,
+                            universityEnrollYear = universityEnrollYear,
+                            universityDurationYears = universityDurationYears,
+                            onUpdateUniversityConfig = { yearOverride, duration ->
+                                universityEnrollYear = yearOverride
+                                universityDurationYears = duration
+                                repo.universityEnrollYear = yearOverride
+                                repo.universityDurationYears = duration
+                            },
                         )
                         Tab.Academic -> EnterUp {
-                            AcademicScreen(repo = repo, needsLogin = needsLogin, onLogin = ::openSchoolLogin)
-                        }
-                        Tab.CourseSelection -> EnterUp {
-                            CourseSelectionScreen(
+                            AcademicScreen(
+                                repo = repo,
+                                needsLogin = needsLogin,
+                                onLogin = ::openSchoolLogin,
+                                deepLinkModule = academicDeepLink?.takeIf { it.first == targetPulse }?.second,
                                 onNeedHosting = { minePage = MinePage.Settings; tab = Tab.Mine },
                                 onOpenVpnSettings = { focusVpn = true; minePage = MinePage.Settings; tab = Tab.Mine },
-                                onCreatingChange = { selectionCreating = it },
+                                onSubpageChange = { inSubpage ->
+                                    if (targetPulse == pagePulse) academicSubpagePulse = targetPulse.takeIf { inSubpage }
+                                },
                             )
                         }
                         Tab.Mine -> EnterUp {
@@ -438,7 +481,9 @@ internal fun AppRoot(
                         }
                     }
                 }
-                if (!(tab == Tab.Mine && minePage != MinePage.Main) && !(tab == Tab.CourseSelection && selectionCreating)) {
+                if (!(tab == Tab.Mine && minePage != MinePage.Main) &&
+                    !(tab == Tab.Academic && academicSubpagePulse == pagePulse)
+                ) {
                     GlassNav(
                         tab,
                         { next ->
@@ -468,6 +513,7 @@ internal fun AppRoot(
             onOpenExactAlarm = { openExactAlarmSettings(context) },
             onOpenPromoted = { openPromotedNotificationSettings(context) },
             onOpenAutoStart = { openAutoStartSettings(context) },
+            onOpenPinWidget = { openPinWidgetSettings(context) },
             onOpenBattery = { openBatteryOptimizationSettings(context) },
             onDismiss = { markPermissionsSeen() },
         )

@@ -1,6 +1,41 @@
 package wiki.nufe.kebiao.data
 
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import org.json.JSONObject
+
+private val SELECTION_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
+private val SELECTION_HM_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+private val SELECTION_MDHM_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+private val SEMESTER_PREFIX_RE = Regex("^\\d{4}-\\d{4}-\\d+\\s*")
+private val GENERIC_LESSON_NAMES = setOf("全校", "仙林", "福建路", "桥头")
+
+internal fun cleanTurnTitle(raw: String): String =
+    raw.replace(SEMESTER_PREFIX_RE, "").trim().ifBlank { raw.trim() }
+
+internal fun formatCompactTurnTime(
+    startAt: Double,
+    endAt: Double,
+    startText: String,
+    nowSec: Double = System.currentTimeMillis() / 1000.0,
+): String {
+    fun shortDate(ts: Double): String {
+        val target = Instant.ofEpochMilli((ts * 1000.0).toLong()).atZone(SELECTION_ZONE)
+        val today = Instant.ofEpochMilli((nowSec * 1000.0).toLong()).atZone(SELECTION_ZONE).toLocalDate()
+        return when (target.toLocalDate()) {
+            today -> "今天 ${target.format(SELECTION_HM_FMT)}"
+            today.plusDays(1) -> "明日 ${target.format(SELECTION_HM_FMT)}"
+            else -> target.format(SELECTION_MDHM_FMT)
+        }
+    }
+    return when {
+        endAt > 0.0 && nowSec > endAt -> "已结束"
+        startAt > 0.0 && nowSec >= startAt -> if (endAt > 0.0) "${shortDate(endAt)} 截止" else "进行中"
+        startAt > 0.0 -> "${shortDate(startAt)} 开抢"
+        else -> startText.ifBlank { "时间待定" }
+    }
+}
 
 private fun JSONObject.optText(key: String): String = if (isNull(key)) "" else optString(key)
 
@@ -19,11 +54,23 @@ data class SelectionTurn(
             id = raw.getInt("id"),
             studentId = raw.getInt("student_id"),
             name = raw.optText("name"),
-            startAt = raw.optDouble("start_at"),
-            endAt = raw.optDouble("end_at"),
+            startAt = raw.optDouble("start_at", 0.0),
+            endAt = raw.optDouble("end_at", 0.0),
             startText = raw.optText("start_text"),
             rules = raw.optJSONArray("rules")?.let { array -> List(array.length()) { array.optString(it) } }.orEmpty(),
             limitCount = raw.optInt("limit_count", 1).coerceAtLeast(1),
+        )
+    }
+}
+
+data class SelectionTab(
+    val id: String,
+    val label: String,
+) {
+    companion object {
+        fun parse(raw: JSONObject) = SelectionTab(
+            id = raw.optText("id"),
+            label = raw.optText("label"),
         )
     }
 }
@@ -37,8 +84,31 @@ data class SelectionLesson(
     val time: String,
     val campus: String,
     val limitCount: Int?,
+    val selectedCount: Int? = null,
     val selected: Boolean,
 ) {
+    val displayTitle: String
+        get() = if (
+            courseName.isNotBlank() && (
+                name.isBlank() ||
+                    name == courseName ||
+                    name in GENERIC_LESSON_NAMES ||
+                    name.startsWith("全校") ||
+                    name.endsWith("班")
+                )
+        ) {
+            courseName
+        } else {
+            name.ifBlank { courseName }
+        }
+
+    val displaySubtitle: String
+        get() = when {
+            displayTitle != courseName && courseName.isNotBlank() -> courseName
+            displayTitle != name && name.isNotBlank() -> name
+            else -> ""
+        }
+
     companion object {
         fun parse(raw: JSONObject) = SelectionLesson(
             id = raw.getInt("id"),
@@ -49,6 +119,7 @@ data class SelectionLesson(
             time = raw.optText("time"),
             campus = raw.optText("campus"),
             limitCount = if (raw.has("limit_count") && !raw.isNull("limit_count")) raw.optInt("limit_count") else null,
+            selectedCount = if (raw.has("selected_count") && !raw.isNull("selected_count")) raw.optInt("selected_count") else null,
             selected = raw.optBoolean("selected"),
         )
     }
@@ -71,7 +142,25 @@ data class SelectionPlan(
     val lastError: String,
     val nextAttemptAt: Double?,
     val lessons: List<SelectionLesson>,
+    val studentId: Int? = null,
+    val monitorFirst: Boolean = false,
+    val autoDrop: Boolean = false,
 ) {
+    internal fun shouldPoll(nowSec: Double): Boolean = when (status) {
+        "running", "monitoring" -> true
+        "scheduled" -> (endAt <= 0 || nowSec <= endAt) && (nextAttemptAt != null || startAt > 0 && nowSec >= startAt)
+        else -> false
+    }
+
+    internal fun editBlockReason(turn: SelectionTurn): String? = when {
+        status == "cancelled" -> null
+        studentId != null && studentId != turn.studentId -> "同批次已有其他学籍的计划"
+        status in setOf("running", "monitoring") -> "执行中"
+        status == "success" -> "选课成功"
+        monitorFirst || autoDrop -> "请在网页端修改监控计划"
+        else -> null
+    }
+
     companion object {
         fun parse(raw: JSONObject): SelectionPlan {
             val lessons = raw.optJSONArray("lessons")?.let { array ->
@@ -85,8 +174,8 @@ data class SelectionPlan(
                 id = raw.getInt("id"),
                 turnId = raw.getInt("turn_id"),
                 turnName = raw.optText("turn_name"),
-                startAt = raw.optDouble("start_at"),
-                endAt = raw.optDouble("end_at"),
+                startAt = raw.optDouble("start_at", 0.0),
+                endAt = raw.optDouble("end_at", 0.0),
                 status = raw.optText("status"),
                 attempts = raw.optInt("attempts"),
                 selectedLessonId = selectedLessonId,
@@ -98,6 +187,9 @@ data class SelectionPlan(
                 lastError = raw.optText("last_error"),
                 nextAttemptAt = if (raw.isNull("next_attempt_at")) null else raw.optDouble("next_attempt_at"),
                 lessons = lessons,
+                studentId = raw.optInt("student_id").takeIf { it > 0 },
+                monitorFirst = raw.optBoolean("monitor_first"),
+                autoDrop = raw.optBoolean("auto_drop"),
             )
         }
     }
@@ -108,4 +200,6 @@ data class SelectionCatalog(
     val lessons: List<SelectionLesson>,
     val total: Int,
     val truncated: Boolean,
+    val tabs: List<SelectionTab> = emptyList(),
+    val activeScope: String = "",
 )
