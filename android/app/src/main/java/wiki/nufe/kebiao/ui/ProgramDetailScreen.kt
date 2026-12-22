@@ -8,6 +8,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -25,11 +27,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,10 +47,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import wiki.nufe.kebiao.R
 import wiki.nufe.kebiao.data.AcademicEntry
 import wiki.nufe.kebiao.data.AcademicGroup
@@ -169,7 +176,19 @@ internal fun ProgramDetailContent(
     }
     val forceExpand = q.isNotEmpty() || statusFilter != "all"
 
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val playedAnimations = remember(result) { mutableStateMapOf<String, Boolean>() }
+    val subExpandedMap = remember(groups) { mutableStateMapOf<String, Boolean>() }
+    val showJumpUp by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 180
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(bottom = 110.dp),
@@ -182,6 +201,8 @@ internal fun ProgramDetailContent(
                     takingCount = takingCount,
                     failedCount = failedCount,
                     unrepairedCount = unrepairedCount,
+                    alreadyPlayed = playedAnimations["hero"] == true,
+                    onAnimationPlayed = { playedAnimations["hero"] = true },
                 )
             }
         }
@@ -281,6 +302,9 @@ internal fun ProgramDetailContent(
                     shownItems = shownItems,
                     expanded = isExpanded,
                     forceExpandSub = forceExpand,
+                    alreadyPlayed = playedAnimations["mod:${group.title}"] == true,
+                    onAnimationPlayed = { playedAnimations["mod:${group.title}"] = true },
+                    subExpandedMap = subExpandedMap,
                     onToggle = {
                         haptic()
                         expandedMap[group.title] = !(expandedMap[group.title] == true)
@@ -292,6 +316,44 @@ internal fun ProgramDetailContent(
                 )
             }
         }
+    }
+
+    AnimatedVisibility(
+        visible = showJumpUp,
+        enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.85f),
+        exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.85f),
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .navigationBarsPadding()
+            .padding(end = 4.dp, bottom = 24.dp),
+    ) {
+        Surface(
+            onClick = {
+                haptic()
+                scope.launch {
+                    if (listState.firstVisibleItemScrollOffset > 40) {
+                        listState.animateScrollToItem(listState.firstVisibleItemIndex, 0)
+                    } else if (listState.firstVisibleItemIndex > 0) {
+                        listState.animateScrollToItem(0, 0)
+                    }
+                }
+            },
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+            shadowElevation = 6.dp,
+            modifier = Modifier.size(44.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = "返回上层标题",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp).rotate(-90f),
+                )
+            }
+        }
+    }
     }
 
     detailEntry?.let { entry ->
@@ -309,11 +371,15 @@ private fun ProgramHeroCard(
     takingCount: Int,
     failedCount: Int,
     unrepairedCount: Int,
+    alreadyPlayed: Boolean = false,
+    onAnimationPlayed: () -> Unit = {},
 ) {
-    val progressAnim = remember { Animatable(0f) }
-    LaunchedEffect(summary) {
-        progressAnim.snapTo(0f)
-        progressAnim.animateTo(1f, tween(650, easing = FastOutSlowInEasing))
+    val progressAnim = remember { Animatable(if (alreadyPlayed) 1f else 0f) }
+    LaunchedEffect(summary, alreadyPlayed) {
+        if (!alreadyPlayed) {
+            progressAnim.animateTo(1f, tween(650, easing = FastOutSlowInEasing))
+            onAnimationPlayed()
+        }
     }
     val required = summary.requiredCredits.takeIf { it > 0.0 } ?: 0.0
     val earnedAndTaking = summary.passedCredits + summary.inProgressCredits
@@ -470,6 +536,9 @@ private fun ProgramModuleCard(
     shownItems: List<AcademicEntry>,
     expanded: Boolean,
     forceExpandSub: Boolean = false,
+    alreadyPlayed: Boolean = false,
+    onAnimationPlayed: () -> Unit = {},
+    subExpandedMap: MutableMap<String, Boolean>,
     onToggle: () -> Unit,
     onClickCourse: (AcademicEntry) -> Unit,
 ) {
@@ -487,9 +556,12 @@ private fun ProgramModuleCard(
         animationSpec = tween(180),
         label = "program-chevron",
     )
-    val barAnim = remember { Animatable(0f) }
-    LaunchedEffect(group.title) {
-        barAnim.animateTo(1f, tween(500, easing = FastOutSlowInEasing))
+    val barAnim = remember { Animatable(if (alreadyPlayed) 1f else 0f) }
+    LaunchedEffect(group.title, alreadyPlayed) {
+        if (!alreadyPlayed) {
+            barAnim.animateTo(1f, tween(500, easing = FastOutSlowInEasing))
+            onAnimationPlayed()
+        }
     }
 
     Surface(
@@ -600,7 +672,6 @@ private fun ProgramModuleCard(
                 } else {
                     val subGroups = shownItems.groupBy { subModuleNameOf(it, group.title) }
                     val hasSubModules = subGroups.keys.any { it.isNotEmpty() }
-                    val subExpandedMap = remember(group.title) { mutableStateMapOf<String, Boolean>() }
                     if (hasSubModules) {
                         subGroups.forEach { (subName, subItems) ->
                             if (subName.isEmpty()) {
@@ -608,7 +679,8 @@ private fun ProgramModuleCard(
                                     ProgramCourseRow(entry = entry, onClick = { onClickCourse(entry) })
                                 }
                             } else {
-                                val subOpen = forceExpandSub || (subExpandedMap[subName] == true)
+                                val subKey = "${group.title}::$subName"
+                                val subOpen = forceExpandSub || (subExpandedMap[subKey] == true)
                                 val subPassed = subItems.count { entryStatusCategory(it) == "passed" }
                                 val subChevron by animateFloatAsState(
                                     targetValue = if (subOpen) 90f else 0f,
@@ -626,7 +698,7 @@ private fun ProgramModuleCard(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clickable {
-                                                    subExpandedMap[subName] = !subOpen
+                                                    subExpandedMap[subKey] = !subOpen
                                                 }
                                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically,
