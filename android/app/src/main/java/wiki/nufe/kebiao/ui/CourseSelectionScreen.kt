@@ -26,12 +26,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -48,6 +51,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -73,6 +78,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -117,7 +123,9 @@ import wiki.nufe.kebiao.data.SelectionPlan
 import wiki.nufe.kebiao.data.SelectionTurn
 import wiki.nufe.kebiao.data.VpnClient
 import wiki.nufe.kebiao.data.cleanTurnTitle
+import wiki.nufe.kebiao.data.extractSelectionFilters
 import wiki.nufe.kebiao.data.formatCompactTurnTime
+import wiki.nufe.kebiao.data.matchesQuickFilter
 import wiki.nufe.kebiao.data.validSelectionChoices
 
 private const val RACE_CONFIRMATION = "按志愿顺序发起请求，不等上一门出结果。确认选中任意一门后停止提交。\n\n如果批次允许多选，已提交的其他志愿也可能选中，系统不会自动退课。"
@@ -153,6 +161,8 @@ internal fun CourseSelectionScreen(
     var chosen by remember { mutableStateOf<List<Int>>(emptyList()) }
     var showPrioritySheet by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var selectedFilterKey by remember(selectedTurn?.id, activeScope) { mutableStateOf("all") }
+    var showFilterMenu by remember { mutableStateOf(false) }
     var overviewLoading by remember { mutableStateOf(false) }
     var catalogJob by remember { mutableStateOf<Job?>(null) }
     var catalogLoading by remember { mutableStateOf(false) }
@@ -283,7 +293,7 @@ internal fun CourseSelectionScreen(
         }
         editingPlan = existing
         chosen = existing?.lessons?.map { it.id }.orEmpty()
-        mode = existing?.mode ?: if (turn.limitCount > 1) "multiple" else "single"
+        mode = if (turn.limitCount <= 1) "single" else (existing?.mode ?: "multiple")
         val seeded = mutableMapOf<Int, SelectionLesson>()
         existing?.lessons?.forEach { seeded[it.id] = it }
         knownLessons = seeded
@@ -739,9 +749,6 @@ internal fun CourseSelectionScreen(
                                 "${formatCompactTurnTime(currentTurn.startAt, currentTurn.endAt, currentTurn.startText, nowSec)} · 限选 ${currentTurn.limitCount} 门",
                             )
                         }
-                        if (turns.size > 1) {
-                            TextButton(onClick = { closeCreator() }) { Text("换批次", fontSize = 12.sp) }
-                        }
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -804,17 +811,80 @@ internal fun CourseSelectionScreen(
                     }
                 }
 
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = {
-                        query = it
-                        lessonPage = 0
-                    },
+                val quickFilters = remember(catalog?.lessons) {
+                    extractSelectionFilters(catalog?.lessons.orEmpty())
+                }
+                val effectiveFilterKey = selectedFilterKey.takeIf { k -> quickFilters.any { it.key == k } } ?: "all"
+                val activeFilterLabel = quickFilters.firstOrNull { it.key == effectiveFilterKey }?.label ?: "全部"
+                val filterActive = effectiveFilterKey != "all"
+                val filterAccent = if (isSystemInDarkTheme()) Color(0xFF6C8CFF) else Color(0xFF4B63E0)
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("搜索课程、教师、上课时间") },
-                    shape = RoundedCornerShape(16.dp),
-                )
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = {
+                            query = it
+                            lessonPage = 0
+                        },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("搜索课程、教师、时间") },
+                        shape = RoundedCornerShape(16.dp),
+                    )
+                    if (quickFilters.isNotEmpty()) {
+                        Box {
+                            Surface(
+                                modifier = Modifier
+                                    .height(54.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { showFilterMenu = true },
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (filterActive) filterAccent.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surface,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    if (filterActive) filterAccent else MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
+                                ),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "$activeFilterLabel ▾",
+                                        fontSize = 13.sp,
+                                        fontWeight = if (filterActive) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (filterActive) filterAccent else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showFilterMenu,
+                                onDismissRequest = { showFilterMenu = false },
+                            ) {
+                                quickFilters.forEach { item ->
+                                    val selected = item.key == effectiveFilterKey
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                item.label,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (selected) filterAccent else MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        },
+                                        onClick = {
+                                            selectedFilterKey = item.key
+                                            lessonPage = 0
+                                            showFilterMenu = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
 
                 if (catalogLoading) {
@@ -823,8 +893,10 @@ internal fun CourseSelectionScreen(
                     val data = catalog
                     if (data != null) {
                         val filtered = data.lessons.filter { lesson ->
-                            query.isBlank() || listOf(lesson.name, lesson.courseName, lesson.code, lesson.time, lesson.teachers.joinToString(" "))
-                                .joinToString(" ").contains(query.trim(), ignoreCase = true)
+                            lesson.matchesQuickFilter(effectiveFilterKey) && (
+                                query.isBlank() || listOf(lesson.displayTitle, lesson.name, lesson.courseName, lesson.code, lesson.time, lesson.teachers.joinToString(" "))
+                                    .joinToString(" ").contains(query.trim(), ignoreCase = true)
+                                )
                         }
                         if (filtered.isEmpty()) {
                             SectionCard {
@@ -942,8 +1014,8 @@ internal fun CourseSelectionScreen(
                         Text(
                             when (mode) {
                                 "race" -> "并行抢一门"
-                                "multiple" -> "多门志愿（限选 ${activeTurn?.limitCount ?: 1} 门）"
-                                else -> "单门志愿"
+                                "multiple" -> "按序抢多门（限选 ${activeTurn?.limitCount ?: 1} 门）"
+                                else -> if ((activeTurn?.limitCount ?: 1) <= 1) "按序抢一门 · 限选 1 门" else "按序抢一门"
                             },
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -980,13 +1052,15 @@ internal fun CourseSelectionScreen(
         PopupCard(onDismissRequest = { showPrioritySheet = false }) {
             Text("志愿顺序", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
-            SelectionModeSwitch(mode = mode, enabled = editBlock == null && !saving, onModeChange = { mode = it })
-            Spacer(Modifier.height(8.dp))
+            if (turn.limitCount > 1) {
+                SelectionModeSwitch(mode = mode, enabled = editBlock == null && !saving, onModeChange = { mode = it })
+                Spacer(Modifier.height(8.dp))
+            }
             Hint(
                 when (mode) {
                     "race" -> "长按调整 2–10 个志愿的提交顺序。后面的课也可能先选中。"
                     "multiple" -> "本批次限选 ${turn.limitCount} 门 · 按序提交抢课，最多十项，长按调整。"
-                    else -> "按序提交抢课，最多十项，长按调整。"
+                    else -> if (turn.limitCount <= 1) "限选 1 门 · 按序顺延抢课，抢中即停，最多十项，长按调整。" else "按序提交抢课，最多十项，长按调整。"
                 },
             )
             Spacer(Modifier.height(10.dp))
@@ -1697,48 +1771,110 @@ private fun SelectionLessonRow(
     onAdd: () -> Unit,
     onRequestRemove: () -> Unit,
 ) {
+    val dark = isSystemInDarkTheme()
+    val indigoAccent = if (dark) Color(0xFF6C8CFF) else Color(0xFF4B63E0)
+    val onlineAccent = if (dark) Color(0xFF38BDF8) else Color(0xFF0EA5E9)
     val full = lesson.selectedCount != null && lesson.limitCount != null && lesson.selectedCount >= lesson.limitCount
+    val accentBarColor = when {
+        lesson.selected -> SuccessGreen
+        rank != null -> indigoAccent
+        full -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+        lesson.isOnlineCourse -> onlineAccent
+        else -> SuccessGreen
+    }
+    val teacherText = lesson.teachers.joinToString("、").ifEmpty { "教师待定" }
+    val timeText = lesson.time.ifEmpty { if (lesson.isOnlineCourse) "网络授课" else "时间待定" }
+
     Surface(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick),
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (full && !lesson.selected && rank == null) 0.72f else 1f)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = if (rank != null) indigoAccent.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surface,
         border = androidx.compose.foundation.BorderStroke(
             1.dp,
-            if (rank != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            if (rank != null) indigoAccent.copy(alpha = 0.55f)
             else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
         ),
     ) {
-        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier
+                    .width(3.5.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(50))
+                    .background(accentBarColor),
+            )
+            Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(lesson.displayTitle, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        lesson.displayTitle,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (lesson.isOnlineCourse) {
+                        Spacer(Modifier.width(6.dp))
+                        Tag("网课", onlineAccent)
+                    }
+                }
                 if (lesson.displaySubtitle.isNotEmpty()) {
                     Text(lesson.displaySubtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    "${lesson.teachers.joinToString("、").ifEmpty { "教师待定" }} · ${lesson.time.ifEmpty { "时间待定" }}",
+                    "$teacherText · $timeText",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(4.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (lesson.campus.isNotEmpty()) {
-                        Text(lesson.campus, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    val countText = when {
-                        lesson.selectedCount != null && lesson.limitCount != null ->
-                            "已选 ${lesson.selectedCount}/${lesson.limitCount}${if (full) " · 已满" else ""}"
-                        lesson.limitCount != null -> "容量 ${lesson.limitCount}"
-                        else -> null
-                    }
-                    if (countText != null) {
+                Spacer(Modifier.height(5.dp))
+                if (lesson.selectedCount != null && lesson.limitCount != null && lesson.limitCount > 0) {
+                    val ratio = (lesson.selectedCount.toFloat() / lesson.limitCount.toFloat()).coerceIn(0f, 1f)
+                    val barColor = if (full || ratio >= 0.85f) WarmOrange else SuccessGreen
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .width(56.dp)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                        ) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(ratio)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(50))
+                                    .background(barColor),
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
                         Text(
-                            countText,
+                            "已选 ${lesson.selectedCount}/${lesson.limitCount}${if (full) " · 已满" else ""}",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
-                            color = if (full) WarmOrange else SuccessGreen,
+                            color = barColor,
                         )
                     }
+                } else if (lesson.limitCount != null) {
+                    Text(
+                        "容量 ${lesson.limitCount}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = SuccessGreen,
+                    )
                 }
             }
             Spacer(Modifier.width(8.dp))
@@ -1749,12 +1885,25 @@ private fun SelectionLessonRow(
                         .clip(RoundedCornerShape(50))
                         .clickable(onClick = onRequestRemove),
                 ) {
-                    Tag("第 $rank 志愿 ×", MaterialTheme.colorScheme.primary)
+                    Tag("第 $rank 志愿 ×", indigoAccent)
                 }
                 full -> Tag("已满", WarmOrange)
-                !allowAdd -> Tag("可选", SuccessGreen)
-                else -> TextButton(onClick = onAdd, enabled = canAdd) {
-                    Text("+ 加入", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                !allowAdd -> Tag("可选", if (lesson.isOnlineCourse) onlineAccent else SuccessGreen)
+                else -> Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .alpha(if (canAdd) 1f else 0.45f)
+                        .clickable(enabled = canAdd, onClick = onAdd),
+                    shape = RoundedCornerShape(50),
+                    color = indigoAccent.copy(alpha = 0.12f),
+                ) {
+                    Text(
+                        "+ 加入",
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = indigoAccent,
+                    )
                 }
             }
         }
