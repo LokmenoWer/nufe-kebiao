@@ -3,6 +3,8 @@ package wiki.nufe.kebiao.data
 import android.content.Context
 import android.util.AtomicFile
 import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -34,6 +36,8 @@ internal object AcademicHubCache {
     private val lock = Any()
     @Volatile
     private var memory: Snapshot? = null
+    private val _version = MutableStateFlow(0L)
+    val version: StateFlow<Long> = _version
 
     fun peek(): Snapshot? = memory
 
@@ -62,6 +66,7 @@ internal object AcademicHubCache {
             val next = transform(base)
             memory = next
             seedProcessCache(next)
+            _version.value = _version.value + 1
             runCatching {
                 val file = AtomicFile(File(context.applicationContext.filesDir, FILE_NAME))
                 val bytes = DeviceKeys.encrypt(toJson(next).toString().toByteArray(Charsets.UTF_8), PURPOSE)
@@ -83,6 +88,7 @@ internal object AcademicHubCache {
             memory = null
             AcademicClient.clearCache()
             AtomicFile(File(context.applicationContext.filesDir, FILE_NAME)).delete()
+            _version.value = _version.value + 1
         }
     }
 

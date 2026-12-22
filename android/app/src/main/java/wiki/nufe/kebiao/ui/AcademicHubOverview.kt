@@ -296,6 +296,11 @@ internal fun AcademicHubOverview(
     }
 
     LaunchedEffect(Unit) {
+        AcademicHubCache.version.collect {
+            if (repo.accountEpoch == epoch) AcademicHubCache.peek()?.let { hub = it }
+        }
+    }
+    LaunchedEffect(Unit) {
         refreshHub(force = false)
     }
 
