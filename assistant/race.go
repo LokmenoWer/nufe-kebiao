@@ -119,7 +119,7 @@ func (s *School) raceRound(ctx context.Context) (message string, turnFull, uncer
 		requests[id] = req
 	}
 	reconcile := func(selected map[int]bool) {
-		if plan.LimitCount != nil && *plan.LimitCount > 0 && len(selected) >= *plan.LimitCount {
+		if plan.turnFull(selected) {
 			stopAdding()
 			turnFull = true
 			message = "本批次已选满，请核对教务系统"

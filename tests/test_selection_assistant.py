@@ -53,7 +53,7 @@ def _plan(uid, mode="single", monitor_first=False, auto_drop=False, target_count
     payload = {"turn_name": "体育2选课", "mode": mode, "monitor_first": monitor_first,
                "auto_drop": auto_drop, "lessons": lessons}
     if mode == "race":
-        payload.update(limit_count=2, target_count=1)
+        payload.update(limit_count=2, target_count=1, turn_lesson_ids=[1, 2, 3, 4])
     elif target_count is not None:
         payload.update(limit_count=target_count, target_count=target_count)
     with db.tx() as c:
@@ -123,7 +123,10 @@ def test_assistant_ws_race_round_trip(uid, helper_client, monkeypatch):
 
         features = sorted(sa.PLAN_FEATURES)
         assert rpc(1, "sync", features=features)["ok"]
-        assert rpc(2, "claim", features=features)["plan"]["id"] == plan_id
+        claimed = rpc(2, "claim", features=features)["plan"]
+        assert claimed["id"] == plan_id
+        assert claimed["turn_lesson_ids"] == [1, 2, 3, 4]
+        assert claimed["limit_count"] == 2
         assert "parallel_first" in sa.status(uid)["features"]
         assert rpc(3, "heartbeat", plan_id=plan_id)["ok"]
         request = {"plan_id": plan_id, "lesson_id": 2, "request_id": "r2"}
@@ -243,11 +246,19 @@ def test_multiple_course_finish_stops_at_turn_limit(uid, monkeypatch):
     plan_id = _plan(uid, mode="multiple", target_count=1)
     monkeypatch.setattr(sa.service, "request_refresh", lambda *args: None)
     assert sa.claim(uid, ["multiple", "auto_drop"])["plan"] is None
-    claimed = sa.claim(uid, ["multiple", "preference_limit"])
+    claimed = sa.claim(uid, ["multiple", "preference_limit", "turn_limit_scope"])
     assert claimed["plan"]["limit_count"] == 1 and claimed["plan"]["target_count"] == 1
     assert sa.finish(uid, plan_id, "success", 1, "已选中 瑜伽2", "request-1")["continue"] is False
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
     assert fresh["status"] == "success" and cs._selected_ids(fresh) == {1}
+
+
+@pytest.mark.parametrize("mode", ["race", "multiple"])
+def test_legacy_assistant_receives_target_without_semester_wide_limit(uid, mode):
+    _plan(uid, mode=mode, target_count=1)
+    claimed = sa.claim(uid, ["race", "multiple", "preference_limit"])["plan"]
+    assert claimed["limit_count"] is None and claimed["target_count"] == 1
+    assert claimed["turn_lesson_ids"] == []
 
 
 def test_race_requires_capable_assistant_or_server_handoff(uid, monkeypatch):
@@ -265,7 +276,7 @@ def test_race_requires_capable_assistant_or_server_handoff(uid, monkeypatch):
     sa.sync(uid, [*old, "race"])
     assert "race" in sa.status(uid)["features"]
     assert cs.run_due() == 0
-    plan = sa.claim(uid, ["race"])["plan"]
+    plan = sa.claim(uid, ["race", "turn_limit_scope"])["plan"]
     assert plan["id"] == plan_id and plan["mode"] == "race"
     assert plan["limit_count"] == 2 and plan["target_count"] == 1
     assert not plan["monitor_first"] and not plan["auto_drop"]

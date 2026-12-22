@@ -464,8 +464,7 @@ def _fetch_turn_options(session: PoliteSession, token: str, student_id: int, tur
     semester_id = _int_id(semester.get("id"))
     if semester_id is None:
         raise SelectionError("选课批次缺少学期信息", 502)
-    selected_data = _api(session, token, "GET", f"/selected-lessons/{turn_id}/{student_id}") or []
-    selected = {lid for x in selected_data if isinstance(x, dict) if (lid := _int_id(x.get("id"))) is not None}
+    selected = _school_selected_ids(session, token, student_id, turn_id)
     return options, semester, semester_id, selected
 
 
@@ -502,7 +501,7 @@ def _lessons(session: PoliteSession, token: str, student_id: int, turn_id: int, 
         "semester_id": semester_id,
         "semester_name": str(semester.get("nameZh") or semester_id),
         "lessons": lessons_list,
-        "selected_lesson_ids": sorted(selected),
+        "selected_lesson_ids": sorted(item["id"] for item in lessons_list if item["selected"]),
         "total": total,
         "truncated": total > len(lessons_list),
         "tabs": tabs,
@@ -539,17 +538,43 @@ def _collect_allowed_course_ids(
     return allowed_course_ids, public_ids, incomplete
 
 
-def _lookup_plan_lessons(session: PoliteSession, token: str, student_id: int, turn_id: int, lesson_ids: list[int]) -> dict[str, Any]:
+def _lookup_plan_lessons(
+    session: PoliteSession, token: str, student_id: int, turn_id: int, lesson_ids: list[int], *, include_turn: bool = False,
+) -> dict[str, Any]:
     options, _semester, semester_id, selected = _fetch_turn_options(session, token, student_id, turn_id)
-    tab_ids = {t["id"] for t in _turn_tabs(options)}
-    only_public = tab_ids == {"public"}
-    raws, _ = _query_lessons_raw(session, token, student_id, turn_id, semester_id, ids=lesson_ids, flag="PUBLIC" if only_public else None)
-    items = [item for raw in raws if (item := _lesson(raw, selected))]
-    if tab_ids and "all" not in tab_ids and "cross" not in tab_ids and not only_public:
-        allowed, public_ids, incomplete = _collect_allowed_course_ids(session, token, student_id, turn_id, semester_id, options, tab_ids, lesson_ids)
-        if not incomplete:
-            items = [item for item in items if item["id"] in public_ids or item.get("course_id") in allowed]
-    return {"semester_id": semester_id, "lessons": items, "selected_lesson_ids": sorted(selected)}
+    tabs = [t["id"] for t in _turn_tabs(options)]
+    tab_ids = set(tabs)
+    items: list[dict[str, Any]] = []
+    lookup_ids = lesson_ids
+    if include_turn:
+        # selected-lessons 会返回整学期的课程。保存时记录批次教学班，开抢时无需再查目录。
+        scopes = ["all"] if "all" in tab_ids else tabs or ["default"]
+        fetcher = _TurnScopeFetcher(session, token, student_id, turn_id, semester_id, options, len(scopes) > 1)
+        results = [res for scope in scopes if (res := fetcher.fetch(scope)) is not None]
+        items, total = _merge_scope_lessons(results, selected)
+        lookup_ids = []
+        if total > len(items):
+            # 大批次的目录可能截断，单独核实缺失的志愿和已选教学班。
+            seen = {item["id"] for item in items}
+            lookup_ids = sorted((set(lesson_ids) | selected) - seen)
+    if lookup_ids:
+        only_public = tab_ids == {"public"}
+        raws, _ = _query_lessons_raw(
+            session, token, student_id, turn_id, semester_id, ids=lookup_ids, flag="PUBLIC" if only_public else None,
+        )
+        matches = [item for raw in raws if (item := _lesson(raw, selected))]
+        if tab_ids and not tab_ids.intersection({"all", "cross"}) and not only_public:
+            allowed, public_ids, incomplete = _collect_allowed_course_ids(
+                session, token, student_id, turn_id, semester_id, options, tab_ids, lookup_ids,
+            )
+            if not incomplete:
+                matches = [item for item in matches if item["id"] in public_ids or item.get("course_id") in allowed]
+        items.extend(matches)
+    turn_ids = {item["id"] for item in items}
+    return {
+        "semester_id": semester_id, "lessons": items,
+        "turn_lesson_ids": sorted(turn_ids), "selected_lesson_ids": sorted(selected & turn_ids),
+    }
 
 
 def lessons(uid: int, student_id: int, turn_id: int, *, scope: str | None = None) -> dict[str, Any]:
@@ -659,11 +684,11 @@ def save_plan(
         raise SelectionError("这个选课批次已经结束")
     if turn["virtual_wallet"]:
         raise SelectionError("该批次需要积分竞价，请前往学校选课系统操作")
-    catalog = _lookup_plan_lessons(session, token, student_id, turn_id, lesson_ids)
     limit_count = max(1, turn["limit_count"]) if mode in ("multiple", "race") else None
     if mode == "race" and not turn.get("limit_count_known", True):
         # 展示用的默认值 1 不代表学校确实只允许选一门。
         limit_count = None
+    catalog = _lookup_plan_lessons(session, token, student_id, turn_id, lesson_ids, include_turn=limit_count is not None)
     remaining = limit_count - len(catalog["selected_lesson_ids"]) if limit_count is not None else 1
     if remaining <= 0:
         raise SelectionError(f"本批次已选满 {limit_count} 门课程，无需重复抢课")
@@ -673,6 +698,8 @@ def save_plan(
         "limit_count": limit_count, "target_count": remaining if mode == "multiple" else 1,
         "monitor_first": bool(monitor_first), "auto_drop": bool(auto_drop),
     }
+    if limit_count is not None:
+        payload["turn_lesson_ids"] = catalog["turn_lesson_ids"]
     _upsert_plan(uid, student_id, turn_id, catalog["semester_id"], turn, payload)
     _save_session(uid, session)
     row = db.connect().execute("SELECT * FROM selection_plans WHERE user_id=? AND turn_id=?", (uid, turn_id)).fetchone()
@@ -788,7 +815,7 @@ def enqueue(plan_id: int, uid: int | None = None, manual: bool = False) -> dict[
 
 def _school_selected_ids(session: PoliteSession, token: str, student_id: int, turn_id: int) -> set[int]:
     data = _api(session, token, "GET", f"/selected-lessons/{turn_id}/{student_id}") or []
-    return {x["id"] for x in data if isinstance(x, dict) and isinstance(x.get("id"), int)}
+    return {lid for x in data if isinstance(x, dict) and (lid := _int_id(x.get("id"))) is not None}
 
 
 def _lesson_counts(session: PoliteSession, token: str, lesson_ids: list[int]) -> dict[int, int | None]:
@@ -1355,6 +1382,8 @@ class _RaceRound:
         self.token = token
         self.lessons = payload["lessons"]
         self.limit = payload.get("limit_count")
+        # 旧计划没有批次目录，只能确认志愿属于本批次。
+        self.turn_lesson_ids = set(payload.get("turn_lesson_ids") or ()) | {item["id"] for item in self.lessons}
         self.turn_full = False
         self.stop_adding = threading.Event()
         self.known = _selected_ids(row)
@@ -1385,7 +1414,7 @@ class _RaceRound:
         finally:
             if timeout is not None:
                 session.request_timeout = timeout
-        if self.limit and len(selected) >= self.limit:
+        if self.limit and len(selected & self.turn_lesson_ids) >= self.limit:
             self.turn_full = True
             self.stop_adding.set()
         for lesson in self.lessons:

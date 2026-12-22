@@ -22,7 +22,7 @@ class SelectionCurlIn(BaseModel):
 
 
 class AssistantClaimIn(BaseModel):
-    features: list[str] = Field(default_factory=list, max_length=8)
+    features: list[str] = Field(default_factory=list, max_length=9)
 
 
 class AssistantPlanIn(BaseModel):

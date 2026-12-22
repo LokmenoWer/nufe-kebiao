@@ -62,7 +62,7 @@ def uid():
         return c.execute("INSERT INTO users(student_id,created_at) VALUES('2120250000',?)", (NOW,)).lastrowid
 
 
-def _mock_catalog(monkeypatch, selected=None):
+def _mock_catalog(monkeypatch, selected=None, *, public=False, extra_ids=(), limit=1):
     session = object()
     monkeypatch.setattr(cs, "_session", lambda uid: session)
     monkeypatch.setattr(cs, "_token", lambda uid, s: (s, "token"))
@@ -73,15 +73,21 @@ def _mock_catalog(monkeypatch, selected=None):
         if path == "/students":
             return [{"id": 122385, "code": "2120250000"}]
         if path.startswith("/open-turns/"):
-            return [_turn_raw()]
+            return [_turn_raw(limitCount=limit)]
         if path.endswith("/select"):
-            return {"semester": {"id": 181, "nameZh": "2026-2027-2"}}
+            return {"semester": {"id": 181, "nameZh": "2026-2027-2"},
+                    "turn": {"turnTab": {"showPublicCourseTab": public}}}
         if path.startswith("/selected-lessons/"):
             return [{"id": x} for x in selected or []]
         if path.startswith("/query-lesson/"):
             assert payload["canSelect"] == 1 and not isinstance(payload["canSelect"], bool)
-            return {"lessons": [_lesson_raw(), _lesson_raw(118784, 120266, minorCourse={"nameZh": "网球2"})],
-                    "pageInfo": {"totalRows": 2}}
+            if public:
+                assert payload["flag"] == "PUBLIC"
+            lessons = [_lesson_raw(), _lesson_raw(118784, 120266, minorCourse={"nameZh": "网球2"})]
+            lessons.extend(_lesson_raw(lid) for lid in extra_ids)
+            if "ids" in payload:
+                lessons = [lesson for lesson in lessons if lesson["id"] in payload["ids"]]
+            return {"lessons": lessons, "pageInfo": {"totalRows": len(lessons)}}
         if path == "/std-count":
             assert params["lessonIds"] == "118785,118784"
             return {"118785": "12-0", "118784": 34}
@@ -106,10 +112,43 @@ def test_save_plan_validates_and_stores_final_payload(uid, monkeypatch):
 
 
 def test_lessons_include_live_selected_counts(uid, monkeypatch):
-    _mock_catalog(monkeypatch)
+    _mock_catalog(monkeypatch, selected=[118784, 99, 98])
     result = cs.lessons(uid, 122385, 1321)
+    assert result["selected_lesson_ids"] == [118784]
     assert [lesson["selected_count"] for lesson in result["lessons"]] == [12, 34]
     assert [lesson["limit_count"] for lesson in result["lessons"]] == [34, 34]
+
+
+@pytest.mark.parametrize("mode", ["multiple", "race"])
+def test_save_plan_ignores_ten_other_semester_lessons_before_open(uid, monkeypatch, mode):
+    _mock_catalog(monkeypatch, selected=range(10, 20), public=True, extra_ids=[118786])
+    plan = cs.save_plan(uid, 122385, 1321, [118784, 118785], mode=mode)
+    assert plan["status"] == "scheduled" and plan["start_at"] > db.now()
+    assert plan["target_count"] == plan["limit_count"] == 1
+    assert plan["selected_lesson_ids"] == []
+    row = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan["id"],)).fetchone()
+    assert cs._payload(row)["turn_lesson_ids"] == [118784, 118785, 118786]
+
+
+@pytest.mark.parametrize("mode", ["multiple", "race"])
+def test_save_plan_counts_selected_non_preference_in_same_turn(uid, monkeypatch, mode):
+    _mock_catalog(monkeypatch, selected=[98, 99, 118786], public=True, extra_ids=[118786])
+    with pytest.raises(cs.SelectionError, match="本批次已选满 1 门"):
+        cs.save_plan(uid, 122385, 1321, [118784, 118785], mode=mode)
+
+
+def test_multiple_deducts_only_distinct_selected_lessons_in_turn(uid, monkeypatch):
+    _mock_catalog(monkeypatch, selected=[98, 99, 118786, "118786"], extra_ids=[118786], limit=2)
+    plan = cs.save_plan(uid, 122385, 1321, [118784, 118785], mode="multiple")
+    assert plan["limit_count"] == 2 and plan["target_count"] == 1
+
+
+def test_truncated_public_catalog_checks_missing_preferences_and_enrollments(uid, monkeypatch):
+    _mock_catalog(monkeypatch, selected=[99, 118787], public=True, extra_ids=[118786, 118787], limit=2)
+    monkeypatch.setattr(cs, "MAX_LESSONS", 2)
+    plan = cs.save_plan(uid, 122385, 1321, [118784, 118786], mode="multiple")
+    assert plan["target_count"] == 1
+    assert [lesson["id"] for lesson in plan["lessons"]] == [118784, 118786]
 
 
 def test_save_plan_rejects_unknown_duplicate_and_already_selected(uid, monkeypatch):
@@ -1287,15 +1326,17 @@ def test_save_race_requires_at_least_two_preferences_and_no_auto_drop(uid, monke
     monkeypatch.setattr(cs, "_turn", lambda *args: cs._turn_from_raw(_turn_raw(limitCount=3), 122385))
     plan = cs.save_plan(uid, 122385, 1321, [118784, 118785], mode="race")
     assert plan["limit_count"] == 3 and plan["target_count"] == 1
-    _mock_catalog(monkeypatch, selected=[99, 98, 97])
+    _mock_catalog(monkeypatch, selected=[99, 98, 97], extra_ids=[99, 98, 97])
     with pytest.raises(cs.SelectionError, match="已选满"):
         cs.save_plan(uid, 122385, 1321, [118785, 118784], mode="race")
 
 
-def _race_plan(uid, monkeypatch, *, count=3, limit=1, lead=-0.1):
+def _race_plan(uid, monkeypatch, *, count=3, limit=1, lead=-0.1, turn_ids=None):
     row = _running_plan(uid, monkeypatch, mode="race", lesson_count=3)
     payload = cs._payload(row)
     payload.update(limit_count=limit, target_count=1)
+    if turn_ids is not None:
+        payload["turn_lesson_ids"] = turn_ids
     payload["lessons"] = payload["lessons"][:count] + [
         {"id": lid, "name": f"课程 {lid}", "request": {"lessonAssoc": lid}}
         for lid in range(4, count + 1)
@@ -1538,9 +1579,18 @@ def test_race_stalled_result_queries_leave_room_for_all_new_submissions(uid, mon
     assert cs.plans(uid)[0]["selected_lesson_ids"] == [7]
 
 
+@pytest.mark.parametrize("turn_ids", [None, [1, 2, 3, 80]])
+def test_race_preflight_ignores_unrelated_courses_for_new_and_legacy_plans(uid, monkeypatch, turn_ids):
+    row = _race_plan(uid, monkeypatch, limit=1, turn_ids=turn_ids)
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: set(range(10, 20)))
+    runner = cs._RaceRound(row, "token", cs._payload(row))
+    runner.reconcile(object(), {}, resume=True)
+    assert not runner.turn_full and runner.can_submit()
+
+
 @pytest.mark.parametrize("school, expected", [({2, 80}, "success"), ({80, 81}, "failed")])
-def test_turn_already_full_stops_submitting_even_with_unrelated_courses(uid, monkeypatch, school, expected):
-    row = _race_plan(uid, monkeypatch, limit=2)
+def test_turn_already_full_stops_submitting_even_with_non_preferences(uid, monkeypatch, school, expected):
+    row = _race_plan(uid, monkeypatch, limit=2, turn_ids=[1, 2, 3, 80, 81])
     cs.store.set_race_pending(row["id"], 1, "unconfirmed")
     monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: school)
     monkeypatch.setattr(cs, "_submit", lambda *args: pytest.fail("批次已选满"))

@@ -317,11 +317,11 @@ func TestSchoolRunMultipleCoursesResumesOnlyRemaining(t *testing.T) {
 }
 
 func TestSchoolReportSelectedHonorsTurnLimit(t *testing.T) {
-	reports := 0
+	var reports atomic.Int32
 	rpcServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/assistant/finish" {
-			reports++
+			reports.Add(1)
 		}
 		_, _ = w.Write([]byte(`{"ok":true,"continue":false}`))
 	}))
@@ -330,13 +330,39 @@ func TestSchoolReportSelectedHonorsTurnLimit(t *testing.T) {
 		config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000},
 		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0),
 	}
-	plan := &Plan{ID: 9, Mode: "multiple", LimitCount: testLimit(2), TargetCount: 2, SelectedLessonIDs: []int{2, 3}, Lessons: []Lesson{
-		{ID: 1, Name: "瑜伽2"}, {ID: 2, Name: "网球2"}, {ID: 3, Name: "游泳2"},
-	}}
-	school := &School{worker: worker, plan: plan}
-	stop, err := school.reportSelected(map[int]bool{2: true, 3: true}, "")
-	if err != nil || !stop || reports != 1 {
-		t.Fatalf("limit completion was not reported: stop=%v reports=%d err=%v", stop, reports, err)
+	for _, tc := range []struct {
+		name     string
+		limit    *int
+		target   int
+		turnIDs  []int
+		selected map[int]bool
+		complete bool
+	}{
+		{"remaining target before turn limit", testLimit(3), 1, []int{2, 3}, map[int]bool{2: true}, true},
+		{"remaining target without limit", nil, 1, nil, map[int]bool{2: true}, true},
+		{"missing target falls back to limit", testLimit(2), 0, nil, map[int]bool{2: true, 3: true}, true},
+		{"duplicate and unrelated classes", testLimit(2), 2, []int{2, 2, 3, 4}, map[int]bool{2: true, 999: true}, false},
+		{"non-preference in this turn", testLimit(2), 2, []int{4}, map[int]bool{2: true, 4: true}, true},
+		{"legacy preferences", testLimit(2), 2, nil, map[int]bool{2: true, 3: true}, true},
+		{"legacy unrelated class", testLimit(2), 2, nil, map[int]bool{2: true, 999: true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reports.Store(0)
+			plan := &Plan{
+				ID: 9, Mode: "multiple", LimitCount: tc.limit, TargetCount: tc.target,
+				TurnLessonIDs: tc.turnIDs, SelectedLessonIDs: []int{2, 3},
+				Lessons: []Lesson{{ID: 1, Name: "瑜伽2"}, {ID: 2, Name: "网球2"}, {ID: 3, Name: "游泳2"}},
+			}
+			school := &School{worker: worker, plan: plan}
+			stop, err := school.reportSelected(tc.selected, "")
+			var expectedReports int32
+			if tc.complete {
+				expectedReports = 1
+			}
+			if err != nil || stop != tc.complete || reports.Load() != expectedReports {
+				t.Fatalf("stop=%v reports=%d err=%v", stop, reports.Load(), err)
+			}
+		})
 	}
 }
 

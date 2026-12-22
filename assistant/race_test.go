@@ -208,7 +208,7 @@ func TestRaceStalledQueriesLeaveRoomForLaterApplications(t *testing.T) {
 	}
 }
 
-func TestRaceReportsFullTurnWithUnrelatedCourse(t *testing.T) {
+func TestRaceReportsFullTurnWithNonPreferenceInTurn(t *testing.T) {
 	var full atomic.Bool
 	s := mockRace(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/selected-lessons/2/1" {
@@ -222,9 +222,47 @@ func TestRaceReportsFullTurnWithUnrelatedCourse(t *testing.T) {
 	})
 	s.plan.Attempts = 2
 	s.plan.LimitCount = testLimit(1)
+	s.plan.TurnLessonIDs = []int{999}
 	s.run(context.Background())
 	if !full.Load() {
 		t.Fatal("confirmed full turn not reported")
+	}
+}
+
+func TestRaceIgnoresEnrollmentsOutsideTurn(t *testing.T) {
+	for _, turn := range [][]int{nil, {1, 2, 3}} {
+		t.Run(fmt.Sprintf("turn=%v", turn), func(t *testing.T) {
+			var checks, submissions, polls atomic.Int32
+			var done atomic.Bool
+			s := mockRace(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/selected-lessons/2/1":
+					checks.Add(1)
+					_, _ = io.WriteString(w, `{"data":[{"id":999}]}`)
+				case "/add-request":
+					id := raceLessonID(t, r)
+					submissions.Add(1)
+					fmt.Fprintf(w, `{"data":"r%d"}`, id)
+				case "/add-drop-response/1/r1", "/add-drop-response/1/r2":
+					polls.Add(1)
+					_, _ = io.WriteString(w, `{"data":{"success":false}}`)
+				default:
+					t.Errorf("unexpected request: %s", r.URL)
+				}
+			}, func(call raceRPC) {
+				if call.Outcome == "race_done" {
+					done.Store(!call.TurnFull)
+				}
+			})
+			s.plan.Attempts = 2
+			s.plan.Lessons = s.plan.Lessons[:2]
+			s.plan.TurnLessonIDs = turn
+			s.plan.LimitCount = testLimit(1)
+			s.run(context.Background())
+			if !done.Load() || checks.Load() != 1 || submissions.Load() != 2 || polls.Load() != 2 {
+				t.Fatalf("done=%t checks=%d submissions=%d polls=%d", done.Load(), checks.Load(), submissions.Load(), polls.Load())
+			}
+		})
 	}
 }
 
@@ -523,6 +561,7 @@ func TestRaceFirstRoundPreflightStopsWhenTurnFull(t *testing.T) {
 	})
 	s.plan.StartAt = float64(time.Now().Add(600*time.Millisecond).UnixNano()) / 1e9
 	s.plan.LimitCount = testLimit(1)
+	s.plan.TurnLessonIDs = []int{999}
 	s.run(context.Background())
 	if !full.Load() {
 		t.Fatal("failed to stop when preflight showed a full turn")

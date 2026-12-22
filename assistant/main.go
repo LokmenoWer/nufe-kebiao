@@ -25,10 +25,10 @@ import (
 	"time"
 )
 
-const version = "1.6.0"
+const version = "1.6.1"
 const resultPolls = 8
 
-var assistantFeatures = []string{"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync", "race", "parallel_first"}
+var assistantFeatures = []string{"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync", "race", "parallel_first", "turn_limit_scope"}
 
 var errAuthentication = errors.New("学校登录态已失效，请在网页重新登录后下载新配对包")
 
@@ -61,6 +61,7 @@ type Plan struct {
 	ID                int            `json:"id"`
 	StudentID         int            `json:"student_id"`
 	TurnID            int            `json:"turn_id"`
+	TurnLessonIDs     []int          `json:"turn_lesson_ids,omitempty"`
 	SemesterID        int            `json:"semester_id"`
 	StartAt           float64        `json:"start_at"`
 	EndAt             float64        `json:"end_at"`
@@ -691,6 +692,26 @@ func (s *School) selectedWith(send schoolSender) (map[int]bool, error) {
 	return selected, nil
 }
 
+// The school may return enrollments from the entire semester. Count only
+// known classes in this turn, including preferences on older or partial plans.
+func (p *Plan) turnFull(selected map[int]bool) bool {
+	if p.LimitCount == nil || *p.LimitCount <= 0 || len(selected) < *p.LimitCount {
+		return false
+	}
+	matched := make(map[int]bool, len(selected))
+	for _, lesson := range p.Lessons {
+		if selected[lesson.ID] {
+			matched[lesson.ID] = true
+		}
+	}
+	for _, id := range p.TurnLessonIDs {
+		if selected[id] {
+			matched[id] = true
+		}
+	}
+	return len(matched) >= *p.LimitCount
+}
+
 func (s *School) knownSelected() map[int]bool {
 	selected := make(map[int]bool, len(s.plan.SelectedLessonIDs))
 	for _, id := range s.plan.SelectedLessonIDs {
@@ -785,8 +806,9 @@ func (s *School) reportSelectedFor(selected map[int]bool, requestLessonID *int, 
 	}
 	complete := false
 	if s.plan.Mode == "multiple" {
+		// The server already deducted prior enrollments from the plan target.
 		target := s.plan.TargetCount
-		if s.plan.LimitCount != nil && *s.plan.LimitCount > 0 {
+		if target <= 0 && s.plan.LimitCount != nil && *s.plan.LimitCount > 0 {
 			target = *s.plan.LimitCount
 		}
 		if target <= 0 {
@@ -798,7 +820,7 @@ func (s *School) reportSelectedFor(selected map[int]bool, requestLessonID *int, 
 				planSelectedCount++
 			}
 		}
-		complete = len(s.plan.Lessons) > 0 && (planSelectedCount >= target || (s.plan.LimitCount != nil && *s.plan.LimitCount > 0 && len(selected) >= *s.plan.LimitCount))
+		complete = len(s.plan.Lessons) > 0 && (planSelectedCount >= target || s.plan.turnFull(selected))
 	} else {
 		for _, lesson := range s.plan.Lessons {
 			if selected[lesson.ID] && (lesson.ID == s.plan.Lessons[0].ID || !s.plan.MonitorFirst) {

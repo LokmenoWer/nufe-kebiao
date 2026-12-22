@@ -15,7 +15,7 @@ from .selection import store
 
 TOKEN_PREFIX = "nsa_"  # noqa: S105 - token format prefix, not a secret
 TOKEN_RE = re.compile(r"nsa_[A-Za-z0-9_-]{40,50}")
-PLAN_FEATURES = {"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync", "race", "parallel_first"}
+PLAN_FEATURES = {"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync", "race", "parallel_first", "turn_limit_scope"}
 PLATFORMS = {
     "windows-amd64": ("selection-helper-windows-amd64.exe", "selection-helper.exe"),
     "macos-arm64": ("selection-helper-macos-arm64", "selection-helper"),
@@ -221,6 +221,8 @@ def claim(uid: int, features: list[str] | None = None) -> dict:
         raise
     if payload is None:
         raise cs.SelectionError("本地助手无法读取计划数据", 409)
+    # 旧助手会用整学期已选数比较 limit_count，只下发已扣除本批次占用的目标门数。
+    scoped = "turn_limit_scope" in supported
     return {
         "plan": {
             "id": row["id"], "student_id": row["student_assoc"], "turn_id": row["turn_id"],
@@ -231,7 +233,8 @@ def claim(uid: int, features: list[str] | None = None) -> dict:
             "monitoring": cs._monitoring(row),
             "recovery_lesson_id": row["recovery_lesson_id"],
             "selected_lesson_ids": sorted(cs._selected_ids(row)),
-            "mode": cs._mode(payload), "limit_count": payload.get("limit_count"),
+            "mode": cs._mode(payload), "limit_count": payload.get("limit_count") if scoped else None,
+            "turn_lesson_ids": payload.get("turn_lesson_ids", []) if scoped else [],
             "target_count": cs._target_count(payload), "monitor_first": bool(payload.get("monitor_first")),
             "auto_drop": bool(payload.get("auto_drop")), "lessons": payload.get("lessons") or [],
         },
