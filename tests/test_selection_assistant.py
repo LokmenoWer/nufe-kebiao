@@ -2,15 +2,18 @@ import io
 import json
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
 
 import pytest
-from fastapi import Response
+from fastapi import Response, WebSocketDisconnect
 from fastapi.testclient import TestClient
 
 from app import course_selection as cs
-from app import crypto, db
+from app import crypto, db, reloader
 from app import selection_assistant as sa
 from app.main import app
+from app.routers import selection
 from app.security import create_session
 
 NOW = time.time()
@@ -41,13 +44,17 @@ def _plan(uid, mode="single", monitor_first=False, auto_drop=False, target_count
     lessons = [
         {"id": 1, "name": "瑜伽2", "request": {"lessonAssoc": 1, "virtualCost": None, "scheduleGroupAssoc": 11}},
     ]
-    if mode == "multiple" or monitor_first:
+    if mode in ("multiple", "race") or monitor_first:
         lessons.append(
             {"id": 2, "name": "网球2", "request": {"lessonAssoc": 2, "virtualCost": None, "scheduleGroupAssoc": 22}},
         )
+    if mode == "race":
+        lessons.append({"id": 3, "name": "游泳2", "request": {"lessonAssoc": 3, "virtualCost": None}})
     payload = {"turn_name": "体育2选课", "mode": mode, "monitor_first": monitor_first,
                "auto_drop": auto_drop, "lessons": lessons}
-    if target_count is not None:
+    if mode == "race":
+        payload.update(limit_count=2, target_count=1)
+    elif target_count is not None:
         payload.update(limit_count=target_count, target_count=target_count)
     with db.tx() as c:
         c.execute("UPDATE users SET enc_cookies=? WHERE id=?", (crypto.encrypt_json([
@@ -71,6 +78,103 @@ def test_package_authenticates_and_rotates_token(uid, tmp_path, monkeypatch):
     sa.revoke(uid)
     with pytest.raises(sa.cs.SelectionError, match="配对已失效"):
         sa.authenticate(second["token"])
+
+
+@pytest.fixture()
+def helper_client(uid, tmp_path, monkeypatch):
+    token = _package(uid, tmp_path, monkeypatch)["token"]
+    return TestClient(app, headers={"Authorization": f"Bearer {token}"})
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer invalid"}])
+def test_assistant_ws_denies_upgrade_without_pairing(headers):
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with TestClient(app).websocket_connect("/assistant/ws", headers=headers):
+            pytest.fail("unpaired WebSocket was accepted")
+    assert exc.value.code == 1008
+
+
+def test_assistant_ws_requires_secure_transport_and_rechecks_revocation(uid, helper_client, monkeypatch):
+    monkeypatch.setattr(selection, "FORCE_HTTPS", True)
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with helper_client.websocket_connect("/assistant/ws"):
+            pytest.fail("cleartext WebSocket was accepted")
+    assert exc.value.code == 1008
+    with helper_client.websocket_connect("wss://testserver/assistant/ws") as socket:
+        socket.send_json({"id": 1, "path": "ping", "body": {}})
+        assert socket.receive_json()["body"]["status"]["enabled"]
+        sa.revoke(uid)
+        socket.send_json({"id": 2, "path": "claim", "body": {}})
+        reply = socket.receive_json()
+        assert reply["id"] == 2 and reply["status"] == 401
+        assert "配对已失效" in reply["body"]["detail"]
+        assert socket.receive()["code"] == 1008
+
+
+def test_assistant_ws_race_round_trip(uid, helper_client, monkeypatch):
+    plan_id = _plan(uid, mode="race")
+    monkeypatch.setattr(sa.service, "request_refresh", lambda *args: None)
+    with helper_client.websocket_connect("/assistant/ws") as socket:
+        def rpc(rpc_id, path, **body):
+            socket.send_json({"id": rpc_id, "path": path, "body": body})
+            reply = socket.receive_json()
+            assert reply["id"] == rpc_id and reply["status"] == 200
+            return reply["body"]
+
+        assert rpc(1, "sync", features=["race"])["ok"]
+        assert rpc(2, "claim", features=["race"])["plan"]["id"] == plan_id
+        assert rpc(3, "heartbeat", plan_id=plan_id)["ok"]
+        request = {"plan_id": plan_id, "lesson_id": 2, "request_id": "r2"}
+        assert rpc(4, "pending", **request)["ok"]
+        assert rpc(5, "event", **request, stage="submit", outcome="accepted")["ok"]
+        assert cs.plans(uid)[0]["pending_lesson_ids"] == [2]
+        assert rpc(6, "pending/clear", **request)["ok"]
+        assert not cs.plans(uid)[0]["pending_lesson_ids"]
+        assert rpc(7, "finish", **request, outcome="success")["continue"]
+        assert not rpc(8, "finish", plan_id=plan_id, outcome="race_done")["continue"]
+    assert cs.plans(uid)[0]["selected_lesson_id"] == 2
+
+
+def test_assistant_ws_errors_and_size_limit(helper_client):
+    with helper_client.websocket_connect("/assistant/ws") as socket:
+        socket.send_text("invalid")
+        assert socket.receive_json()["status"] == 422
+        for path, body, status in [
+            ("unrecognized", {}, 404),
+            ("claim", {"features": ["x" * 31]}, 422),
+            ("pending", {"plan_id": 1}, 422),
+            ("heartbeat", {"plan_id": 999}, 409),
+        ]:
+            socket.send_json({"id": 3, "path": path, "body": body})
+            reply = socket.receive_json()
+            assert reply["status"] == status and reply["id"] == 3 and reply["body"]["detail"]
+        socket.send_text("课" * 12000)
+        assert socket.receive()["code"] == 1009
+
+
+def test_assistant_ws_parallel_rpc_does_not_hold_reload_barrier_between_calls(helper_client, monkeypatch):
+    started, release = Event(), Event()
+
+    def slow_sync(uid, features):
+        assert reloader._in_request_ctx.get()
+        started.set()
+        assert release.wait(5)
+        return {"ok": True}
+
+    monkeypatch.setattr(sa, "sync", slow_sync)
+    before = reloader._inflight_requests
+    with helper_client.websocket_connect("/assistant/ws") as socket:
+        try:
+            socket.send_json({"id": 10, "path": "sync", "body": {}})
+            assert started.wait(5)
+            socket.send_json({"id": 11, "path": "ping", "body": {}})
+            reply = socket.receive_json()
+            assert reply["id"] == 11 and reply["status"] == 200
+            assert reloader._inflight_requests == before + 1
+        finally:
+            release.set()
+        assert socket.receive_json() == {"id": 10, "status": 200, "body": {"ok": True}}
+        assert reloader._inflight_requests == before
 
 
 def test_web_download_returns_personalized_zero_dependency_zip(uid, tmp_path, monkeypatch):
@@ -142,6 +246,165 @@ def test_multiple_course_finish_stops_at_turn_limit(uid, monkeypatch):
     assert sa.finish(uid, plan_id, "success", 1, "已选中 瑜伽2", "request-1")["continue"] is False
     fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
     assert fresh["status"] == "success" and cs._selected_ids(fresh) == {1}
+
+
+def test_race_requires_capable_assistant_or_server_handoff(uid, monkeypatch):
+    plan_id = _plan(uid, mode="race")
+    old = ["multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync"]
+    claimed = []
+    monkeypatch.setattr(cs, "enqueue", lambda plan_id: claimed.append(plan_id) or {"id": plan_id})
+    monkeypatch.setattr(db, "now", lambda: NOW)
+    cs._stop.clear()
+    sa.sync(uid, old)
+    legacy = sa.claim(uid, old)
+    assert legacy["plan"] is None and legacy["upcoming"][0]["mode"] == "race"
+    assert cs.run_due() == 1 and claimed == [plan_id]
+
+    sa.sync(uid, [*old, "race"])
+    assert "race" in sa.status(uid)["features"]
+    assert cs.run_due() == 0
+    plan = sa.claim(uid, ["race"])["plan"]
+    assert plan["id"] == plan_id and plan["mode"] == "race"
+    assert plan["limit_count"] == 2 and plan["target_count"] == 1
+    assert not plan["monitor_first"] and not plan["auto_drop"]
+    assert not plan["pending_requests"]
+
+
+def test_legacy_assistant_rechecks_mode_if_edited_during_claim(uid, monkeypatch):
+    plan_id = _plan(uid, mode="race")
+    row = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
+    original = {**cs._payload(row), "mode": "single", "limit_count": None}
+    with db.tx() as c:
+        c.execute("UPDATE selection_plans SET payload_json=? WHERE id=?",
+                  (crypto.encrypt_json(original, "selection_plan", uid), plan_id))
+    claim = cs._claim
+
+    def edit_before_claim(*args, **kwargs):
+        # The old helper saw a compatible plan in the candidate list, but it changed before the lease.
+        with db.tx() as c:
+            c.execute("UPDATE selection_plans SET payload_json=? WHERE id=?", (row["payload_json"], plan_id))
+        return claim(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cs, "_claim", edit_before_claim)
+        assert sa.claim(uid)["plan"] is None
+    current = sa.claim(uid, ["race"])["plan"]
+    assert current["id"] == plan_id and current["mode"] == "race" and current["attempts"] == 1
+
+
+def test_race_assistant_api_resumes_pending_by_lesson_after_success(uid, tmp_path, monkeypatch):
+    plan_id = _plan(uid, mode="race")
+    token = _package(uid, tmp_path, monkeypatch)["token"]
+    client = TestClient(app, headers={"Authorization": f"Bearer {token}"})
+    refreshes = []
+    monkeypatch.setattr(sa.service, "request_refresh", lambda user, reason: refreshes.append(user))
+
+    def post(path, **body):
+        response = client.post(f"/assistant/{path}", json={"plan_id": plan_id, **body})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def claim():
+        return client.post("/assistant/claim", json={"features": ["race"]}).json()["plan"]
+
+    def resume():
+        assert post("finish", outcome="race_done") == {"ok": True, "continue": False}
+        plan = cs.plans(uid)[0]
+        assert plan["status"] == "scheduled" and not refreshes
+        monkeypatch.setattr(db, "now", lambda: plan["next_attempt_at"])
+        return claim()
+
+    assert claim()["id"] == plan_id
+    for lesson in (3, 2, 1):
+        post("pending", lesson_id=lesson, request_id=f"req-{lesson}")
+    post("pending", lesson_id=1, request_id="req-1")  # HTTP replay is safe.
+    post("pending/clear", lesson_id=2, request_id="req-2")
+    summary = cs.plans(uid)[0]
+    assert summary["pending_lesson_ids"] == [1, 3] and summary["pending_lesson_id"] == 1
+    assert resume()["pending_requests"] == {"1": "req-1", "3": "req-3"}
+
+    post("finish", outcome="success", lesson_id=3, request_id="req-3")
+    post("pending", lesson_id=3, request_id="req-3")  # Late delivery must not re-open the winner.
+    resumed = resume()
+    # The helper uses selected_lesson_ids to stop fresh submissions and only poll outstanding IDs.
+    assert resumed["selected_lesson_ids"] == [3]
+    assert resumed["pending_requests"] == {"1": "req-1"}
+    assert resumed["pending_request_id"] is None
+    post("pending/clear", lesson_id=1)
+    assert post("finish", outcome="race_done") == {"ok": True, "continue": False}
+    final = cs.plans(uid)[0]
+    assert final["status"] == "success" and final["selected_lesson_id"] == 3
+    assert final["pending_lesson_ids"] == [] and final["pending_lesson_id"] is None
+    assert claim() is None and refreshes == [uid]
+
+
+def test_race_concurrent_success_reports_are_merged_until_race_done(uid, monkeypatch):
+    plan_id = _plan(uid, mode="race")
+    refreshes = []
+    monkeypatch.setattr(sa.service, "request_refresh", lambda user, reason: refreshes.append(user))
+    assert sa.claim(uid, ["race"])["plan"]["id"] == plan_id
+    for lesson in (1, 2):
+        sa.pending(uid, plan_id, lesson, f"req-{lesson}")
+    ready = Barrier(2, timeout=5)
+
+    def report(lesson):
+        ready.wait()
+        return sa.finish(uid, plan_id, "success", lesson, "选课成功", f"req-{lesson}")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reports = list(pool.map(report, [1, 2]))
+    assert all(report["ok"] for report in reports)
+    sa.finish(uid, plan_id, "success", 1, "重发结果", "req-1")
+    plan = cs.plans(uid)[0]
+    assert plan["status"] == "running" and not refreshes
+    assert plan["selected_lesson_ids"] == [1, 2] and not plan["pending_lesson_ids"]
+    assert plan["selected_lesson_id"] in (1, 2)
+    assert sorted(e["request_id"] for e in plan["events"] if e["status"] == "success") == ["req-1", "req-2"]
+    assert sa.finish(uid, plan_id, "race_done", None, "", None)["continue"] is False
+    final = cs.plans(uid)[0]
+    assert final["status"] == "success" and final["selected_lesson_ids"] == [1, 2]
+    assert final["selected_lesson_id"] == plan["selected_lesson_id"]
+    assert "瑜伽2" in final["result_text"] and "网球2" in final["result_text"]
+    assert refreshes == [uid]
+
+
+def test_race_invalid_reports_leave_pending_requests_intact(uid, tmp_path, monkeypatch):
+    plan_id = _plan(uid, mode="race")
+    token = _package(uid, tmp_path, monkeypatch)["token"]
+    client = TestClient(app, headers={"Authorization": f"Bearer {token}"})
+    assert sa.claim(uid, ["race"])["plan"]["id"] == plan_id
+    sa.pending(uid, plan_id, 1, "req-1")
+    for path, data, status in [
+        ("pending", {"lesson_id": 1, "request_id": "replacement"}, 409),
+        ("pending", {"lesson_id": 2, "request_id": "drop-2", "operation": "drop"}, 422),
+        ("pending", {"lesson_id": 99, "request_id": "req-99"}, 422),
+        ("pending/clear", {}, 422),
+        ("pending/clear", {"lesson_id": 99}, 422),
+        ("pending/clear", {"lesson_id": 1, "request_id": "stale-1"}, 409),
+        ("finish", {"lesson_id": 99, "outcome": "success"}, 422),
+        ("finish", {"lesson_id": 1, "outcome": "success", "request_id": "stale-1"}, 409),
+        ("finish", {"lesson_id": 1, "outcome": "removed"}, 409),
+        ("finish", {"lesson_id": 1, "outcome": "dropped"}, 409),
+    ]:
+        response = client.post(f"/assistant/{path}", json={"plan_id": plan_id, **data})
+        assert response.status_code == status, (path, data, response.text)
+    assert sa.store.race_pending(plan_id) == {1: "req-1"}
+    sa.clear_pending(uid, plan_id, 1)
+    sa.finish(uid, plan_id, "race_done", None, "志愿已满", None)
+    plan = cs.plans(uid)[0]
+    assert plan["status"] == "scheduled" and not plan["selected_lesson_ids"]
+    assert plan["next_attempt_at"] is not None
+
+
+def test_sequential_assistant_keeps_legacy_clear_and_rejects_race_done(uid):
+    plan_id = _plan(uid)
+    sa.claim(uid)
+    sa.pending(uid, plan_id, 1, "req-1")
+    sa.clear_pending(uid, plan_id)
+    assert cs.plans(uid)[0]["pending_lesson_ids"] == []
+    with pytest.raises(cs.SelectionError) as error:
+        sa.finish(uid, plan_id, "race_done", None, "", None)
+    assert error.value.status == 422
 
 
 def test_first_choice_monitor_is_claimable_only_by_assistant(uid, monkeypatch):

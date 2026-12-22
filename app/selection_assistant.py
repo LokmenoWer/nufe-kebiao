@@ -11,10 +11,11 @@ from urllib.parse import urlparse
 from . import course_selection as cs
 from . import db, service
 from .config import PUBLIC_BASE_URL, ROOT
+from .selection import store
 
 TOKEN_PREFIX = "nsa_"  # noqa: S105 - token format prefix, not a secret
 TOKEN_RE = re.compile(r"nsa_[A-Za-z0-9_-]{40,50}")
-PLAN_FEATURES = {"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync"}
+PLAN_FEATURES = {"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync", "race"}
 PLATFORMS = {
     "windows-amd64": ("selection-helper-windows-amd64.exe", "selection-helper.exe"),
     "macos-arm64": ("selection-helper-macos-arm64", "selection-helper"),
@@ -30,6 +31,7 @@ README = """南财课表本地抢课助手
 4. 程序运行期间会持续领取并执行你的抢课计划，按 r + 回车可随时主动刷新方案（也可在网页端点击“立即同步抢课方案”），无需重启。关闭窗口即可停止。
 5. 普通计划停止后由服务器接管；自动退备选并抢第一志愿需重新运行本助手。达到限选门数或批次结束后可删除本目录。
 6. 只有你在网页明确授权后，助手才会在检测到第一志愿空位时退掉备选；未抢到会自动恢复备选，恢复失败会立即报错。
+7. 并行抢一门会按志愿顺序发起请求，确认选中后停止新提交。已发出的请求仍可能成功，请核对结果。此模式不会自动退课。
 
 注意：配置包含个人访问令牌，不要分享或上传。每次下载新配对包都会作废旧令牌。
 本助手使用本机网络直连学校；如果学校仅允许内网访问，请连接学校 VPN 后再运行。
@@ -204,7 +206,7 @@ def claim(uid: int, features: list[str] | None = None) -> dict:
         candidate_payload = cs._payload(candidate)
         if cs._required_features(candidate_payload) - supported:
             continue
-        row = cs._claim(candidate["id"], uid, manual=False, assistant=True)
+        row = cs._claim(candidate["id"], uid, manual=False, assistant=True, expected_payload=candidate["payload_json"])
         if row:
             payload = candidate_payload
             break
@@ -225,6 +227,7 @@ def claim(uid: int, features: list[str] | None = None) -> dict:
             "semester_id": row["semester_id"], "start_at": row["start_at"], "end_at": row["end_at"],
             "attempts": row["attempts"], "pending_lesson_id": row["pending_lesson_id"],
             "pending_request_id": row["pending_request_id"], "pending_operation": row["pending_operation"],
+            "pending_requests": store.race_pending(row["id"]) if cs._mode(payload) == "race" else {},
             "monitoring": cs._monitoring(row),
             "recovery_lesson_id": row["recovery_lesson_id"],
             "selected_lesson_ids": sorted(cs._selected_ids(row)),
@@ -250,16 +253,26 @@ def heartbeat(uid: int, plan_id: int) -> dict:
 
 
 def pending(uid: int, plan_id: int, lesson_id: int, request_id: str, operation: str = "add") -> None:
-    _running_plan(uid, plan_id)
+    payload = cs._payload(_running_plan(uid, plan_id))
     if not request_id or len(request_id) > 256:
         raise cs.SelectionError("学校请求编号格式不正确", 422)
     if operation not in ("add", "drop_predicate", "drop", "restore"):
         raise cs.SelectionError("请求类型不正确", 422)
+    if cs._mode(payload) == "race":
+        if operation != "add" or not any(item["id"] == lesson_id for item in payload["lessons"]):
+            raise cs.SelectionError("仅可登记本计划内志愿的选课请求", 422)
+        store.set_race_pending(plan_id, lesson_id, request_id)
+        return
     cs._set_pending(plan_id, lesson_id, request_id, operation)
 
 
-def clear_pending(uid: int, plan_id: int) -> None:
-    _running_plan(uid, plan_id)
+def clear_pending(uid: int, plan_id: int, lesson_id: int | None = None, request_id: str | None = None) -> None:
+    payload = cs._payload(_running_plan(uid, plan_id))
+    if cs._mode(payload) == "race":
+        if lesson_id is None or not any(item["id"] == lesson_id for item in payload["lessons"]):
+            raise cs.SelectionError("请指定本计划内待确认的志愿", 422)
+        store.clear_race_pending(plan_id, lesson_id, request_id)
+        return
     cs._clear_pending(plan_id)
 
 
@@ -274,15 +287,20 @@ def event(uid: int, plan_id: int, lesson_id: int | None, stage: str, outcome: st
 
 
 def finish(uid: int, plan_id: int, outcome: str, lesson_id: int | None, message: str,
-           request_id: str | None) -> dict:
+           request_id: str | None, *, turn_full: bool = False, uncertain_submission: bool = False) -> dict:
     row = _running_plan(uid, plan_id)
-    if outcome == "retry":
+    payload = cs._payload(row)
+    if cs._mode(payload) == "race" and outcome in ("dropped", "removed"):
+        raise cs.SelectionError("并行抢一门不支持退课", 409)
+    if outcome == "race_done" and cs._mode(payload) == "race":
+        cs._finish_race_round(plan_id, message, turn_full=turn_full, uncertain_submission=uncertain_submission)
+    elif outcome == "retry":
         cs._retry(plan_id, message or "本地助手将持续自动重试")
     elif outcome == "failed":
         cs._record_event(plan_id, "result", "failed", lesson_id=lesson_id, message=message, request_id=request_id)
         cs._finish(plan_id, "failed", message=message or "本地助手执行失败")
     elif outcome in ("success", "dropped", "removed"):
-        lesson = next((item for item in cs._payload(row).get("lessons") or [] if item["id"] == lesson_id), None)
+        lesson = next((item for item in payload.get("lessons") or [] if item["id"] == lesson_id), None)
         if not lesson:
             raise cs.SelectionError("结果课程不属于当前计划", 422)
         if outcome in ("dropped", "removed"):

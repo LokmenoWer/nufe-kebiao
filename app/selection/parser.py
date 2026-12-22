@@ -106,6 +106,7 @@ def turn_from_raw(raw: dict[str, Any], student_id: int) -> dict[str, Any] | None
         "start_text": raw.get("selectDateTimeText"),
         "allow_enter": bool(raw.get("allowEnter")),
         "limit_count": int(raw.get("limitCount") or 1),
+        "limit_count_known": int(raw.get("limitCount") or 0) > 0,
         "rules": [str(x) for x in raw.get("addRulesText") or []],
         "virtual_wallet": bool((raw.get("turnMode") or {}).get("enableVirtualWallet")),
     }

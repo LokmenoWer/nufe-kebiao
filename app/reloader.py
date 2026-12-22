@@ -74,6 +74,7 @@ _RELOAD_ORDER = (
     "app.service",
     "app.selection.models",
     "app.selection.parser",
+    "app.selection.race",
     "app.selection.store",
     "app.course_selection",
     "app.academic",

@@ -186,10 +186,15 @@ object CourseSelectionClient {
     }
 
     internal fun buildSaveBody(turn: SelectionTurn, lessonIds: List<Int>, mode: String = "single"): JSONObject {
+        require(validSelectionChoices(mode, lessonIds)) {
+            if (mode == "race") "并行抢一门需选择 2–10 个不同的志愿" else "请选择 1–10 个不同的志愿"
+        }
         val ids = JSONArray()
         lessonIds.forEach(ids::put)
         return JSONObject().put("student_id", turn.studentId).put("turn_id", turn.id).put("lesson_ids", ids)
-            .put("mode", if (mode == "multiple") "multiple" else "single")
+            .put("mode", selectionMode(mode))
+            .put("monitor_first", false)
+            .put("auto_drop", false)
     }
 
     internal fun parsePlans(body: JSONObject): List<SelectionPlan> =

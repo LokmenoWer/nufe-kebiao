@@ -171,11 +171,13 @@ export interface SelectionPlan {
   turn_id: number;
   turn_name?: string;
   status: string;
-  mode: "single" | "multiple";
+  mode: "single" | "race" | "multiple";
   lessons?: SelectionLesson[];
   lesson_ids?: number[];
   selected_lesson_id?: number;
   selected_lesson_ids?: number[];
+  pending_lesson_id?: number | null;
+  pending_lesson_ids?: number[];
   monitor_first?: boolean;
   monitor_started?: boolean;
   auto_drop?: boolean;
@@ -187,5 +189,5 @@ export interface SelectionPlan {
   target_count?: number;
   result_text?: string;
   last_error?: string;
-  events?: { stage: string; status: string; time: number; message?: string; request_id?: string }[];
+  events?: { stage: string; status: string; time: number; lesson_id?: number | null; message?: string; request_id?: string }[];
 }

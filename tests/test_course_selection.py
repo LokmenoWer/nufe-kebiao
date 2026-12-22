@@ -1272,3 +1272,307 @@ def test_multiple_mode_reconcile_reselects_manually_dropped_course(uid, monkeypa
     assert fresh["status"] == "scheduled"
     assert cs._selected_ids(fresh) == {1}
     assert submissions == [1, 2]
+
+
+def test_save_race_requires_at_least_two_preferences_and_no_auto_drop(uid, monkeypatch):
+    _mock_catalog(monkeypatch)
+    with pytest.raises(cs.SelectionError, match="至少 2"):
+        cs.save_plan(uid, 122385, 1321, [118785], mode="race")
+    with pytest.raises(cs.SelectionError, match="仅支持单门"):
+        cs.save_plan(uid, 122385, 1321, [118785, 118784], "race", True, True)
+    plan = cs.save_plan(uid, 122385, 1321, [118784, 118785], mode="race")
+    assert plan["mode"] == "race" and plan["limit_count"] == plan["target_count"] == 1
+    assert [lesson["id"] for lesson in plan["lessons"]] == [118784, 118785]
+    assert not plan["monitor_first"] and not plan["auto_drop"]
+    monkeypatch.setattr(cs, "_turn", lambda *args: cs._turn_from_raw(_turn_raw(limitCount=3), 122385))
+    plan = cs.save_plan(uid, 122385, 1321, [118784, 118785], mode="race")
+    assert plan["limit_count"] == 3 and plan["target_count"] == 1
+    _mock_catalog(monkeypatch, selected=[99, 98, 97])
+    with pytest.raises(cs.SelectionError, match="已选满"):
+        cs.save_plan(uid, 122385, 1321, [118785, 118784], mode="race")
+
+
+def _race_plan(uid, monkeypatch, *, count=3, limit=1, lead=-0.1):
+    row = _running_plan(uid, monkeypatch, mode="race", lesson_count=3)
+    payload = cs._payload(row)
+    payload.update(limit_count=limit, target_count=1)
+    payload["lessons"] = payload["lessons"][:count] + [
+        {"id": lid, "name": f"课程 {lid}", "request": {"lessonAssoc": lid}}
+        for lid in range(4, count + 1)
+    ]
+    with db.tx() as c:
+        c.execute("UPDATE selection_plans SET start_at=?,payload_json=? WHERE id=?",
+                  (db.now() + lead, crypto.encrypt_json(payload, "selection_plan", uid), row["id"]))
+    cs._stop.clear()
+    return db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+
+
+def test_race_seventh_choice_can_win_while_first_six_are_pending(uid, monkeypatch):
+    row = _race_plan(uid, monkeypatch, count=7)
+    submitted, polls = [], []
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: pytest.fail("开抢后首轮不应先等核对接口"))
+    monkeypatch.setattr(cs, "_submit", lambda *args: submitted.append(args[-1]["lessonAssoc"]) or submitted[-1])
+
+    def poll(*args):
+        polls.append(int(args[-1]))
+        return {"success": True} if args[-1] == "7" else None
+
+    monkeypatch.setattr(cs, "_poll_result", poll)
+    cs._execute(row)
+    plan = cs.plans(uid)[0]
+    assert submitted == list(range(1, 8))
+    assert polls[:7] == submitted
+    assert plan["status"] == "success" and plan["selected_lesson_ids"] == [7]
+    assert plan["pending_lesson_ids"] == []
+    assert [e["request_id"] for e in plan["events"] if e["status"] == "success"] == ["7"]
+    assert {e["request_id"] for e in plan["events"] if e["status"] == "stopped"} == set("123456")
+
+
+def test_race_does_not_wait_for_slow_post_and_stops_queued_work_on_win(uid, monkeypatch):
+    from threading import Event
+
+    row = _race_plan(uid, monkeypatch, count=7)
+    answered = Event()
+    calls = []
+
+    def submit(*args):
+        lid = args[-1]["lessonAssoc"]
+        calls.append(lid)
+        if lid == 1:
+            assert answered.wait(2), "第二志愿没有并行提交"
+        return str(lid)
+
+    def poll(*args):
+        if args[-1] == "2":
+            answered.set()
+        return {"success": args[-1] == "2", "errorMessage": "人数已满"}
+
+    monkeypatch.setattr(cs, "_submit", submit)
+    monkeypatch.setattr(cs, "_poll_result", poll)
+    cs._execute(row)
+    plan = cs.plans(uid)[0]
+    assert plan["status"] == "success" and plan["selected_lesson_ids"] == [2]
+    assert calls == [1, 2]
+    assert any(e["lesson_id"] == 1 and e["status"] == "retryable" for e in plan["events"])
+
+
+@pytest.mark.parametrize(("lead", "window"), [(-10, 3), (-0.1, 6)])
+def test_race_preserves_all_winners_and_never_drops(uid, monkeypatch, lead, window):
+    from threading import Barrier
+
+    row = _race_plan(uid, monkeypatch, count=8, limit=window, lead=lead)
+    started = Barrier(window, timeout=3)
+    submissions = []
+
+    def submit(*args):
+        lid = args[-1]["lessonAssoc"]
+        submissions.append(lid)
+        started.wait()
+        return str(lid)
+
+    monkeypatch.setattr(cs, "_submit", submit)
+    monkeypatch.setattr(cs, "_poll_result", lambda *args: {"success": True})
+    monkeypatch.setattr(cs, "_submit_drop", lambda *args: pytest.fail("并行模式不退课"))
+    cs._execute(row)
+    plan = cs.plans(uid)[0]
+    assert plan["status"] == "success" and submissions == list(range(1, window + 1))
+    assert plan["selected_lesson_ids"] == submissions and "核对" in plan["result_text"]
+    assert not plan["pending_lesson_ids"]
+
+
+def _resume_race(uid, monkeypatch):
+    plan = cs.plans(uid)[0]
+    assert plan["status"] == "scheduled"
+    monkeypatch.setattr(db, "now", lambda: plan["next_attempt_at"])
+    row = cs._claim(plan["id"], uid, manual=False)
+    assert row is not None
+    cs._execute(row)
+    return cs.plans(uid)[0]
+
+
+def test_race_polls_original_requests_and_reconciles_without_duplicate_adds(uid, monkeypatch):
+    row = _race_plan(uid, monkeypatch, limit=3)
+    submissions = []
+    monkeypatch.setattr(cs, "_submit", lambda *args: submissions.append(args[-1]["lessonAssoc"]) or f"req-{args[-1]['lessonAssoc']}")
+    monkeypatch.setattr(cs, "_poll_result", lambda *args: None)
+    monkeypatch.setattr(cs.race, "RESULT_POLL_SECONDS", 0)
+    cs._execute(row)
+    plan = cs.plans(uid)[0]
+    assert plan["pending_lesson_ids"] == submissions == [1, 2, 3]
+    with pytest.raises(cs.SelectionError, match="不能取消"):
+        cs.cancel_plan(uid, row["id"])
+    with pytest.raises(cs.SelectionError, match="待学校确认"):
+        cs._upsert_plan(uid, 122385, 1321, 181, {}, {})
+    polled = []
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: {3})
+
+    def poll(*args):
+        polled.append(args[-1])
+        if args[-1] == "req-1":
+            raise requests.Timeout()
+        return {"success": False, "errorMessage": "人数已满"}
+
+    monkeypatch.setattr(cs, "_poll_result", poll)
+    plan = _resume_race(uid, monkeypatch)
+    assert sorted(polled) == ["req-1", "req-2"]
+    assert plan["pending_lesson_ids"] == [1] and plan["selected_lesson_ids"] == [3]
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: set())
+    monkeypatch.setattr(cs, "_poll_result", lambda *args: {"success": True})
+    plan = _resume_race(uid, monkeypatch)
+    assert plan["status"] == "success" and plan["selected_lesson_ids"] == [1, 3]
+    assert submissions == [1, 2, 3] and not plan["pending_lesson_ids"]
+
+
+def test_race_reconciles_missing_post_id_before_attempting_again(uid, monkeypatch):
+    row = _race_plan(uid, monkeypatch, count=2)
+    submissions = []
+
+    def submit(*args):
+        submissions.append(args[-1]["lessonAssoc"])
+        raise requests.Timeout("lost ack")
+
+    monkeypatch.setattr(cs, "_submit", submit)
+    cs._execute(row)
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: {1})
+    plan = _resume_race(uid, monkeypatch)
+    assert submissions == [1, 2]
+    assert plan["status"] == "success" and plan["selected_lesson_ids"] == [1]
+
+
+def test_race_missing_ack_warning_survives_later_poll_rounds(uid, monkeypatch):
+    row = _race_plan(uid, monkeypatch, limit=3)
+    cs.store.set_race_pending(row["id"], 3, "third")
+    cs._record_success(row, cs._payload(row)["lessons"][1], "second")
+    cs._finish_race_round(row["id"], uncertain_submission=True)
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: {2})
+    monkeypatch.setattr(cs, "_poll_result", lambda *args: None)
+    assert _resume_race(uid, monkeypatch)["pending_lesson_ids"] == [3]
+    monkeypatch.setattr(cs, "_poll_result", lambda *args: {"success": False, "errorMessage": "人数已满"})
+    plan = _resume_race(uid, monkeypatch)
+    assert plan["status"] == "success" and "回执缺失" in plan["result_text"]
+    cs._upsert_plan(uid, row["student_assoc"], row["turn_id"], row["semester_id"], dict(row), cs._payload(row))
+    assert db.connect().execute("SELECT race_uncertain FROM selection_plans WHERE id=?", (row["id"],)).fetchone()[0] == 0
+
+
+def test_race_preflight_before_open_and_no_early_requests(uid, monkeypatch):
+    row = _race_plan(uid, monkeypatch, lead=10)
+    clock = [row["start_at"] - 10]
+    monkeypatch.setattr(db, "now", lambda: clock[0])
+    monkeypatch.setattr(cs.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    calls = []
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: calls.append(("check", db.now())) or set())
+    monkeypatch.setattr(cs, "_submit", lambda *args: calls.append(("submit", db.now())) or "1")
+    monkeypatch.setattr(cs, "_poll_result", lambda *args: {"success": True})
+    cs._execute(row)
+    assert calls[0] == ("check", row["start_at"] - 10)
+    assert all(action == "submit" and when >= row["start_at"] for action, when in calls[1:])
+    assert cs.plans(uid)[0]["status"] == "success"
+
+
+@pytest.mark.parametrize("winner", [True, False])
+def test_expiry_unblocks_race_with_or_without_success(uid, monkeypatch, winner):
+    row = _race_plan(uid, monkeypatch, limit=3)
+    cs.store.set_race_pending(row["id"], 1, "pending")
+    if winner:
+        cs._record_success(row, cs._payload(row)["lessons"][1], "win")
+    cs._finish_race_round(row["id"])
+    monkeypatch.setattr(db, "now", lambda: row["end_at"] + 1)
+    assert cs.run_due() == 0
+    plan = cs.plans(uid)[0]
+    assert not plan["pending_lesson_ids"] and "核对" in (plan["result_text"] or plan["last_error"])
+    assert plan["status"] == ("success" if winner else "failed")
+    cs.cancel_plan(uid, row["id"])
+
+
+def test_sequential_reconcile_never_attributes_other_lesson_to_pending_request(uid, monkeypatch):
+    row = _running_plan(uid, monkeypatch)
+    cs._set_pending(row["id"], 1, "first")
+    row = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (row["id"],)).fetchone()
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: {2})
+    cs._execute(row)
+    plan = cs.plans(uid)[0]
+    assert plan["status"] == "success" and plan["selected_lesson_ids"] == [2]
+    assert plan["events"][-1]["request_id"] is None
+
+
+def test_race_worker_keeps_vpn_and_aborts_post_if_another_lesson_wins_during_throttle(monkeypatch):
+    from concurrent.futures import CancelledError
+
+    from app import polite, vpn_tunnel
+
+    session = vpn_tunnel.TunnelSession("http://127.0.0.1:8080")
+    session.cookies.set("school", "ticket")
+    allowed = [True]
+    with session.selection_worker(lambda: allowed[0]) as worker:
+        assert worker.via_vpn and worker.proxies == session.proxies
+        assert worker.cookies.get("school") == "ticket" and worker.cookies is not session.cookies
+        assert worker.get_adapter("https://").selection
+        monkeypatch.setattr(polite, "_pace", lambda *_: allowed.__setitem__(0, False))
+        monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", lambda *args, **kwargs: pytest.fail("不应再提交"))
+        with pytest.raises(CancelledError):
+            worker.post(cs.API_BASE + "/add-request")
+
+
+def test_race_stalled_result_queries_leave_room_for_all_new_submissions(uid, monkeypatch):
+    from threading import Event
+
+    row = _race_plan(uid, monkeypatch, count=7)
+    all_sent = Event()
+    submitted = []
+
+    def submit(*args):
+        lid = args[-1]["lessonAssoc"]
+        submitted.append(lid)
+        if lid == 7:
+            all_sent.set()
+        return f"req-{lid}"
+
+    def poll(*args):
+        assert all_sent.wait(2), "结果接口无响应不应阻塞后续志愿"
+        return {"success": args[-1] == "req-7"}
+
+    monkeypatch.setattr(cs, "_submit", submit)
+    monkeypatch.setattr(cs, "_poll_result", poll)
+    cs._execute(row)
+    assert submitted == list(range(1, 8))
+    assert cs.plans(uid)[0]["selected_lesson_ids"] == [7]
+
+
+@pytest.mark.parametrize("school, expected", [({2, 80}, "success"), ({80, 81}, "failed")])
+def test_turn_already_full_stops_submitting_even_with_unrelated_courses(uid, monkeypatch, school, expected):
+    row = _race_plan(uid, monkeypatch, limit=2)
+    cs.store.set_race_pending(row["id"], 1, "unconfirmed")
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: school)
+    monkeypatch.setattr(cs, "_submit", lambda *args: pytest.fail("批次已选满"))
+    monkeypatch.setattr(cs, "_poll_result", lambda *args: None)
+    cs._execute(row)
+    plan = cs.plans(uid)[0]
+    assert plan["status"] == expected and not plan["pending_lesson_ids"] and plan["next_attempt_at"] is None
+
+
+def test_race_expiring_between_rejected_rounds_is_not_left_scheduled(uid, monkeypatch):
+    row = _race_plan(uid, monkeypatch)
+    monkeypatch.setattr(db, "now", lambda: row["end_at"] - 0.1)
+    cs._finish_race_round(row["id"], "本轮全部已满")
+    monkeypatch.setattr(db, "now", lambda: row["end_at"] + 0.1)
+    assert cs.run_due() == 0
+    plan = cs.plans(uid)[0]
+    assert plan["status"] == "failed" and "已结束" in plan["last_error"]
+
+
+def test_race_missing_post_ack_alongside_win_rechecks_for_other_success(uid, monkeypatch):
+    row = _race_plan(uid, monkeypatch, count=2, limit=3)
+
+    def submit(*args):
+        if args[-1]["lessonAssoc"] == 1:
+            raise requests.Timeout("lost ack")
+        return "second"
+
+    monkeypatch.setattr(cs, "_submit", submit)
+    monkeypatch.setattr(cs, "_poll_result", lambda *args: {"success": True})
+    monkeypatch.setattr(cs, "_school_selected_ids", lambda *args: {1, 2})
+    cs._execute(row)
+    plan = cs.plans(uid)[0]
+    assert plan["status"] == "success" and plan["selected_lesson_ids"] == [1, 2]
+    assert "核对" in plan["result_text"]
+    assert [e["request_id"] for e in plan["events"] if e["stage"] == "result"] == ["second", None]

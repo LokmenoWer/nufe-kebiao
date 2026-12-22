@@ -200,10 +200,18 @@ CREATE TABLE IF NOT EXISTS selection_plans (
     pending_operation TEXT,
     monitor_started INTEGER NOT NULL DEFAULT 0,
     recovery_lesson_id INTEGER,
+    race_uncertain INTEGER NOT NULL DEFAULT 0,
     UNIQUE (user_id, turn_id)
 );
 CREATE INDEX IF NOT EXISTS idx_selection_plans_due ON selection_plans(status, start_at);
 CREATE INDEX IF NOT EXISTS idx_selection_plans_user ON selection_plans(user_id, updated_at);
+-- 并行计划每个志愿独立续查，不能共用顺序模式的单个 pending_request_id。
+CREATE TABLE IF NOT EXISTS selection_race_pending (
+    plan_id      INTEGER NOT NULL REFERENCES selection_plans(id) ON DELETE CASCADE,
+    lesson_id    INTEGER NOT NULL,
+    request_id   TEXT NOT NULL,
+    PRIMARY KEY (plan_id, lesson_id)
+);
 CREATE TABLE IF NOT EXISTS selection_events (
     id           INTEGER PRIMARY KEY,
     plan_id      INTEGER NOT NULL REFERENCES selection_plans(id) ON DELETE CASCADE,
@@ -346,7 +354,7 @@ _SELECTION_COLUMN_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("next_attempt_at", "REAL"), ("pending_lesson_id", "INTEGER"),
     ("pending_request_id", "TEXT"), ("selected_lesson_ids", "TEXT NOT NULL DEFAULT '[]'"),
     ("pending_operation", "TEXT"), ("monitor_started", "INTEGER NOT NULL DEFAULT 0"),
-    ("recovery_lesson_id", "INTEGER"),
+    ("recovery_lesson_id", "INTEGER"), ("race_uncertain", "INTEGER NOT NULL DEFAULT 0"),
 )
 _POST_MIGRATION_INDEXES: tuple[str, ...] = (
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_widget ON users(widget_token_hash)",

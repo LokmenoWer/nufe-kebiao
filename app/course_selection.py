@@ -7,7 +7,7 @@ import re
 import sqlite3
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -16,6 +16,7 @@ import requests
 from . import crypto, db, jwxt, service, vpn
 from .core.state import preserve, preserve_value
 from .polite import PoliteSession, dump_cookies, load_cookies
+from .selection import race, store
 from .selection.models import (
     API_BASE,
     ASSISTANT_ONLINE_SECONDS,
@@ -604,14 +605,16 @@ def plans(uid: int) -> list[dict[str, Any]]:
 
 
 def _validate_plan_options(lesson_ids: list[int], mode: str, monitor_first: bool, auto_drop: bool) -> None:
-    if mode not in ("single", "multiple"):
+    if mode not in ("single", "multiple", "race"):
         raise SelectionError("选课模式不正确")
     if auto_drop and not monitor_first:
         raise SelectionError("自动退课授权与第一志愿监控状态不一致")
-    if mode == "multiple" and monitor_first:
+    if mode != "single" and monitor_first:
         raise SelectionError("第一志愿换课监控仅支持单门模式")
     if not 1 <= len(lesson_ids) <= 10 or len(set(lesson_ids)) != len(lesson_ids):
         raise SelectionError("请选择 1–10 门不重复课程")
+    if mode == "race" and len(lesson_ids) < 2:
+        raise SelectionError("并行抢一门需要至少 2 个志愿")
 
 
 def _build_chosen_lessons(catalog_lessons: list[dict[str, Any]], lesson_ids: list[int]) -> list[dict[str, Any]]:
@@ -657,14 +660,17 @@ def save_plan(
     if turn["virtual_wallet"]:
         raise SelectionError("该批次需要积分竞价，请前往学校选课系统操作")
     catalog = _lookup_plan_lessons(session, token, student_id, turn_id, lesson_ids)
-    limit_count = max(1, turn["limit_count"]) if mode == "multiple" else None
-    target_count = (limit_count - len(catalog["selected_lesson_ids"])) if limit_count is not None else 1
-    if mode == "multiple" and target_count <= 0:
+    limit_count = max(1, turn["limit_count"]) if mode in ("multiple", "race") else None
+    if mode == "race" and not turn.get("limit_count_known", True):
+        # 展示用的默认值 1 不代表学校确实只允许选一门。
+        limit_count = None
+    remaining = limit_count - len(catalog["selected_lesson_ids"]) if limit_count is not None else 1
+    if remaining <= 0:
         raise SelectionError(f"本批次已选满 {limit_count} 门课程，无需重复抢课")
     chosen = _build_chosen_lessons(catalog["lessons"], lesson_ids)
     payload = {
         "turn_name": turn["name"], "lessons": chosen, "mode": mode,
-        "limit_count": limit_count, "target_count": target_count,
+        "limit_count": limit_count, "target_count": remaining if mode == "multiple" else 1,
         "monitor_first": bool(monitor_first), "auto_drop": bool(auto_drop),
     }
     _upsert_plan(uid, student_id, turn_id, catalog["semester_id"], turn, payload)
@@ -674,13 +680,13 @@ def save_plan(
 
 
 def _upsert_plan(uid: int, student_id: int, turn_id: int, semester_id: int, turn: dict[str, Any], payload: dict[str, Any]) -> None:
-    existing = db.connect().execute("SELECT status,pending_request_id FROM selection_plans WHERE user_id=? AND turn_id=?", (uid, turn_id)).fetchone()
-    if existing and existing["status"] in ("running", "monitoring"):
-        raise SelectionError("计划正在执行或监控中，不能修改", 409)
-    if existing and existing["pending_request_id"]:
-        raise SelectionError("上一选课请求仍待学校确认，暂时不能修改志愿", 409)
     now = db.now()
     with db.tx() as c:
+        existing = c.execute("SELECT id,status,pending_request_id FROM selection_plans WHERE user_id=? AND turn_id=?", (uid, turn_id)).fetchone()
+        if existing and existing["status"] in ("running", "monitoring"):
+            raise SelectionError("计划正在执行或监控中，不能修改", 409)
+        if existing and (existing["pending_request_id"] or store.race_pending(existing["id"])):
+            raise SelectionError("上一选课请求仍待学校确认，暂时不能修改志愿", 409)
         c.execute(
             """INSERT INTO selection_plans(
                    user_id,student_assoc,turn_id,semester_id,start_at,end_at,payload_json,
@@ -693,7 +699,7 @@ def _upsert_plan(uid: int, student_id: int, turn_id: int, semester_id: int, turn
                    status='scheduled',attempts=0,selected_lesson_id=NULL,selected_lesson_ids='[]',
                    result_text=NULL,last_error=NULL,updated_at=excluded.updated_at,started_at=NULL,
                    finished_at=NULL,next_attempt_at=NULL,pending_lesson_id=NULL,pending_request_id=NULL,
-                   pending_operation=NULL,monitor_started=0,recovery_lesson_id=NULL""",
+                   pending_operation=NULL,monitor_started=0,recovery_lesson_id=NULL,race_uncertain=0""",
             (uid, student_id, turn_id, semester_id, turn["start_at"], turn["end_at"], crypto.encrypt_json(payload, "selection_plan", uid), now, now),
         )
         c.execute("DELETE FROM selection_events WHERE plan_id=(SELECT id FROM selection_plans WHERE user_id=? AND turn_id=?)", (uid, turn_id))
@@ -703,9 +709,10 @@ def _upsert_plan(uid: int, student_id: int, turn_id: int, semester_id: int, turn
 def cancel_plan(uid: int, plan_id: int) -> None:
     with db.tx() as c:
         changed = c.execute(
-            """UPDATE selection_plans SET status='cancelled',updated_at=?,finished_at=?
+            """UPDATE selection_plans SET status='cancelled',updated_at=?,finished_at=COALESCE(finished_at,?)
                WHERE id=? AND user_id=? AND status IN ('scheduled','failed','cancelled','monitoring','success')
-               AND pending_request_id IS NULL""",
+               AND pending_request_id IS NULL
+               AND NOT EXISTS (SELECT 1 FROM selection_race_pending WHERE plan_id=selection_plans.id)""",
             (db.now(), db.now(), plan_id, uid),
         ).rowcount
         if changed:
@@ -714,12 +721,15 @@ def cancel_plan(uid: int, plan_id: int) -> None:
         raise SelectionError("计划正在执行或已经结束，不能取消", 409)
 
 
-def _claim(plan_id: int, uid: int | None, manual: bool, assistant: bool = False) -> sqlite3.Row | None:
+def _claim(plan_id: int, uid: int | None, manual: bool, assistant: bool = False,
+           *, expected_payload: bytes | None = None) -> sqlite3.Row | None:
     now = db.now()
     allowed = ("scheduled", "failed", "monitoring") if assistant else ("scheduled", "failed")
     with db.tx() as c:
         row = c.execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
         if not row or (uid is not None and row["user_id"] != uid) or row["status"] not in allowed:
+            return None
+        if expected_payload is not None and row["payload_json"] != expected_payload:
             return None
         if not assistant and _monitoring(row):
             if manual:
@@ -853,14 +863,19 @@ def _submit_drop(session: PoliteSession, token: str, student_id: int, turn_id: i
     return _request_id(_api(session, token, "POST", path, payload=payload), "退课")
 
 
-def _wait_result(session: PoliteSession, token: str, student_id: int, request_id: Any, operation: str = "add") -> dict[str, Any]:
+def _poll_result(session: PoliteSession, token: str, student_id: int, request_id: Any, operation: str = "add") -> dict[str, Any] | None:
     endpoint = "predicate-response" if operation == "drop_predicate" else "add-drop-response"
+    data = _api(session, token, "GET", f"/{endpoint}/{student_id}/{request_id}")
+    if isinstance(data, dict) and data.get("success") is None and not _upstream_message(data):
+        return None
+    if data and not isinstance(data, dict):
+        raise SelectionError("学校选课结果格式异常", 502, retryable=True)
+    return data or None
+
+
+def _wait_result(session: PoliteSession, token: str, student_id: int, request_id: Any, operation: str = "add") -> dict[str, Any]:
     for index in range(RESULT_POLLS):
-        data = _api(session, token, "GET", f"/{endpoint}/{student_id}/{request_id}")
-        if isinstance(data, dict) and data.get("success") is None and not _upstream_message(data):
-            data = None
-        if data and not isinstance(data, dict):
-            raise SelectionError("学校选课结果格式异常", 502, retryable=True)
+        data = _poll_result(session, token, student_id, request_id, operation)
         if data:
             return data
         if index + 1 < RESULT_POLLS:
@@ -933,13 +948,21 @@ def _retry(plan_id: int, message: str, delay: float = RETRY_SECONDS) -> None:
 def _record_success(row: sqlite3.Row, lesson: dict[str, Any], request_id: Any = None) -> str:
     plan_id = row["id"]
     payload = _payload(row)
-    fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
-    selected = _selected_ids(fresh)
-    is_new = lesson["id"] not in selected
-    selected.add(lesson["id"])
     lesson_list = payload.get("lessons") or []
-    clear_recovery = bool(payload.get("monitor_first") and lesson_list and lesson["id"] in (lesson_list[0]["id"], fresh["recovery_lesson_id"]))
     with db.tx() as c:
+        # 两个志愿可能同时成功，读取和合并必须在同一个写事务中完成。
+        fresh = c.execute("SELECT * FROM selection_plans WHERE id=? AND status='running'", (plan_id,)).fetchone()
+        if not fresh:
+            raise SelectionError("计划已结束", 409)
+        selected = _selected_ids(fresh)
+        is_new = lesson["id"] not in selected
+        selected.add(lesson["id"])
+        clear_recovery = bool(payload.get("monitor_first") and lesson_list and lesson["id"] in (lesson_list[0]["id"], fresh["recovery_lesson_id"]))
+        if _mode(payload) == "race":
+            store.check_race_request(plan_id, lesson["id"], request_id)
+            c.execute("DELETE FROM selection_race_pending WHERE plan_id=? AND lesson_id=?", (plan_id, lesson["id"]))
+            c.execute("UPDATE selection_plans SET selected_lesson_id=COALESCE(selected_lesson_id,?) WHERE id=?",
+                      (lesson["id"], plan_id))
         c.execute(
             """UPDATE selection_plans SET selected_lesson_ids=?,result_text=?,last_error=NULL,updated_at=?,
                recovery_lesson_id=CASE WHEN ? THEN NULL ELSE recovery_lesson_id END,
@@ -950,7 +973,9 @@ def _record_success(row: sqlite3.Row, lesson: dict[str, Any], request_id: Any = 
             (json.dumps(sorted(selected)), _result_text(payload, selected), db.now(), clear_recovery, lesson["id"], lesson["id"], lesson["id"], plan_id),
         )
     if is_new:
-        _record_event(plan_id, "result", "success", lesson_id=lesson["id"], message="选课成功", request_id=request_id if request_id is not None else row["pending_request_id"])
+        if request_id is None and lesson["id"] == fresh["pending_lesson_id"] and fresh["pending_operation"] in (None, "add", "restore"):
+            request_id = fresh["pending_request_id"]
+        _record_event(plan_id, "result", "success", lesson_id=lesson["id"], message="选课成功", request_id=request_id)
     status = _next_status_after_select(payload, lesson_list, selected)
     if status != "running":
         message = _result_text(payload, selected) + ("，继续抢第一志愿" if status == "monitoring" else "")
@@ -960,11 +985,57 @@ def _record_success(row: sqlite3.Row, lesson: dict[str, Any], request_id: Any = 
 
 
 def _next_status_after_select(payload: dict[str, Any], lesson_list: list[dict[str, Any]], selected: set[int]) -> str:
+    if _mode(payload) == "race":
+        # 只在所有在途请求回报后统一结束，由 _finish_race_round 收尾。
+        return "running"
     if _mode(payload) == "multiple":
         return "success" if len(selected) >= _target_count(payload) else "running"
     if lesson_list and lesson_list[0]["id"] in selected:
         return "success"
     return "monitoring" if payload.get("monitor_first") else "success"
+
+
+def _finish_race_round(plan_id: int, message: str = "", *, turn_full: bool = False,
+                       uncertain_submission: bool = False) -> None:
+    row = db.connect().execute("SELECT * FROM selection_plans WHERE id=? AND status='running'", (plan_id,)).fetchone()
+    if not row:
+        return
+    pending = store.race_pending(plan_id)
+    selected = _selected_ids(row)
+    payload = _payload(row)
+    expired = row["end_at"] <= db.now()
+    # POST 回执缺失时可能已选上。其余志愿的续查可跨多轮，直到收尾都要保留核对提醒。
+    if uncertain_submission and not row["race_uncertain"]:
+        with db.tx() as c:
+            c.execute("UPDATE selection_plans SET race_uncertain=1 WHERE id=? AND status='running'", (plan_id,))
+    uncertain_submission = uncertain_submission or bool(row["race_uncertain"])
+    # 已达批次硬上限时，无需为了一个永远无响应的旧请求把成功计划锁到批次结束。
+    at_limit = turn_full or bool(selected and payload.get("limit_count") and len(selected) >= payload["limit_count"])
+    if pending and (expired or at_limit):
+        reason = "选课批次已结束" if expired else "已达批次限选门数"
+        for lid, req in pending.items():
+            _record_event(plan_id, "poll", "stopped", lesson_id=lid, request_id=req, message=f"{reason}，停止查询未确认的请求")
+        with db.tx() as c:
+            c.execute("DELETE FROM selection_race_pending WHERE plan_id=?", (plan_id,))
+        message = "部分请求未返回结果，请到教务系统核对"
+    elif pending:
+        prefix = "已选中，停止新提交，" if selected else ""
+        only_polling = bool(selected) or len(pending) == len(payload["lessons"])
+        delay = min(5.0, RETRY_SECONDS * 2 ** min(row["attempts"], 5)) if only_polling else RETRY_SECONDS
+        _retry(plan_id, f"{prefix}还有 {len(pending)} 个请求待确认，将继续核对", delay)
+        return
+    if selected:
+        result = row["result_text"]
+        if uncertain_submission and not at_limit and len(selected) < len(payload["lessons"]):
+            result += "，其他志愿的提交回执缺失，请到教务系统核对"
+        elif len(selected) > 1 or pending:
+            result += "，请到教务系统核对选课结果"
+        _finish(plan_id, "success", message=result)
+        service.request_refresh(row["user_id"], "抢课成功")
+    elif turn_full:
+        _finish(plan_id, "failed", message="本批次的选课名额已用完，请到教务系统核对已选课程")
+    else:
+        _retry(plan_id, message or "志愿暂未选中，将继续尝试")
 
 
 def _record_drop(row: sqlite3.Row, lesson: dict[str, Any], request_id: Any = None, *, track_recovery: bool = True) -> None:
@@ -1066,7 +1137,9 @@ def _reconcile(
             continue
         if lesson["id"] not in known:
             _record_event(row["id"], "reconcile", "success", lesson_id=lesson["id"], message="教务系统已包含该课程")
-        if _succeed(row, session, lesson, request_id) != "running":
+        # 核对发现另一志愿已选时，不能把原志愿的挂起请求记到它名下。
+        matching_request = request_id if fresh and lesson["id"] == fresh["pending_lesson_id"] else None
+        if _succeed(row, session, lesson, matching_request) != "running":
             return True, selected, school_selected
     return False, selected, school_selected
 
@@ -1146,7 +1219,7 @@ def _handle_restore_rejection(
         _succeed(row, session, lesson, request_id)
         return
     if lesson_list and lesson_list[0]["id"] in school_selected:
-        _succeed(row, session, lesson_list[0], request_id)
+        _succeed(row, session, lesson_list[0])
         return
     detail = f"第一志愿未选中（{first_error}）；" if first_error else ""
     _finish(
@@ -1275,6 +1348,126 @@ def _attempt_single_lesson(
     return False, session, token, request_id
 
 
+class _RaceRound:
+    def __init__(self, row: sqlite3.Row, token: str, payload: dict[str, Any]) -> None:
+        self.row = row
+        self.plan_id = row["id"]
+        self.token = token
+        self.lessons = payload["lessons"]
+        self.limit = payload.get("limit_count")
+        self.turn_full = False
+        self.stop_adding = threading.Event()
+        self.known = _selected_ids(row)
+        if self.known:
+            self.stop_adding.set()
+
+    def can_submit(self) -> bool:
+        return not self.stop_adding.is_set() and not _stop.is_set() and db.now() < self.row["end_at"]
+
+    def reconcile(self, session: PoliteSession, pending: dict[int, str], *, resume: bool) -> None:
+        """首轮尽量提前核对，后续轮次先核对再允许任何新提交。"""
+        lead = self.row["start_at"] - db.now()
+        if not resume and lead < 1:
+            # 保存计划时已核对。首轮临近开放时，不让额外的 GET 挡住提交。
+            return
+        timeout = getattr(session, "request_timeout", None)
+        try:
+            if timeout is not None and not resume:
+                session.request_timeout = min(timeout, lead / 3, 3.0)
+            elif timeout is not None and self.known:
+                session.request_timeout = min(timeout, 2.0)
+            selected = _school_selected_ids(session, self.token, self.row["student_assoc"], self.row["turn_id"])
+        except (requests.RequestException, SelectionError) as error:
+            if resume:
+                self.stop_adding.set()
+            _record_event(self.plan_id, "reconcile", "retry", message=f"已选课程暂时无法核对：{error}")
+            return
+        finally:
+            if timeout is not None:
+                session.request_timeout = timeout
+        if self.limit and len(selected) >= self.limit:
+            self.turn_full = True
+            self.stop_adding.set()
+        for lesson in self.lessons:
+            lid = lesson["id"]
+            if lid in selected and lid not in self.known:
+                self.stop_adding.set()
+                self.known.add(lid)
+                _record_event(self.plan_id, "reconcile", "success", lesson_id=lid, message="教务系统已包含该课程")
+                _record_success(self.row, lesson, pending.get(lid))
+
+    def run(self, session: PoliteSession) -> None:
+        pending = store.race_pending(self.plan_id)
+        resume = self.row["attempts"] > 1 or bool(pending) or bool(self.known)
+        self.reconcile(session, pending, resume=resume)
+        while (remaining := self.row["start_at"] - db.now()) > 0:
+            time.sleep(min(remaining, 0.5))
+        _touch_running(self.plan_id)
+        choices = [
+            race.Choice(item, pending.get(item["id"]), resumed=item["id"] in pending)
+            for item in self.lessons if item["id"] not in self.known
+        ]
+        race.run_window(session, choices, self.can_submit, self.attempt, self.row["start_at"])
+        errors = [f"{item.lesson['name']}：{item.error}" for item in choices if item.error]
+        uncertain = any(item.missing_ack for item in choices)
+        if uncertain and self.limit != 1:
+            # 一门已成功、另一门的 POST 丢失回执时，不能只展示已收到的结果。
+            fresh = db.connect().execute("SELECT * FROM selection_plans WHERE id=?", (self.plan_id,)).fetchone()
+            self.known = _selected_ids(fresh)
+            if self.known:
+                try:
+                    self.reconcile(session, store.race_pending(self.plan_id), resume=True)
+                except jwxt.SessionExpired:
+                    _record_event(self.plan_id, "reconcile", "failed", message="登录态中断，部分志愿需手动核对")
+        _finish_race_round(self.plan_id, "；".join(errors), turn_full=self.turn_full, uncertain_submission=uncertain)
+
+    def attempt(self, session: PoliteSession, choice: race.Choice) -> bool:
+        """只发一次请求。True 表示将该志愿排入结果查询队列。"""
+        lesson = choice.lesson
+        lid = lesson["id"]
+        if self.row["end_at"] <= db.now() or _stop.is_set():
+            return False
+        _touch_running(self.plan_id)
+        try:
+            if choice.request_id is None:
+                if not self.can_submit():
+                    return False
+                _record_event(self.plan_id, "submit", "started", lesson_id=lid, message="提交选课请求")
+                req = _submit(session, self.token, self.row["student_assoc"], self.row["turn_id"], lesson["request"])
+                choice.request_id = str(req)
+                store.set_race_pending(self.plan_id, lid, choice.request_id)
+                return True
+            if choice.resumed:
+                _record_event(self.plan_id, "poll", "resume", lesson_id=lid, request_id=choice.request_id, message="继续查询上次未确认的请求")
+            if (delay := choice.next_poll - time.monotonic()) > 0:
+                time.sleep(delay)
+            result = _poll_result(session, self.token, self.row["student_assoc"], choice.request_id)
+        except CancelledError:
+            _record_event(self.plan_id, "submit", "stopped", lesson_id=lid, message="已停止提交，此请求未发出")
+            return False
+        except jwxt.SessionExpired:
+            self.stop_adding.set()
+            choice.error = "学校登录态中断，将续期并核对"
+        except (requests.RequestException, SelectionError) as error:
+            choice.missing_ack = choice.request_id is None and (not isinstance(error, SelectionError) or error.retryable)
+            choice.error = _short_message(str(error), type(error).__name__)
+        else:
+            if not result:
+                return not choice.resumed and not choice.next_poll and not self.stop_adding.is_set()
+            if result.get("success") in (True, 1, "1", "true"):
+                self.stop_adding.set()
+                _record_success(self.row, lesson, choice.request_id)
+                return False
+            choice.error = _error_message(result)
+            store.clear_race_pending(self.plan_id, lid, choice.request_id)
+            outcome = "retryable" if _capacity_error(choice.error) else "rejected"
+            _record_event(self.plan_id, "result", outcome, lesson_id=lid, request_id=choice.request_id, message=choice.error)
+            return False
+        stage = "poll" if choice.request_id else "submit"
+        _record_event(self.plan_id, stage, "retry", lesson_id=lid, request_id=choice.request_id, message=choice.error)
+        return False
+
+
 def _execute_guarded(row: sqlite3.Row) -> None:
     plan_id, uid = row["id"], row["user_id"]
     payload = _payload(row)
@@ -1285,6 +1478,12 @@ def _execute_guarded(row: sqlite3.Row) -> None:
         if not lesson_list:
             raise SelectionError("抢课计划没有目标课程", 409)
         session, token = _token(uid, session)
+        if isinstance(session, PoliteSession):
+            session.selection_start_at = row["start_at"]
+            session.enable_selection_burst()
+        if _mode(payload) == "race":
+            _RaceRound(row, token, payload).run(session)
+            return
         while (remaining := row["start_at"] - db.now()) > 0:
             time.sleep(min(remaining, 0.5))
         _touch_running(plan_id)
@@ -1346,6 +1545,29 @@ def _run_lesson_queue(
     return errors
 
 
+def _close_expired_plans(now: float) -> None:
+    # 批次可能在两次调度之间结束。仅收尾，不向学校发请求。
+    rows = db.connect().execute(
+        """SELECT * FROM selection_plans WHERE end_at<=? AND (status='scheduled'
+           OR (status='failed' AND id IN (SELECT plan_id FROM selection_race_pending)))""", (now,)
+    ).fetchall()
+    for row in rows:
+        with db.tx() as c:
+            changed = c.execute(
+                """UPDATE selection_plans SET status='running',started_at=?
+                   WHERE id=? AND status IN ('scheduled','failed') AND end_at<=?""",
+                (now, row["id"], now),
+            ).rowcount
+        if changed:
+            try:
+                if _mode(_payload(row)) == "race":
+                    _finish_race_round(row["id"])
+                    continue
+            except SelectionError:
+                log.warning("expired selection plan=%s unreadable", row["id"])
+            _finish(row["id"], "failed", message="选课批次已结束，请到教务系统核对选课结果")
+
+
 def run_due() -> int:
     now = db.now()
     stale_rows = db.connect().execute("SELECT * FROM selection_plans WHERE status='running' AND started_at<?", (now - 300,)).fetchall()
@@ -1355,6 +1577,7 @@ def run_due() -> int:
             c.execute("UPDATE selection_plans SET status=? WHERE id=? AND status='running'", (status, stale["id"]))
     if stale_rows:
         log.warning("recovered %s stale selection plans", len(stale_rows))
+    _close_expired_plans(now)
     rows = db.connect().execute(
         """SELECT p.*,u.selection_assistant_last_seen,u.selection_assistant_features
            FROM selection_plans p JOIN users u ON u.id=p.user_id

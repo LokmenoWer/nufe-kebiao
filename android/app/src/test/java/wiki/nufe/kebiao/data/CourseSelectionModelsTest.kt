@@ -49,6 +49,48 @@ class CourseSelectionModelsTest {
         assertTrue(plan.lessons.isEmpty())
     }
 
+    @Test fun racePreservesRankAndTracksEachPendingRequest() {
+        val turn = SelectionTurn(7, 41, "选课", 100.0, 300.0, "", emptyList(), 2)
+        val plan = SelectionPlan.parse(JSONObject("""
+            {"id":12,"turn_id":7,"student_id":41,"status":"scheduled","start_at":100,"end_at":300,
+             "mode":"race","limit_count":2,"target_count":1,"pending_lesson_id":31,
+             "pending_lesson_ids":[31,12],"selected_lesson_ids":[22],
+             "lessons":[{"id":31},{"id":22},{"id":12}]}
+        """))
+        assertEquals("race", plan.mode)
+        assertEquals(2, plan.limitCount)
+        assertEquals(1, plan.targetCount)
+        assertEquals(listOf(31, 12), plan.pendingLessonIds)
+        assertEquals(listOf(22), plan.selectedLessonIds)
+        assertTrue(plan.shouldPoll(110.0))
+        assertTrue(plan.editBlockReason(turn) != null)
+        assertNull(plan.copy(pendingLessonIds = emptyList()).editBlockReason(turn))
+
+        val body = CourseSelectionClient.buildSaveBody(turn, plan.lessons.map { it.id }, plan.mode)
+        assertEquals("race", body.getString("mode"))
+        assertEquals("[31,22,12]", body.getJSONArray("lesson_ids").toString())
+        assertFalse(body.getBoolean("monitor_first"))
+        assertFalse(body.getBoolean("auto_drop"))
+    }
+
+    @Test fun raceRequiresTwoToTenDistinctChoicesAndKeepsLegacyDefaults() {
+        val turn = SelectionTurn(7, 41, "选课", 100.0, 300.0, "", emptyList(), 1)
+        for (ids in listOf(listOf(9), listOf(9, 9), (1..11).toList())) {
+            assertThrows(IllegalArgumentException::class.java) {
+                CourseSelectionClient.buildSaveBody(turn, ids, "race")
+            }
+        }
+        assertTrue(validSelectionChoices("race", listOf(9, 1)))
+        assertTrue(validSelectionChoices("race", (1..10).toList()))
+        assertEquals("single", CourseSelectionClient.buildSaveBody(turn, listOf(9)).getString("mode"))
+        val legacy = SelectionPlan.parse(JSONObject("""
+            {"id":12,"turn_id":7,"status":"scheduled","pending_lesson_id":9}
+        """))
+        assertEquals("single", legacy.mode)
+        assertEquals(listOf(9), legacy.pendingLessonIds)
+        assertTrue(legacy.editBlockReason(turn) != null)
+    }
+
     @Test fun parsesMockOverviewCatalogAndSavePayloadLocally() {
         val overviewJson = JSONObject("""
             {

@@ -35,6 +35,11 @@ class AssistantPendingIn(AssistantPlanIn):
     operation: str = Field(default="add", max_length=20)
 
 
+class AssistantClearPendingIn(AssistantPlanIn):
+    lesson_id: int | None = Field(default=None, ge=1)
+    request_id: str | None = Field(default=None, min_length=1, max_length=256)
+
+
 class AssistantEventIn(AssistantPlanIn):
     lesson_id: int | None = Field(default=None, ge=1)
     stage: str = Field(max_length=20)
@@ -45,6 +50,8 @@ class AssistantEventIn(AssistantPlanIn):
 
 class AssistantFinishIn(AssistantPlanIn):
     outcome: str = Field(max_length=20)
+    turn_full: bool = False
+    uncertain_submission: bool = False
     lesson_id: int | None = Field(default=None, ge=1)
     message: str = Field(default="", max_length=500)
     request_id: str | None = Field(default=None, max_length=256)

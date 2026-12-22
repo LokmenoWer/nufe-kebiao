@@ -25,9 +25,10 @@ import (
 	"time"
 )
 
-const version = "1.4.0"
+const version = "1.5.0"
+const resultPolls = 8
 
-var assistantFeatures = []string{"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync"}
+var assistantFeatures = []string{"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync", "race"}
 
 var errAuthentication = errors.New("学校登录态已失效，请在网页重新登录后下载新配对包")
 
@@ -57,25 +58,26 @@ type Lesson struct {
 }
 
 type Plan struct {
-	ID                int      `json:"id"`
-	StudentID         int      `json:"student_id"`
-	TurnID            int      `json:"turn_id"`
-	SemesterID        int      `json:"semester_id"`
-	StartAt           float64  `json:"start_at"`
-	EndAt             float64  `json:"end_at"`
-	Attempts          int      `json:"attempts"`
-	PendingLessonID   *int     `json:"pending_lesson_id"`
-	PendingRequestID  string   `json:"pending_request_id"`
-	PendingOperation  string   `json:"pending_operation"`
-	Monitoring        bool     `json:"monitoring"`
-	RecoveryLessonID  *int     `json:"recovery_lesson_id"`
-	SelectedLessonIDs []int    `json:"selected_lesson_ids"`
-	Mode              string   `json:"mode"`
-	LimitCount        *int     `json:"limit_count"`
-	TargetCount       int      `json:"target_count"`
-	MonitorFirst      bool     `json:"monitor_first"`
-	AutoDrop          bool     `json:"auto_drop"`
-	Lessons           []Lesson `json:"lessons"`
+	ID                int            `json:"id"`
+	StudentID         int            `json:"student_id"`
+	TurnID            int            `json:"turn_id"`
+	SemesterID        int            `json:"semester_id"`
+	StartAt           float64        `json:"start_at"`
+	EndAt             float64        `json:"end_at"`
+	Attempts          int            `json:"attempts"`
+	PendingLessonID   *int           `json:"pending_lesson_id"`
+	PendingRequestID  string         `json:"pending_request_id"`
+	PendingRequests   map[int]string `json:"pending_requests"`
+	PendingOperation  string         `json:"pending_operation"`
+	Monitoring        bool           `json:"monitoring"`
+	RecoveryLessonID  *int           `json:"recovery_lesson_id"`
+	SelectedLessonIDs []int          `json:"selected_lesson_ids"`
+	Mode              string         `json:"mode"`
+	LimitCount        *int           `json:"limit_count"`
+	TargetCount       int            `json:"target_count"`
+	MonitorFirst      bool           `json:"monitor_first"`
+	AutoDrop          bool           `json:"auto_drop"`
+	Lessons           []Lesson       `json:"lessons"`
 }
 
 type UpcomingPlan struct {
@@ -110,10 +112,12 @@ type Claim struct {
 type Worker struct {
 	config        Config
 	http          *http.Client
+	socket        *rpcSocket
 	log           *log.Logger
-	sem           chan struct{}
 	rateMu        sync.Mutex
-	nextCall      time.Time
+	lastCall      time.Time
+	activeHTTP    int
+	released      chan struct{}
 	cooldownUntil time.Time
 	refreshCh     chan struct{}
 	syncSeq       atomic.Int64
@@ -122,13 +126,14 @@ type Worker struct {
 }
 
 type School struct {
-	worker    *Worker
-	plan      *Plan
-	client    *http.Client
-	entry     string
-	base      string
-	authToken string
-	lastBeat  time.Time
+	worker     *Worker
+	plan       *Plan
+	client     *http.Client
+	entry      string
+	base       string
+	authToken  string
+	lastBeat   time.Time
+	activeHTTP int // protected by worker.rateMu
 }
 
 type schoolError struct {
@@ -137,6 +142,15 @@ type schoolError struct {
 }
 
 func (e *schoolError) Error() string { return e.message }
+
+func newRPCClient() *http.Client {
+	// Server communication has its own connection pool and never consumes
+	// school request slots. Idle reuse is independent of active concurrency.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxConnsPerHost = 0
+	transport.MaxIdleConnsPerHost = 32
+	return &http.Client{Transport: transport, Timeout: rpcTimeout}
+}
 
 func main() {
 	configPath := flag.String("config", "", "配对配置文件路径")
@@ -167,11 +181,13 @@ func main() {
 	}
 	worker := &Worker{
 		config:    config,
-		http:      &http.Client{Timeout: 12 * time.Second},
+		http:      newRPCClient(),
+		socket:    newRPCSocket(config),
 		log:       logger,
-		sem:       make(chan struct{}, 6),
 		refreshCh: make(chan struct{}, 1),
 	}
+	defer worker.socket.close()
+	defer worker.http.CloseIdleConnections()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	worker.startRefreshInput(ctx)
@@ -199,18 +215,8 @@ func loadConfig(path string) (Config, error) {
 	if config.Token == "" {
 		return Config{}, errors.New("配对配置缺少访问令牌")
 	}
-	if config.Workers < 1 {
-		config.Workers = 6
-	}
-	if config.Workers > 6 {
-		config.Workers = 6
-	}
-	if config.RequestsPerSecond < 1 {
-		config.RequestsPerSecond = 12
-	}
-	if config.RequestsPerSecond > 12 {
-		config.RequestsPerSecond = 12
-	}
+	limits := config.baseLimits()
+	config.Workers, config.RequestsPerSecond = limits.concurrent, limits.rate
 	if config.RetryMilliseconds < 200 {
 		config.RetryMilliseconds = 200
 	}
@@ -331,9 +337,7 @@ func (w *Worker) syncNow(forceLog bool) error {
 }
 
 func (w *Worker) run(ctx context.Context) {
-	if err := w.syncNow(true); err != nil {
-		w.log.Printf("初始同步方案失败：%v", err)
-	}
+	// Claim already syncs features and returns the upcoming plans.
 	active := 0
 	done := make(chan struct{})
 	for {
@@ -407,6 +411,11 @@ func (w *Worker) rpc(path string, input any, output any) error {
 	if err != nil {
 		return err
 	}
+	if w.socket != nil {
+		if err := w.socket.call(path, raw, output); !errors.Is(err, errNoSocket) {
+			return err
+		}
+	}
 	req, err := http.NewRequest(http.MethodPost, w.config.Server+"/assistant/"+path, bytes.NewReader(raw))
 	if err != nil {
 		return err
@@ -423,8 +432,19 @@ func (w *Worker) rpc(path string, input any, output any) error {
 	if err != nil {
 		return err
 	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("服务器返回 %d：%s", response.StatusCode, responseMessage(body))
+	return decodeRPC(response.StatusCode, body, output)
+}
+
+type rpcError struct {
+	status  int
+	message string
+}
+
+func (e *rpcError) Error() string { return fmt.Sprintf("服务器返回 %d：%s", e.status, e.message) }
+
+func decodeRPC(status int, body []byte, output any) error {
+	if status < 200 || status >= 300 {
+		return &rpcError{status, responseMessage(body)}
 	}
 	if output == nil || len(body) == 0 {
 		return nil
@@ -443,19 +463,27 @@ func responseMessage(body []byte) string {
 }
 
 func (w *Worker) finish(planID int, outcome string, lessonID *int, message, requestID string) bool {
-	input := map[string]any{"plan_id": planID, "outcome": outcome, "message": message}
+	input := map[string]any{"outcome": outcome, "message": message}
 	if lessonID != nil {
 		input["lesson_id"] = *lessonID
 	}
 	if requestID != "" {
 		input["request_id"] = requestID
 	}
+	return w.postFinish(planID, input)
+}
+
+func (w *Worker) postFinish(planID int, input map[string]any) bool {
+	input["plan_id"] = planID
 	for attempt := 0; ; attempt++ {
 		var result struct {
 			Continue bool `json:"continue"`
 		}
 		if err := w.rpc("finish", input, &result); err == nil {
 			return result.Continue
+		} else if errors.Is(err, errSent) {
+			w.log.Printf("计划 %d 状态上报异常：%v", planID, err)
+			return false
 		} else {
 			w.log.Printf("计划 %d 状态上报失败，将重试：%v", planID, err)
 		}
@@ -496,26 +524,25 @@ func (w *Worker) newSchool(claim Claim) (*School, error) {
 	}, nil
 }
 
-func (w *Worker) throttle() {
-	w.sem <- struct{}{}
-	interval := time.Second / time.Duration(w.config.RequestsPerSecond)
-	w.rateMu.Lock()
-	now := time.Now()
-	start := now
-	if w.nextCall.After(now) {
-		start = w.nextCall
-	}
-	if w.cooldownUntil.After(start) {
-		start = w.cooldownUntil
-	}
-	w.nextCall = start.Add(interval)
-	w.rateMu.Unlock()
-	time.Sleep(time.Until(start))
-}
+type schoolSender func(*http.Request) (int, []byte, error)
 
 func (s *School) request(req *http.Request) (int, []byte, error) {
-	s.worker.throttle()
-	defer func() { <-s.worker.sem }()
+	return s.pacedRequest(req, false)
+}
+
+func (s *School) enrollmentRequest(req *http.Request) (int, []byte, error) {
+	return s.pacedRequest(req, true)
+}
+
+func (s *School) pacedRequest(req *http.Request, enrollment bool) (int, []byte, error) {
+	if err := s.throttle(req.Context(), enrollment); err != nil {
+		return 0, nil, err
+	}
+	defer s.release()
+	return s.sendReserved(req)
+}
+
+func (s *School) sendReserved(req *http.Request) (int, []byte, error) {
 	response, err := s.client.Do(req)
 	if err != nil {
 		return 0, nil, err
@@ -577,6 +604,10 @@ func (s *School) token(ctx context.Context) (string, error) {
 }
 
 func (s *School) api(method, path string, payload any) (json.RawMessage, error) {
+	return s.apiWith(method, path, payload, s.request)
+}
+
+func (s *School) apiWith(method, path string, payload any, send schoolSender) (json.RawMessage, error) {
 	var reader io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
@@ -594,7 +625,7 @@ func (s *School) api(method, path string, payload any) (json.RawMessage, error) 
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	status, body, err := s.request(req)
+	status, body, err := send(req)
 	if err != nil {
 		return nil, err
 	}
@@ -626,7 +657,11 @@ func successfulResult(raw json.RawMessage) bool {
 }
 
 func (s *School) selected() (map[int]bool, error) {
-	data, err := s.api(http.MethodGet, fmt.Sprintf("/selected-lessons/%d/%d", s.plan.TurnID, s.plan.StudentID), nil)
+	return s.selectedWith(s.enrollmentRequest)
+}
+
+func (s *School) selectedWith(send schoolSender) (map[int]bool, error) {
+	data, err := s.apiWith(http.MethodGet, fmt.Sprintf("/selected-lessons/%d/%d", s.plan.TurnID, s.plan.StudentID), nil, send)
 	if err != nil {
 		return nil, err
 	}
@@ -706,6 +741,23 @@ func (s *School) markDropped(lessonID int, trackRecovery bool) {
 }
 
 func (s *School) reportSelected(selected map[int]bool, requestID string) (bool, error) {
+	requestLessonID := s.plan.PendingLessonID
+	if s.plan.PendingOperation == "drop" || s.plan.PendingOperation == "drop_predicate" {
+		requestLessonID = nil
+	}
+	return s.reportSelectedFor(selected, requestLessonID, requestID)
+}
+
+func (s *School) reportSelectedFor(selected map[int]bool, requestLessonID *int, requestID string) (bool, error) {
+	report := func(lesson *Lesson) bool {
+		// Reconciliation may find a different preference that the student
+		// enrolled in separately while the original request was pending.
+		id := ""
+		if requestLessonID != nil && lesson.ID == *requestLessonID {
+			id = requestID
+		}
+		return s.worker.finish(s.plan.ID, "success", &lesson.ID, "已选中 "+lesson.Name, id)
+	}
 	known := s.knownSelected()
 	reported := false
 	for i := range s.plan.Lessons {
@@ -717,7 +769,7 @@ func (s *School) reportSelected(selected map[int]bool, requestID string) (bool, 
 		s.markSelected(lesson.ID)
 		known[lesson.ID] = true
 		reported = true
-		if !s.worker.finish(s.plan.ID, "success", &lesson.ID, "已选中 "+lesson.Name, requestID) {
+		if !report(lesson) {
 			return true, nil
 		}
 	}
@@ -747,7 +799,7 @@ func (s *School) reportSelected(selected map[int]bool, requestID string) (bool, 
 	if complete && !reported && len(s.plan.Lessons) > 0 {
 		for i := range s.plan.Lessons {
 			lesson := &s.plan.Lessons[i]
-			if selected[lesson.ID] && !s.worker.finish(s.plan.ID, "success", &lesson.ID, "已选中 "+lesson.Name, requestID) {
+			if selected[lesson.ID] && !report(lesson) {
 				return true, nil
 			}
 		}
@@ -756,12 +808,16 @@ func (s *School) reportSelected(selected map[int]bool, requestID string) (bool, 
 }
 
 func (s *School) submit(lesson *Lesson) (string, error) {
-	data, err := s.api(http.MethodPost, "/add-request", map[string]any{
+	return s.submitWith(lesson, s.enrollmentRequest)
+}
+
+func (s *School) submitWith(lesson *Lesson, send schoolSender) (string, error) {
+	data, err := s.apiWith(http.MethodPost, "/add-request", map[string]any{
 		"studentAssoc":          s.plan.StudentID,
 		"courseSelectTurnAssoc": s.plan.TurnID,
 		"requestMiddleDtos":     []map[string]any{lesson.Request},
 		"coursePackAssoc":       nil,
-	})
+	}, send)
 	if err != nil {
 		return "", err
 	}
@@ -883,34 +939,51 @@ func (s *School) result(requestID string) (map[string]any, error) {
 }
 
 func (s *School) resultOperation(requestID, operation string) (map[string]any, error) {
-	endpoint := "add-drop-response"
-	if operation == "drop_predicate" {
-		endpoint = "predicate-response"
+	send := s.request
+	if operation == "add" {
+		send = s.enrollmentRequest
 	}
-	for attempt := 0; attempt < 8; attempt++ {
-		data, err := s.api(http.MethodGet, fmt.Sprintf("/%s/%d/%s", endpoint, s.plan.StudentID, url.PathEscape(requestID)), nil)
-		if err != nil {
-			return nil, err
+	for attempt := 0; attempt < resultPolls; attempt++ {
+		result, err := s.pollResult(requestID, operation, send)
+		if err != nil || result != nil {
+			return result, err
 		}
-		if len(data) != 0 && string(data) != "null" && string(data) != "{}" {
-			var result map[string]any
-			if err := json.Unmarshal(data, &result); err != nil {
-				return nil, errors.New("学校选课结果格式异常")
-			}
-			if result["success"] != nil || messageValue(result) != "" {
-				return result, nil
-			}
-		}
-		if attempt < 7 {
+		if attempt+1 < resultPolls {
 			time.Sleep(time.Duration(s.worker.config.PollMilliseconds) * time.Millisecond)
 		}
 	}
 	return nil, errors.New("学校处理超时，请求结果仍待确认")
 }
 
-func (s *School) heartbeat() {
+func (s *School) pollResult(requestID, operation string, send schoolSender) (map[string]any, error) {
+	endpoint := "add-drop-response"
+	if operation == "drop_predicate" {
+		endpoint = "predicate-response"
+	}
+	data, err := s.apiWith(http.MethodGet, fmt.Sprintf("/%s/%d/%s", endpoint, s.plan.StudentID, url.PathEscape(requestID)), nil, send)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) != 0 && string(data) != "null" && string(data) != "{}" {
+		var result map[string]any
+		if err := json.Unmarshal(data, &result); err != nil {
+			return nil, errors.New("学校选课结果格式异常")
+		}
+		if result["success"] != nil || messageValue(result) != "" {
+			return result, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *School) heartbeat() bool {
+	// A lease lasts several minutes. Keep a slow server round-trip off
+	// the opening path for sequential plans, too.
+	if delay := timeUntil(s.plan.StartAt); s.plan.Mode != "race" && delay <= time.Second && delay > -5*time.Second {
+		return true
+	}
 	if time.Since(s.lastBeat) < 5*time.Second {
-		return
+		return true
 	}
 	var resp struct {
 		SyncSeq int64 `json:"sync_seq"`
@@ -920,7 +993,13 @@ func (s *School) heartbeat() {
 		if resp.SyncSeq > 0 {
 			s.worker.observeSyncSeq(resp.SyncSeq)
 		}
+	} else {
+		var server *rpcError
+		if errors.As(err, &server) && (server.status == 401 || server.status == 403 || server.status == 409) {
+			return false
+		}
 	}
+	return true
 }
 
 func (s *School) event(lessonID *int, stage, outcome, message, requestID string) {
@@ -1036,7 +1115,7 @@ func (s *School) restoreFallback(lesson *Lesson, firstError string) error {
 		}
 		s.event(&lesson.ID, "restore", "started", "第一志愿未选中，恢复备选", "")
 		var err error
-		requestID, err = s.submit(lesson)
+		requestID, err = s.submitWith(lesson, s.request)
 		if err != nil {
 			return err
 		}
@@ -1066,7 +1145,7 @@ func (s *School) restoreFallback(lesson *Lesson, firstError string) error {
 	plan.PendingRequestID = ""
 	plan.PendingOperation = ""
 	s.event(&lesson.ID, "restore", "rejected", message, requestID)
-	selected, err := s.selected()
+	selected, err := s.selectedWith(s.request)
 	if err != nil {
 		return err
 	}
@@ -1076,7 +1155,7 @@ func (s *School) restoreFallback(lesson *Lesson, firstError string) error {
 	}
 	if len(plan.Lessons) > 0 && selected[plan.Lessons[0].ID] {
 		first := &plan.Lessons[0]
-		s.worker.finish(plan.ID, "success", &first.ID, "已选中 "+first.Name, requestID)
+		s.worker.finish(plan.ID, "success", &first.ID, "已选中 "+first.Name, "")
 		return nil
 	}
 	detail := ""
@@ -1099,8 +1178,39 @@ func (s *School) recoveryLesson() *Lesson {
 	return nil
 }
 
+// Overlap event delivery with the school POST and registration with its
+// result GET. Join before clearing pending state or finishing the plan.
+func (s *School) submitAndPoll(lesson *Lesson) (string, map[string]any, error) {
+	started := make(chan struct{})
+	go func() {
+		defer close(started)
+		s.event(&lesson.ID, "submit", "started", "提交选课请求", "")
+	}()
+	id, err := s.submit(lesson)
+	if err != nil {
+		<-started
+		return "", nil, err
+	}
+	reported := make(chan struct{})
+	go func() {
+		defer close(reported)
+		if err := s.pending(lesson.ID, id, "add"); err != nil {
+			s.worker.log.Printf("计划 %d 保存请求编号失败：%v", s.plan.ID, err)
+		}
+		<-started
+		s.event(&lesson.ID, "submit", "accepted", "学校已受理，等待处理结果", id)
+	}()
+	result, err := s.result(id)
+	<-reported
+	return id, result, err
+}
+
 func (s *School) run(ctx context.Context) {
 	plan := s.plan
+	if plan.Mode == "race" {
+		s.runRace(ctx)
+		return
+	}
 	startSeq := s.worker.syncSeq.Load()
 	for {
 		if float64(time.Now().Unix()) >= plan.EndAt {
@@ -1241,7 +1351,7 @@ func (s *School) run(ctx context.Context) {
 					s.worker.finish(plan.ID, "retry", nil, "备选退课失败："+shortText(outcome, 300)+"；备选仍保留，将继续监控第一志愿", "")
 					return
 				}
-				selected, err = s.selected()
+				selected, err = s.selectedWith(s.request)
 				if err != nil || selected[toDrop.ID] {
 					s.worker.finish(plan.ID, "retry", nil, "等待教务系统确认备选已退选", plan.PendingRequestID)
 					return
@@ -1281,22 +1391,11 @@ func (s *School) run(ctx context.Context) {
 					return
 				}
 				s.heartbeat()
-				if currentID == "" {
-					s.event(&lesson.ID, "submit", "started", "提交选课请求", "")
-					var err error
-					currentID, err = s.submit(lesson)
-					if err == nil {
-						if err = s.pending(lesson.ID, currentID, "add"); err != nil {
-							s.worker.log.Printf("计划 %d 保存请求编号失败：%v", plan.ID, err)
-						}
-						s.event(&lesson.ID, "submit", "accepted", "学校已受理，等待处理结果", currentID)
-					} else {
-						currentID = ""
-					}
-				}
 				var result map[string]any
 				var err error
-				if currentID != "" {
+				if currentID == "" {
+					currentID, result, err = s.submitAndPoll(lesson)
+				} else {
 					result, err = s.result(currentID)
 				}
 				if err == nil && result != nil {
@@ -1349,7 +1448,7 @@ func (s *School) run(ctx context.Context) {
 				}
 				reconciled, selectedErr := s.selected()
 				if selectedErr == nil {
-					stop, reportErr := s.reportSelected(reconciled, currentID)
+					stop, reportErr := s.reportSelectedFor(reconciled, &lesson.ID, currentID)
 					if reportErr == nil && stop {
 						return
 					}
@@ -1437,10 +1536,14 @@ func shortText(value string, limit int) string {
 	return value
 }
 
-func timeUntil(timestamp float64) time.Duration {
+func epochTime(timestamp float64) time.Time {
 	seconds := int64(timestamp)
 	nanoseconds := int64((timestamp - float64(seconds)) * float64(time.Second))
-	return time.Until(time.Unix(seconds, nanoseconds))
+	return time.Unix(seconds, nanoseconds)
+}
+
+func timeUntil(timestamp float64) time.Duration {
+	return time.Until(epochTime(timestamp))
 }
 
 func minDuration(left, right time.Duration) time.Duration {

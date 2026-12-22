@@ -89,7 +89,7 @@ func TestSchoolSubmitAndPendingResult(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	worker := &Worker{config: Config{RequestsPerSecond: 12, PollMilliseconds: 0}, sem: make(chan struct{}, 6)}
+	worker := &Worker{config: Config{RequestsPerSecond: 12, PollMilliseconds: 0}}
 	school := &School{
 		worker:    worker,
 		plan:      &Plan{StudentID: 1, TurnID: 2},
@@ -168,7 +168,7 @@ func TestSchoolRunRetriesUntilSuccess(t *testing.T) {
 	defer rpcServer.Close()
 	worker := &Worker{
 		config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000, PollMilliseconds: 0, RetryMilliseconds: 200},
-		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6),
+		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0),
 	}
 	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, StartAt: 0, EndAt: float64(time.Now().Add(10 * time.Second).Unix()), Lessons: []Lesson{{
 		ID: 3, Name: "瑜伽2", Request: map[string]any{"lessonAssoc": 3, "scheduleGroupAssoc": 4, "virtualCost": nil},
@@ -251,7 +251,7 @@ func TestSchoolRunMultipleCoursesResumesOnlyRemaining(t *testing.T) {
 	defer rpcServer.Close()
 	worker := &Worker{
 		config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000, PollMilliseconds: 0, RetryMilliseconds: 200},
-		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6),
+		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0),
 	}
 	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, StartAt: 0, EndAt: float64(time.Now().Add(10 * time.Second).Unix()), Mode: "multiple", Lessons: []Lesson{
 		{ID: 1, Name: "瑜伽2", Request: map[string]any{"lessonAssoc": 1}},
@@ -283,7 +283,7 @@ func TestSchoolReportSelectedHonorsTurnLimit(t *testing.T) {
 	defer rpcServer.Close()
 	worker := &Worker{
 		config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000},
-		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6),
+		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0),
 	}
 	plan := &Plan{ID: 9, Mode: "multiple", LimitCount: testLimit(2), TargetCount: 2, SelectedLessonIDs: []int{2, 3}, Lessons: []Lesson{
 		{ID: 1, Name: "瑜伽2"}, {ID: 2, Name: "网球2"}, {ID: 3, Name: "游泳2"},
@@ -348,7 +348,7 @@ func TestSchoolRunMonitorsFirstChoiceAfterFallback(t *testing.T) {
 	defer rpcServer.Close()
 	worker := &Worker{
 		config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000, PollMilliseconds: 0, RetryMilliseconds: 200},
-		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6),
+		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0),
 	}
 	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, StartAt: 0, EndAt: float64(time.Now().Add(10 * time.Second).Unix()), MonitorFirst: true, Lessons: []Lesson{
 		{ID: 1, Name: "瑜伽2", Request: map[string]any{"lessonAssoc": 1}},
@@ -404,7 +404,7 @@ func TestSchoolMonitorWaitsForFallbackDrop(t *testing.T) {
 	defer rpcServer.Close()
 	worker := &Worker{
 		config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000, RetryMilliseconds: 200},
-		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6),
+		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0),
 	}
 	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, StartAt: 0, EndAt: float64(time.Now().Add(10 * time.Second).Unix()), MonitorFirst: true, AutoDrop: true, SelectedLessonIDs: []int{2}, Lessons: []Lesson{
 		{ID: 1, Name: "瑜伽2", LimitCount: testLimit(1), Request: map[string]any{"lessonAssoc": 1}},
@@ -492,7 +492,7 @@ func TestSchoolDropsFallbackBeforeAddingFirstChoice(t *testing.T) {
 	defer rpcServer.Close()
 	worker := &Worker{
 		config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000, PollMilliseconds: 0, RetryMilliseconds: 200},
-		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6),
+		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0),
 	}
 	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, StartAt: 0, EndAt: float64(time.Now().Add(10 * time.Second).Unix()), MonitorFirst: true, AutoDrop: true, Monitoring: true, SelectedLessonIDs: []int{2}, Lessons: []Lesson{
 		{ID: 1, Name: "瑜伽2", LimitCount: testLimit(1), Request: map[string]any{"lessonAssoc": 1}},
@@ -546,7 +546,7 @@ func TestSchoolMonitorDoesNotDropWithoutVacancy(t *testing.T) {
 	}))
 	defer rpcServer.Close()
 	worker := &Worker{config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000, RetryMilliseconds: 200},
-		http: rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6)}
+		http: rpcServer.Client(), log: log.New(io.Discard, "", 0)}
 	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, StartAt: 0, EndAt: float64(time.Now().Add(10 * time.Second).Unix()),
 		MonitorFirst: true, AutoDrop: true, Monitoring: true, SelectedLessonIDs: []int{2}, Lessons: []Lesson{
 			{ID: 1, Name: "瑜伽2", LimitCount: testLimit(1), Request: map[string]any{"lessonAssoc": 1}},
@@ -629,7 +629,7 @@ func TestSchoolRestoresFallbackAfterFirstChoiceFails(t *testing.T) {
 	}))
 	defer rpcServer.Close()
 	worker := &Worker{config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000, PollMilliseconds: 0, RetryMilliseconds: 200},
-		http: rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6)}
+		http: rpcServer.Client(), log: log.New(io.Discard, "", 0)}
 	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, StartAt: 0, EndAt: float64(time.Now().Add(10 * time.Second).Unix()),
 		MonitorFirst: true, AutoDrop: true, Monitoring: true, SelectedLessonIDs: []int{2}, Lessons: []Lesson{
 			{ID: 1, Name: "瑜伽2", LimitCount: testLimit(1), Request: map[string]any{"lessonAssoc": 1}},
@@ -670,7 +670,7 @@ func TestSchoolRestoreResumesSavedRequest(t *testing.T) {
 	}))
 	defer rpcServer.Close()
 	worker := &Worker{config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000},
-		http: rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6)}
+		http: rpcServer.Client(), log: log.New(io.Discard, "", 0)}
 	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, MonitorFirst: true, AutoDrop: true, Monitoring: true,
 		PendingLessonID: testLimit(2), PendingRequestID: "saved-restore", PendingOperation: "restore", RecoveryLessonID: testLimit(2),
 		Lessons: []Lesson{{ID: 1, Name: "瑜伽2"}, {ID: 2, Name: "网球2", Request: map[string]any{"lessonAssoc": 2}}}}
@@ -711,7 +711,7 @@ func TestSchoolRestoreFailureReportsManualCheck(t *testing.T) {
 	}))
 	defer rpcServer.Close()
 	worker := &Worker{config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000},
-		http: rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6)}
+		http: rpcServer.Client(), log: log.New(io.Discard, "", 0)}
 	plan := &Plan{ID: 9, StudentID: 1, TurnID: 2, MonitorFirst: true, AutoDrop: true, Monitoring: true, RecoveryLessonID: testLimit(2),
 		Lessons: []Lesson{{ID: 1, Name: "瑜伽2"}, {ID: 2, Name: "网球2", Request: map[string]any{"lessonAssoc": 2}}}}
 	school := &School{worker: worker, plan: plan, client: schoolServer.Client(), base: schoolServer.URL, authToken: "jwt"}
@@ -768,7 +768,7 @@ func TestSchoolLessonLimitAndSubmitWithoutScheduleGroup(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	worker := &Worker{config: Config{RequestsPerSecond: 1000, PollMilliseconds: 0}, sem: make(chan struct{}, 6)}
+	worker := &Worker{config: Config{RequestsPerSecond: 1000, PollMilliseconds: 0}}
 	school := &School{
 		worker:    worker,
 		plan:      &Plan{StudentID: 1, TurnID: 2, SemesterID: 181},
@@ -835,7 +835,7 @@ func TestSchoolRunMultipleModeReselectsManuallyDroppedCourse(t *testing.T) {
 	defer rpcServer.Close()
 	worker := &Worker{
 		config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000, PollMilliseconds: 0, RetryMilliseconds: 200},
-		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6),
+		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0),
 	}
 	plan := &Plan{
 		ID: 9, StudentID: 1, TurnID: 2, StartAt: 0, EndAt: float64(time.Now().Add(10 * time.Second).Unix()),
@@ -924,7 +924,7 @@ func TestSchoolRunReloadsDuringPreStartWaitWhenSyncSeqChanges(t *testing.T) {
 	defer rpcServer.Close()
 	worker := &Worker{
 		config: Config{Server: rpcServer.URL, Token: "test", RequestsPerSecond: 1000, RetryMilliseconds: 200},
-		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0), sem: make(chan struct{}, 6),
+		http:   rpcServer.Client(), log: log.New(io.Discard, "", 0),
 	}
 	worker.syncSeq.Store(2)
 	plan := &Plan{
@@ -943,5 +943,130 @@ func TestSchoolRunReloadsDuringPreStartWaitWhenSyncSeqChanges(t *testing.T) {
 	}
 	if worker.syncSeq.Load() != 5 {
 		t.Fatalf("expected syncSeq updated to 5, got %d", worker.syncSeq.Load())
+	}
+}
+
+func TestSchoolReportSelectedCorrelatesOnlyMatchingRequest(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		t.Run(fmt.Sprintf("alreadyKnown=%t", known), func(t *testing.T) {
+			var mu sync.Mutex
+			reported := map[int]string{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/assistant/finish" {
+					var call struct {
+						LessonID  int    `json:"lesson_id"`
+						RequestID string `json:"request_id"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&call)
+					mu.Lock()
+					reported[call.LessonID] = call.RequestID
+					mu.Unlock()
+				}
+				_, _ = io.WriteString(w, `{"ok":true,"continue":true}`)
+			}))
+			defer server.Close()
+			worker := &Worker{config: Config{Server: server.URL}, http: server.Client(), log: log.New(io.Discard, "", 0)}
+			plan := &Plan{ID: 1, Mode: "multiple", Lessons: []Lesson{{ID: 1}, {ID: 7}}}
+			plan.PendingLessonID, plan.PendingRequestID = &plan.Lessons[0].ID, "r1"
+			if known {
+				plan.SelectedLessonIDs = []int{1, 7}
+			}
+			s := &School{worker: worker, plan: plan}
+			_, err := s.reportSelected(map[int]bool{1: true, 7: true}, plan.PendingRequestID)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil || len(reported) != 2 || reported[1] != "r1" || reported[7] != "" {
+				t.Fatalf("mismatched request IDs: %v, err=%v", reported, err)
+			}
+		})
+	}
+}
+
+func TestServerRPCsIgnoreSchoolCooldownAndSaturation(t *testing.T) {
+	paths := []string{"claim", "sync", "heartbeat", "pending", "event", "finish"}
+	const batches = 3
+	total := len(paths) * batches
+	arrived := make(chan string, total)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- r.URL.Path
+		<-release
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer server.Close()
+	client := newRPCClient()
+	defer client.CloseIdleConnections()
+	transport := client.Transport.(*http.Transport)
+	if transport == http.DefaultTransport || transport.MaxConnsPerHost != 0 ||
+		transport.MaxIdleConnsPerHost < 32 || client.Timeout != 12*time.Second {
+		t.Fatal("server RPCs need a dedicated, uncapped transport with idle reuse and timeout")
+	}
+	w := &Worker{http: client, config: Config{Server: server.URL, Token: "test", Workers: 6, RequestsPerSecond: 1},
+		activeHTTP: 12, cooldownUntil: time.Now().Add(time.Minute)}
+	done := make(chan error, total)
+	for range batches {
+		for _, path := range paths {
+			go func() { done <- w.rpc(path, map[string]any{}, nil) }()
+		}
+	}
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	for range total {
+		select {
+		case <-arrived:
+		case <-timer.C:
+			close(release)
+			t.Fatal("control or reporting RPCs waited for school slots or one another")
+		}
+	}
+	close(release)
+	for range total {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	if !w.lastCall.IsZero() || w.activeHTTP != 12 || !w.cooldownUntil.After(time.Now()) {
+		t.Fatal("server RPCs modified school limits")
+	}
+}
+
+func TestSequentialOpeningDoesNotWaitForReportingRPCs(t *testing.T) {
+	posted, polled := make(chan struct{}), make(chan struct{})
+	s := mockRace(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/selected-lessons/2/1":
+			_, _ = io.WriteString(w, `{"data":[]}`)
+		case "/add-request":
+			close(posted)
+			_, _ = io.WriteString(w, `{"data":"r1"}`)
+		case "/add-drop-response/1/r1":
+			close(polled)
+			_, _ = io.WriteString(w, `{"data":{"success":true}}`)
+		default:
+			t.Errorf("unexpected request: %s", r.URL)
+		}
+	}, func(call raceRPC) {
+		var ready chan struct{}
+		switch call.Method {
+		case "/assistant/heartbeat", "/assistant/event":
+			ready = posted
+		case "/assistant/pending":
+			ready = polled
+		default:
+			return
+		}
+		select {
+		case <-ready:
+		case <-time.After(time.Second):
+			t.Errorf("school request blocked on %s", call.Method)
+		}
+	})
+	s.plan.Mode, s.plan.StartAt = "single", float64(time.Now().Unix())
+	s.plan.Lessons = s.plan.Lessons[:1]
+	s.run(context.Background())
+	select {
+	case <-polled:
+	default:
+		t.Fatal("result was not checked")
 	}
 }

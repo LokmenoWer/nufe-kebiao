@@ -13,6 +13,7 @@ WorkingDirectory=/opt/nufe-kebiao
 # 重启时正在处理的请求最多再等 5 秒；TimeoutStopSec 兜底，绝不会像默认那样拖到 90 秒。
 ExecStart=/opt/nufe-kebiao/.venv/bin/uvicorn app.main:app --fd 3 \
     --workers 1 --proxy-headers --forwarded-allow-ips '*' --no-server-header \
+    --ws-max-size 32768 --ws-per-message-deflate false \
     --timeout-graceful-shutdown 5
 ExecReload=/bin/kill -HUP $MAINPID
 TimeoutStopSec=20

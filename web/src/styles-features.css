@@ -37,7 +37,10 @@
 .plan-metrics strong { font-size: 11px; font-weight: 500; }
 .success-text { color: var(--success); }
 .plan-lessons { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; list-style: none; }
-.plan-lessons li { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font-size: 10px; }
+.plan-lessons li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font-size: 10px; }
+.plan-lessons code { color: var(--muted); font-size: 9px; }
+.plan-lessons li.pending { border-color: color-mix(in srgb, var(--primary) 35%, var(--line)); }
+.plan-lessons li.pending small { color: var(--primary); font-size: 10px; }
 .plan-lessons li > span { width: 16px; height: 16px; display: flex; align-items: center; justify-content: center; border-radius: 4px; background: var(--surface-soft); color: var(--muted); font-family: var(--font-mono); font-size: 8px; }
 .plan-lessons li.selected { border-color: color-mix(in srgb, var(--success) 30%, transparent); background: var(--mint); }
 .plan-lessons svg { width: 12px; color: var(--success); }
@@ -58,6 +61,9 @@
 .builder-head { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
 .builder-head h2 { margin-top: 3px; font-size: 24px; }
 .builder-note { margin: 8px 0 18px; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.builder-note strong { color: var(--ink); }
+.builder-note .race-notice { margin-top: 4px; }
+.race-notice { color: var(--warning); }
 .turn-picker { display: flex; align-items: flex-end; gap: 18px; padding: 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-soft); }
 .turn-picker > .field { width: min(45%, 380px); }
 .turn-info { display: flex; align-items: center; gap: 9px; padding-bottom: 3px; }
@@ -83,6 +89,7 @@
 .catalog-lesson:last-child { border-bottom: 0; }
 .catalog-lesson:hover { background: rgba(127,127,127,.045); }
 .catalog-lesson.added { background: rgba(10,132,255,.06); }
+.catalog-lesson.added .button.secondary:disabled { opacity: 1; }
 .catalog-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .catalog-curl { color: var(--muted); }
 .catalog-curl.copied { color: var(--success); }
@@ -394,7 +401,7 @@
   .selection-builder { padding: 14px; }
   .builder-head { flex-direction: column; }
   .builder-head .segmented { width: 100%; }
-  .builder-head .segmented button { flex: 1; }
+  .builder-head .segmented button { flex: 1 0 auto; padding-inline: 4px; min-height: 32px; }
   .catalog-lesson { align-items: flex-start; }
   .catalog-actions { flex-direction: column; align-items: stretch; }
   .catalog-actions .button { padding-inline: 8px; }

@@ -2,7 +2,8 @@
 
 所有发往 authserver / jwxt 的请求（包括重定向的每一跳）都经过 _PoliteAdapter.send()，
 因此这里是唯一的节流点；名额按单跳占用，重定向时不会嵌套申请。普通链路全站每秒最多 3 次，
-选课执行器调用 enable_selection_burst() 后使用独立的 6 并发、约每秒 12 次请求。两类链路都会按学校反应放慢：
+选课执行使用独立的 6 并发、约每秒 12 次请求，批次开放后 5 秒内的提交和查询可用 12 并发、每秒 24 次。
+两类链路都会按学校反应放慢：
 - 429 / 503 带 Retry-After：全站暂停到指定时间（上限 10 分钟）；不带则暂停 30 秒；
 - 5xx / 超时 / 连接失败：在最小间隔上再加一段惩罚间隔，连续出错翻倍（上限 60 秒），正常响应后逐步减半。
 暂停期间后台刷新直接让路；交互请求最多等 INTERACTIVE_MAX_WAIT 秒，再久就报“学校繁忙”。
@@ -16,7 +17,10 @@ import os
 import random
 import threading
 import time
+from collections.abc import Callable
+from concurrent.futures import CancelledError
 from contextlib import contextmanager
+from copy import copy
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -41,6 +45,9 @@ MAX_CONCURRENCY = int(_env_number("UPSTREAM_MAX_CONCURRENCY", 2, integer=True))
 SELECTION_MAX_CONCURRENCY = 6
 SELECTION_MIN_INTERVAL = 0.08
 SELECTION_JITTER = 0.02
+OPENING_SECONDS = 5.0
+OPENING_MAX_CONCURRENCY = 12
+OPENING_MIN_INTERVAL = 1 / 24
 HARD_MIN_INTERVAL = 1 / 3  # 秒：任意两次请求的发起间隔下限，即全站每秒最多 3 次
 
 
@@ -62,8 +69,11 @@ _slots: threading.BoundedSemaphore = (
     else threading.BoundedSemaphore(MAX_CONCURRENCY)
 )
 _prev_concurrency = MAX_CONCURRENCY
-_selection_slots: threading.BoundedSemaphore = globals().get("_selection_slots") or threading.BoundedSemaphore(
-    SELECTION_MAX_CONCURRENCY)
+_selection_slots: threading.Condition = (
+    globals()["_selection_slots"] if isinstance(globals().get("_selection_slots"), threading.Condition)
+    else threading.Condition()
+)
+_selection_active: int = globals().get("_selection_active", 0)
 _pace_lock: threading.Lock = globals().get("_pace_lock") or threading.Lock()
 _last_request_at: float = globals().get("_last_request_at", 0.0)
 _selection_pace_lock: threading.Lock = globals().get("_selection_pace_lock") or threading.Lock()
@@ -163,7 +173,11 @@ def interactive_waiting() -> bool:
         return _interactive_waiters > 0
 
 
-def _pace(interactive: bool, selection: bool = False) -> None:
+def selection_opening(start_at: float | None) -> bool:
+    return start_at is not None and 0 <= time.time() - start_at < OPENING_SECONDS
+
+
+def _pace(interactive: bool, selection: bool = False, start_at: float | None = None) -> None:
     global _last_request_at, _selection_last_request_at
     lock = _selection_pace_lock if selection else _pace_lock
     with lock:  # 持锁等待：所有线程的请求按发起时刻严格排队
@@ -176,12 +190,13 @@ def _pace(interactive: bool, selection: bool = False) -> None:
         if pause > INTERACTIVE_MAX_WAIT:
             raise UpstreamCooldown(math.ceil(pause))
         if selection:
-            target = max(
-                _selection_last_request_at + SELECTION_MIN_INTERVAL + min(penalty, 1.0) +
-                random.uniform(0, SELECTION_JITTER),
-                resume_at,
-            )
-            while (remaining := target - time.monotonic()) > 0:
+            normal = SELECTION_MIN_INTERVAL + random.uniform(0, SELECTION_JITTER)
+            while True:
+                interval = OPENING_MIN_INTERVAL if selection_opening(start_at) else normal
+                target = max(_selection_last_request_at + interval + min(penalty, 1.0), resume_at)
+                remaining = target - time.monotonic()
+                if remaining <= 0:
+                    break
                 time.sleep(remaining)
             _selection_last_request_at = time.monotonic()
             return
@@ -191,21 +206,56 @@ def _pace(interactive: bool, selection: bool = False) -> None:
         _last_request_at = time.monotonic()
 
 
+@contextmanager
+def _selection_slot(start_at: float | None, interactive: bool):
+    """平时和开抢共用一个计数器，窗口结束后等待在途请求回落到常规上限。"""
+    global _selection_active
+
+    def available() -> bool:
+        return _selection_active < (OPENING_MAX_CONCURRENCY if selection_opening(start_at) else SELECTION_MAX_CONCURRENCY)
+
+    while True:
+        with _selection_slots:
+            _selection_slots.wait_for(available)
+        _pace(interactive, True, start_at)
+        with _selection_slots:
+            # 等速度配额时可能刚好跨过 5 秒边界。
+            if available():
+                _selection_active += 1
+                break
+    try:
+        yield
+    finally:
+        with _selection_slots:
+            _selection_active -= 1
+            _selection_slots.notify_all()
+
+
 class _PoliteAdapter(HTTPAdapter):
     """单跳网络请求：占名额、排队限速、记录健康度。每跳结束即释放名额。"""
 
-    def __init__(self, *args, selection: bool = False, **kwargs):
+    def __init__(self, *args, selection: bool = False, can_submit: Callable[[], bool] | None = None, **kwargs):
         super().__init__(*args, **kwargs)
         self.selection = selection
+        self.can_submit = can_submit
+        self.start_at: float | None = None
 
     def send(self, request, **kwargs):
         interactive = _role.get() != "background"
-        slots = _selection_slots if self.selection else _slots
+        path = request.path_url.partition("?")[0]
+        opening_api = path.endswith("/add-request") or "/add-drop-response/" in path or "/selected-lessons/" in path
+        slots = _selection_slot(self.start_at if opening_api else None, interactive) if self.selection else _slots
         with slots:
             # 拿到名额后再看一眼：等待期间可能来了交互请求
             if not interactive and interactive_waiting():
                 raise UpstreamYield()
-            _pace(interactive, self.selection)  # 可能抛 UpstreamCooldown，不算连接失败
+            if not self.selection:
+                _pace(interactive)  # 可能抛 UpstreamCooldown，不算连接失败
+            # 等待限流期间另一个志愿可能已经成功，或学校刚要求暂停。
+            if self.selection and (pause := cooldown_remaining()) > 0:
+                raise UpstreamCooldown(math.ceil(pause))
+            if self.can_submit and request.method == "POST" and not self.can_submit():
+                raise CancelledError()
             try:
                 r = super().send(request, **kwargs)
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
@@ -216,6 +266,9 @@ class _PoliteAdapter(HTTPAdapter):
 
 
 class PoliteSession(requests.Session):
+    request_timeout = TIMEOUT
+    selection_start_at: float | None = None
+
     def __init__(self) -> None:
         super().__init__()
         self.mount("https://", _PoliteAdapter())
@@ -225,14 +278,32 @@ class PoliteSession(requests.Session):
             "Accept-Language": "zh-CN,zh;q=0.9",
         })
 
-    def enable_selection_burst(self) -> None:
-        self.mount("https://", _PoliteAdapter(selection=True))
-        self.mount("http://", _PoliteAdapter(selection=True))
+    def enable_selection_burst(self, can_submit: Callable[[], bool] | None = None) -> None:
+        for scheme in ("https://", "http://"):
+            adapter = self.adapters.get(scheme)
+            if isinstance(adapter, _PoliteAdapter) and adapter.selection:
+                # 开放时沿用准备阶段的连接池。
+                adapter.can_submit = can_submit
+            else:
+                adapter = _PoliteAdapter(selection=True, can_submit=can_submit)
+                self.mount(scheme, adapter)
+            adapter.start_at = self.selection_start_at
+
+    def selection_worker(self, can_submit: Callable[[], bool]) -> PoliteSession:
+        """沿用已续期的登录态和 VPN 通道，线程之间不共享可变的 Cookie 和连接适配器。"""
+        worker = copy(self)
+        worker.cookies = self.cookies.copy()
+        worker.headers = self.headers.copy()
+        worker.proxies = self.proxies.copy()
+        worker.adapters = {}
+        worker.selection_start_at = self.selection_start_at
+        worker.enable_selection_burst(can_submit)
+        return worker
 
     def send(self, request, **kwargs):
         # Session.request() 总会传 timeout=None，setdefault 不顶用
         if kwargs.get("timeout") is None:
-            kwargs["timeout"] = TIMEOUT
+            kwargs["timeout"] = self.request_timeout
         interactive = _role.get() != "background"
         if not interactive and (interactive_waiting() or cooldown_remaining() > 0):
             raise UpstreamYield()

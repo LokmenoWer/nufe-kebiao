@@ -1482,6 +1482,8 @@ def test_systemd_socket_uses_restricted_unix_domain_socket():
     assert "SocketGroup=www-data" in sock
     assert "SocketMode=0660" in sock
     assert "unix:/run/kebiao/kebiao.sock" in apache
+    ws_proxy = "ProxyPass        /assistant/ws unix:/run/kebiao/kebiao.sock|http://localhost/assistant/ws upgrade=websocket"
+    assert apache.index(ws_proxy) < apache.index("ProxyPass        / unix:")
     assert "RequestHeader unset X-Forwarded-For" in apache
 
 
@@ -1671,3 +1673,81 @@ def test_auto_solve_slider_completes():
     assert flow.auto_solve() == "done"
     # 签名只出现在 verify 的 POST 里；课表页不再重复请求
     assert s.posts[0][0].endswith("verifySliderCaptcha.htl") and "sign" in s.posts[0][1]
+
+
+def test_selection_opening_pace_tracks_turn_time_even_while_waiting(monkeypatch):
+    from types import SimpleNamespace
+
+    from app import polite
+
+    now = [100.0]
+    monkeypatch.setattr(polite, "time", SimpleNamespace(
+        time=lambda: now[0], monotonic=lambda: now[0], sleep=lambda delay: now.__setitem__(0, now[0] + delay),
+    ))
+    monkeypatch.setattr(polite, "_selection_last_request_at", now[0])
+    monkeypatch.setattr(polite, "SELECTION_JITTER", 0)
+    monkeypatch.setattr(polite, "_penalty", 0.0)
+    monkeypatch.setattr(polite, "_cooldown_until", 0.0)
+    assert not polite.selection_opening(101)
+    assert polite.selection_opening(100)
+    polite._pace(True, True, 100)
+    assert now[0] - 100 == pytest.approx(1 / 24)
+    now[0] = polite._selection_last_request_at = 104.99
+    polite._pace(True, True, 100)
+    assert now[0] - 104.99 == pytest.approx(polite.SELECTION_MIN_INTERVAL)
+    assert not polite.selection_opening(100)
+    monkeypatch.setattr(polite, "_cooldown_until", now[0] + 30)
+    with pytest.raises(polite.UpstreamCooldown):
+        polite._pace(True, True, now[0])
+
+
+def test_selection_concurrency_drains_at_end_of_opening_window(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app import polite
+
+    opening = [True]
+    blocked = threading.Event()
+    monkeypatch.setattr(polite, "_pace", lambda *args: None)
+    monkeypatch.setattr(polite, "_selection_active", 0)
+
+    def in_window(_start):
+        if polite._selection_active >= 12:
+            blocked.set()
+        return opening[0]
+
+    def request():
+        with polite._selection_slot(100, True):
+            return polite._selection_active
+
+    monkeypatch.setattr(polite, "selection_opening", in_window)
+    with ThreadPoolExecutor(max_workers=1) as pool, contextlib.ExitStack() as stack:
+        holders = [stack.enter_context(contextlib.ExitStack()) for _ in range(12)]
+        for holder in holders:
+            holder.enter_context(polite._selection_slot(100, True))
+        assert polite._selection_active == 12
+        waiting = pool.submit(request)
+        assert blocked.wait(1) and not waiting.done()
+        opening[0] = False
+        for holder in holders[:6]:
+            holder.close()
+        assert not waiting.done() and polite._selection_active == 6
+        holders[6].close()
+        assert waiting.result(timeout=2) == 6
+    assert polite._selection_active == 0
+
+
+def test_opening_interval_applies_only_to_selection_execution_endpoints(monkeypatch):
+    from app import polite
+
+    _fake_upstream(monkeypatch)
+    seen = []
+    monkeypatch.setattr(polite, "_pace", lambda interactive, selection, start: seen.append(start))
+    session = polite.PoliteSession()
+    session.selection_start_at = 123.0
+    session.enable_selection_burst()
+    with session.selection_worker(lambda: True) as worker:
+        for path in ("add-request", "add-drop-response/1/2", "selected-lessons/1/2", "drop-request", "std-count", "entry"):
+            worker.get("https://jwxt.invalid/" + path)
+    assert seen == [123.0, 123.0, 123.0, None, None, None]

@@ -39,6 +39,16 @@ internal fun formatCompactTurnTime(
 
 private fun JSONObject.optText(key: String): String = if (isNull(key)) "" else optString(key)
 
+internal fun selectionMode(value: String): String = when (value) {
+    "multiple", "race" -> value
+    else -> "single"
+}
+
+internal fun validSelectionChoices(mode: String, ids: List<Int>): Boolean {
+    val minSize = if (mode == "race") 2 else 1
+    return ids.size in minSize..10 && ids.distinct().size == ids.size
+}
+
 data class SelectionTurn(
     val id: Int,
     val studentId: Int,
@@ -145,6 +155,7 @@ data class SelectionPlan(
     val studentId: Int? = null,
     val monitorFirst: Boolean = false,
     val autoDrop: Boolean = false,
+    val pendingLessonIds: List<Int> = emptyList(),
 ) {
     internal fun shouldPoll(nowSec: Double): Boolean = when (status) {
         "running", "monitoring" -> true
@@ -157,6 +168,7 @@ data class SelectionPlan(
         studentId != null && studentId != turn.studentId -> "同批次已有其他学籍的计划"
         status in setOf("running", "monitoring") -> "执行中"
         status == "success" -> "选课成功"
+        pendingLessonIds.isNotEmpty() -> "等待学校确认"
         monitorFirst || autoDrop -> "请在网页端修改监控计划"
         else -> null
     }
@@ -180,7 +192,7 @@ data class SelectionPlan(
                 attempts = raw.optInt("attempts"),
                 selectedLessonId = selectedLessonId,
                 selectedLessonIds = selectedLessonIds,
-                mode = if (raw.optString("mode") == "multiple") "multiple" else "single",
+                mode = selectionMode(raw.optString("mode")),
                 limitCount = if (raw.has("limit_count") && !raw.isNull("limit_count")) raw.optInt("limit_count") else null,
                 targetCount = raw.optInt("target_count", 1).coerceAtLeast(1),
                 resultText = raw.optText("result_text"),
@@ -190,6 +202,9 @@ data class SelectionPlan(
                 studentId = raw.optInt("student_id").takeIf { it > 0 },
                 monitorFirst = raw.optBoolean("monitor_first"),
                 autoDrop = raw.optBoolean("auto_drop"),
+                pendingLessonIds = raw.optJSONArray("pending_lesson_ids")?.let { array ->
+                    List(array.length()) { array.getInt(it) }
+                } ?: listOfNotNull(raw.optInt("pending_lesson_id").takeIf { it > 0 }),
             )
         }
     }

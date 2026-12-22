@@ -29,6 +29,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -81,6 +82,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -116,6 +118,9 @@ import wiki.nufe.kebiao.data.SelectionTurn
 import wiki.nufe.kebiao.data.VpnClient
 import wiki.nufe.kebiao.data.cleanTurnTitle
 import wiki.nufe.kebiao.data.formatCompactTurnTime
+import wiki.nufe.kebiao.data.validSelectionChoices
+
+private const val RACE_CONFIRMATION = "按志愿顺序发起请求，不等上一门出结果。确认选中任意一门后停止提交。\n\n如果批次允许多选，已提交的其他志愿也可能选中，系统不会自动退课。"
 
 @Composable
 internal fun CourseSelectionScreen(
@@ -154,6 +159,7 @@ internal fun CourseSelectionScreen(
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshPulse by remember { mutableIntStateOf(0) }
+    var confirmRaceSave by remember { mutableStateOf(false) }
     var confirmRun by remember { mutableStateOf<SelectionPlan?>(null) }
     var confirmCancel by remember { mutableStateOf<SelectionPlan?>(null) }
     var confirmRemoveLesson by remember { mutableStateOf<SelectionLesson?>(null) }
@@ -174,6 +180,7 @@ internal fun CourseSelectionScreen(
         knownLessons = emptyMap()
         chosen = emptyList()
         showPrioritySheet = false
+        confirmRaceSave = false
         query = ""
         lessonPage = 0
         detailLesson = null
@@ -311,7 +318,7 @@ internal fun CourseSelectionScreen(
 
     fun save() {
         val turn = selectedTurn ?: return
-        if (chosen.isEmpty() || saving || !canPlan) return
+        if (!validSelectionChoices(mode, chosen) || saving || !canPlan) return
         if (plans.any { it.turnId == turn.id && it.editBlockReason(turn) != null }) return
         val choices = chosen
         val saveMode = mode
@@ -739,6 +746,19 @@ internal fun CourseSelectionScreen(
                 }
                 Spacer(Modifier.height(12.dp))
 
+                if (canPlan && editBlock == null) {
+                    SelectionModeSwitch(mode = mode, enabled = !saving, onModeChange = { mode = it })
+                    Spacer(Modifier.height(6.dp))
+                    Hint(
+                        when (mode) {
+                            "race" -> "选 2–10 个志愿，排在前面的优先提交，后面的不用等。确认选中后停止提交。"
+                            "multiple" -> "按志愿顺序逐一尝试，选满本批次的名额后停止。"
+                            else -> "从第一志愿开始，未选中再试下一门。选中一门后停止。"
+                        },
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+
                 // 课程分类 Tab（对接后端 scope/tabs）
                 val availableTabs = catalog?.tabs.orEmpty()
                 val showDefaultScope = activeScope == "default" ||
@@ -920,7 +940,11 @@ internal fun CourseSelectionScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            if (mode == "multiple") "多门志愿（限选 ${activeTurn?.limitCount ?: 1} 门）" else "单门志愿",
+                            when (mode) {
+                                "race" -> "并行抢一门"
+                                "multiple" -> "多门志愿（限选 ${activeTurn?.limitCount ?: 1} 门）"
+                                else -> "单门志愿"
+                            },
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -930,14 +954,15 @@ internal fun CourseSelectionScreen(
                         activeTurn.startAt > 0.0 && nowSec >= activeTurn.startAt &&
                         (activeTurn.endAt <= 0.0 || nowSec <= activeTurn.endAt)
                     Button(
-                        onClick = ::save,
-                        enabled = chosen.isNotEmpty() && !saving && editBlock == null,
+                        onClick = { if (mode == "race") confirmRaceSave = true else save() },
+                        enabled = validSelectionChoices(mode, chosen) && !saving && editBlock == null,
                         shape = RoundedCornerShape(14.dp),
                     ) {
                         Text(
                             when {
                                 saving -> if (activeInProgress) "提交中…" else "保存中…"
                                 editBlock != null -> editBlock
+                                mode == "race" && chosen.size < 2 -> "至少选 2 个志愿"
                                 activeInProgress -> "保存并立即选课"
                                 editingPlan != null -> "重新提交"
                                 else -> "保存并预约"
@@ -958,14 +983,18 @@ internal fun CourseSelectionScreen(
             SelectionModeSwitch(mode = mode, enabled = editBlock == null && !saving, onModeChange = { mode = it })
             Spacer(Modifier.height(8.dp))
             Hint(
-                if (mode == "multiple") "本批次限选 ${turn.limitCount} 门 · 按序提交抢课，最多十项，长按调整。"
-                else "按序提交抢课，最多十项，长按调整。",
+                when (mode) {
+                    "race" -> "长按调整 2–10 个志愿的提交顺序。后面的课也可能先选中。"
+                    "multiple" -> "本批次限选 ${turn.limitCount} 门 · 按序提交抢课，最多十项，长按调整。"
+                    else -> "按序提交抢课，最多十项，长按调整。"
+                },
             )
             Spacer(Modifier.height(10.dp))
             if (chosen.isEmpty()) {
                 Hint("还没有加入任何志愿，返回列表点击「+ 加入」即可。")
             } else {
                 PriorityChoicesList(
+                    modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                     chosen = chosen,
                     editable = editBlock == null && !saving,
                     resolveLesson = { id ->
@@ -985,13 +1014,35 @@ internal fun CourseSelectionScreen(
         }
     }
 
+    if (confirmRaceSave) {
+        AlertDialog(
+            onDismissRequest = { confirmRaceSave = false },
+            title = { Text("保存“并行抢一门”计划？") },
+            text = { Text(RACE_CONFIRMATION) },
+            confirmButton = {
+                TextButton(
+                    enabled = editBlock == null && canPlan && !saving,
+                    onClick = {
+                        confirmRaceSave = false
+                        save()
+                    },
+                ) { Text("确认保存") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRaceSave = false }) { Text("返回调整") } },
+        )
+    }
     confirmRun?.let { plan ->
+        val checking = plan.isCheckingRaceResult
         AlertDialog(
             onDismissRequest = { confirmRun = null },
-            title = { Text("立即提交选课请求？") },
+            title = { Text(if (checking) "继续核对选课结果？" else "立即提交选课请求？") },
             text = {
-                Text(if (plan.autoDrop) {
+                Text(if (checking) {
+                    "已有志愿选中，将核对已发出的其他请求，不再提交新志愿。"
+                } else if (plan.autoDrop) {
                     "这个计划已开启自动退选。第一志愿出现空位时，服务器会先退掉已选的备选课，再尝试第一志愿。退选后可能两门都选不上。确认立即执行？"
+                } else if (plan.mode == "race") {
+                    RACE_CONFIRMATION
                 } else if (plan.mode == "multiple") {
                     "将按 1–${plan.lessons.size} 志愿顺序尝试，达到本批次限选 ${plan.limitCount ?: plan.targetCount} 门即完成；已选中的志愿会保留。"
                 } else {
@@ -1006,7 +1057,7 @@ internal fun CourseSelectionScreen(
                         try {
                             val result = withContext(Dispatchers.IO) { CourseSelectionClient.run(context, epoch, plan) }
                             setPlans(plans.filterNot { it.id == result.id } + result)
-                            toast("已开始提交选课请求")
+                            toast(if (checking) "正在核对选课结果" else "已开始提交选课请求")
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
                             toast(selectionErrorMessage(e, "执行失败"))
@@ -1015,7 +1066,7 @@ internal fun CourseSelectionScreen(
                             saving = false
                         }
                     }
-                }) { Text("立即抢课") }
+                }) { Text(if (checking) "继续核对" else "立即抢课") }
             },
             dismissButton = { TextButton(onClick = { confirmRun = null }) { Text("取消") } },
         )
@@ -1072,6 +1123,7 @@ internal fun CourseSelectionScreen(
 @Composable
 private fun PriorityChoicesList(
     chosen: List<Int>,
+    modifier: Modifier = Modifier,
     editable: Boolean = true,
     resolveLesson: (Int) -> SelectionLesson?,
     onInspect: (SelectionLesson) -> Unit,
@@ -1094,7 +1146,7 @@ private fun PriorityChoicesList(
     var confirmDeleteId by remember { mutableStateOf<Int?>(null) }
     val itemHeights = remember { mutableMapOf<Int, Float>() }
 
-    Column {
+    Column(modifier) {
         chosen.forEachIndexed { index, id ->
             val lesson = resolveLesson(id) ?: return@forEachIndexed
             key(id) {
@@ -1447,8 +1499,8 @@ private fun LessonListSkeleton() {
 
 @Composable
 private fun SelectionModeSwitch(mode: String, enabled: Boolean, onModeChange: (String) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf("single" to "单门", "multiple" to "多门志愿").forEach { (value, label) ->
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf("single" to "按序抢一门", "race" to "并行抢一门", "multiple" to "按序抢多门").forEach { (value, label) ->
             val active = mode == value
             Surface(
                 modifier = Modifier.weight(1f),
@@ -1462,11 +1514,14 @@ private fun SelectionModeSwitch(mode: String, enabled: Boolean, onModeChange: (S
                 TextButton(
                     onClick = { onModeChange(value) },
                     enabled = enabled,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().semantics { selected = active },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Text(
                         label,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
                         color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                     )
@@ -1515,6 +1570,9 @@ private fun VpnShortcut(vpn: VpnClient.Status, onOpen: () -> Unit) {
     }
 }
 
+private val SelectionPlan.isCheckingRaceResult: Boolean
+    get() = mode == "race" && (selectedLessonId != null || selectedLessonIds.isNotEmpty())
+
 @Composable
 private fun SelectionPlanCard(
     plan: SelectionPlan,
@@ -1528,6 +1586,9 @@ private fun SelectionPlanCard(
     val canRun = enabled && plan.status in setOf("scheduled", "failed") && inProgress
     val selectedIds = plan.selectedLessonIds.toSet() + listOfNotNull(plan.selectedLessonId)
     val status = when {
+        plan.mode == "race" && selectedIds.size > 1 -> "已选 ${selectedIds.size} 门 · 请核对"
+        plan.mode == "race" && plan.pendingLessonIds.isNotEmpty() && plan.status in setOf("scheduled", "running") ->
+            if (selectedIds.isEmpty()) "等待学校确认" else "已选中 · 核对中"
         plan.mode == "multiple" && selectedIds.isNotEmpty() && plan.status in setOf("scheduled", "running") ->
             "已选 ${selectedIds.size} / ${plan.limitCount ?: plan.targetCount} 门 · 继续"
         plan.status == "failed" && selectedIds.isNotEmpty() -> "部分选中"
@@ -1562,19 +1623,28 @@ private fun SelectionPlanCard(
             if (inProgress) "选课进行中 · 第 ${plan.attempts} 次执行"
             else "${formatCompactTurnTime(plan.startAt, plan.endAt, "", now)} · 第 ${plan.attempts} 次执行",
         )
-        if (plan.autoDrop) {
+        if (plan.mode == "race") {
+            Hint("并行抢一门")
+        } else if (plan.autoDrop) {
             Text("已开启自动退选备选课", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
         } else if (plan.monitorFirst) {
             Hint("已开启第一志愿监控")
         }
         plan.nextAttemptAt?.let {
             Spacer(Modifier.height(4.dp))
-            Text("将于 ${selectionTime(it)} 自动重试，无需保持 App 在线", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
+            val action = if (plan.isCheckingRaceResult) "继续核对" else "自动重试"
+            Text("将于 ${selectionTime(it)} $action，无需保持 App 在线", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
         }
         Spacer(Modifier.height(7.dp))
         plan.lessons.forEachIndexed { index, lesson ->
+            val suffix = when (lesson.id) {
+                in selectedIds -> "（已选中）"
+                in plan.pendingLessonIds -> "（待确认）"
+                else -> ""
+            }
+            val code = if (plan.mode == "race" && lesson.code.isNotBlank()) " · ${lesson.code}" else ""
             Text(
-                "${index + 1}. ${lesson.displayTitle}" + if (lesson.id in selectedIds) "（已选中）" else "",
+                "${index + 1}. ${lesson.displayTitle}$code$suffix",
                 fontSize = 12.sp,
                 color = if (lesson.id in selectedIds) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1582,6 +1652,10 @@ private fun SelectionPlanCard(
         if (plan.resultText.isNotEmpty()) {
             Spacer(Modifier.height(5.dp))
             Text(plan.resultText, color = SuccessGreen, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        }
+        if (plan.mode == "race" && selectedIds.size > 1) {
+            Spacer(Modifier.height(5.dp))
+            Text("多个志愿已选中，请到教务系统核对。系统不会自动退课。", color = WarmOrange, fontSize = 12.sp)
         }
         if (plan.lastError.isNotEmpty()) {
             Spacer(Modifier.height(5.dp))
@@ -1591,18 +1665,23 @@ private fun SelectionPlanCard(
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (plan.status in setOf("scheduled", "failed")) {
+                    val action = when {
+                        plan.isCheckingRaceResult -> "继续核对"
+                        plan.status == "failed" -> "重试"
+                        else -> "立即选课"
+                    }
                     if (inProgress) {
                         Button(
                             onClick = onRun,
                             enabled = canRun,
                             shape = RoundedCornerShape(12.dp),
-                        ) { Text(if (plan.status == "failed") "重试" else "立即选课", fontSize = 12.sp) }
+                        ) { Text(action, fontSize = 12.sp) }
                     } else {
-                        TextButton(onClick = onRun, enabled = canRun) { Text(if (plan.status == "failed") "重试" else "立即抢课") }
+                        TextButton(onClick = onRun, enabled = canRun) { Text(action) }
                     }
                     Spacer(Modifier.width(8.dp))
                 }
-                TextButton(onClick = onCancel, enabled = enabled) { Text("取消计划") }
+                TextButton(onClick = onCancel, enabled = enabled && plan.pendingLessonIds.isEmpty()) { Text("取消计划") }
             }
         }
     }

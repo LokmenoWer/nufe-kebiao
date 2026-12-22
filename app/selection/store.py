@@ -32,10 +32,48 @@ def selected_ids(row: sqlite3.Row) -> set[int]:
 
 
 def plan_mode(payload: dict[str, Any]) -> str:
-    return "multiple" if payload.get("mode") == "multiple" else "single"
+    mode = payload.get("mode")
+    return mode if mode in ("multiple", "race") else "single"
+
+
+def race_pending(plan_id: int) -> dict[int, str]:
+    rows = db.connect().execute(
+        "SELECT lesson_id, request_id FROM selection_race_pending WHERE plan_id=?", (plan_id,)
+    )
+    return {row["lesson_id"]: row["request_id"] for row in rows}
+
+
+def set_race_pending(plan_id: int, lesson_id: int, request_id: str) -> None:
+    with db.tx() as c:
+        row = c.execute("SELECT * FROM selection_plans WHERE id=? AND status='running'", (plan_id,)).fetchone()
+        if not row:
+            raise SelectionError("计划已结束", 409)
+        if lesson_id in selected_ids(row):
+            return
+        check_race_request(plan_id, lesson_id, request_id)
+        inserted = c.execute(
+            "INSERT OR IGNORE INTO selection_race_pending(plan_id,lesson_id,request_id) VALUES(?,?,?)",
+            (plan_id, lesson_id, request_id),
+        ).rowcount
+    if inserted:
+        record_event(plan_id, "submit", "accepted", lesson_id=lesson_id, request_id=request_id, message="学校已受理")
+
+
+def check_race_request(plan_id: int, lesson_id: int, request_id: str | int | None) -> None:
+    previous = race_pending(plan_id).get(lesson_id)
+    if previous is not None and request_id is not None and previous != str(request_id):
+        raise SelectionError("志愿的待确认请求已变更", 409)
+
+
+def clear_race_pending(plan_id: int, lesson_id: int, request_id: str | None = None) -> None:
+    with db.tx() as c:
+        check_race_request(plan_id, lesson_id, request_id)
+        c.execute("DELETE FROM selection_race_pending WHERE plan_id=? AND lesson_id=?", (plan_id, lesson_id))
 
 
 def target_count(payload: dict[str, Any]) -> int:
+    if plan_mode(payload) == "race":
+        return 1
     value = payload.get("target_count")
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
@@ -44,6 +82,8 @@ def target_count(payload: dict[str, Any]) -> int:
 
 def required_features(payload: dict[str, Any]) -> set[str]:
     required: set[str] = set()
+    if plan_mode(payload) == "race":
+        required.add("race")
     if plan_mode(payload) == "multiple":
         required.add("multiple")
         if "target_count" in payload:
@@ -92,6 +132,10 @@ def serialize_plan(row: sqlite3.Row, payload: dict[str, Any] | None = None) -> d
     data = payload if payload is not None else decrypt_payload(row)
     chosen_ids = selected_ids(row)
     mode = plan_mode(data)
+    pending_ids = [row["pending_lesson_id"]] if row["pending_lesson_id"] is not None else []
+    if mode == "race":
+        pending = race_pending(row["id"])
+        pending_ids = [item["id"] for item in data["lessons"] if item["id"] in pending]
     return {
         "id": row["id"],
         "student_id": row["student_assoc"],
@@ -105,7 +149,7 @@ def serialize_plan(row: sqlite3.Row, payload: dict[str, Any] | None = None) -> d
         "selected_lesson_id": row["selected_lesson_id"],
         "selected_lesson_ids": [lesson["id"] for lesson in data.get("lessons") or [] if lesson["id"] in chosen_ids],
         "mode": mode,
-        "limit_count": data.get("limit_count") if mode == "multiple" else None,
+        "limit_count": data.get("limit_count") if mode in ("multiple", "race") else None,
         "target_count": target_count(data) if mode == "multiple" else 1,
         "monitor_first": bool(data.get("monitor_first")),
         "auto_drop": bool(data.get("auto_drop")),
@@ -118,7 +162,8 @@ def serialize_plan(row: sqlite3.Row, payload: dict[str, Any] | None = None) -> d
         "started_at": row["started_at"],
         "finished_at": row["finished_at"],
         "next_attempt_at": row["next_attempt_at"],
-        "pending_lesson_id": row["pending_lesson_id"],
+        "pending_lesson_id": pending_ids[0] if pending_ids else None,
+        "pending_lesson_ids": pending_ids,
         "events": load_events(row["id"]),
         "lessons": [{k: v for k, v in lesson.items() if k != "request"} for lesson in data.get("lessons") or []],
     }
