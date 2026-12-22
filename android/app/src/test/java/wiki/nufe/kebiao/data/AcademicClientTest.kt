@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.remind.Reminders
 import wiki.nufe.kebiao.ui.ExamBadgeTone
 import wiki.nufe.kebiao.ui.HubPriorityCard
@@ -124,12 +125,13 @@ class AcademicClientTest {
     }
 
     @Test
-    fun examUsesExistingLocalAlarmPlan() {
+    fun legacyExamUsesOnlyTheIndependentExamAlarmPlan() {
         val start = "2099-01-10T08:40:00+08:00"
         val payload = Payload.parse("{}").copy(nextExam = Exam("期末课程", start,
             "2099-01-10T10:40:00+08:00", "2099-01-10 08:40~10:40", "仙林校区", "A101", "期末"))
         val now = OffsetDateTime.parse("2099-01-10T08:00:00+08:00").toInstant().toEpochMilli()
-        val items = Reminders.plan(payload, Now(now), 30)
+        assertTrue(Reminders.plan(payload, Now(now), 30).isEmpty())
+        val items = ExamReminders.plan(null, payload.nextExam, now, 30, includeEve = false)
         assertEquals(1, items.size)
         assertTrue(items[0].title.contains("期末课程"))
         assertEquals(OffsetDateTime.parse("2099-01-10T08:10:00+08:00").toInstant().toEpochMilli(), items[0].atMs)

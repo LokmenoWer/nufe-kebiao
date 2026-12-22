@@ -54,8 +54,8 @@ data class SelectionTurn(
             id = raw.getInt("id"),
             studentId = raw.getInt("student_id"),
             name = raw.optText("name"),
-            startAt = raw.optDouble("start_at"),
-            endAt = raw.optDouble("end_at"),
+            startAt = raw.optDouble("start_at", 0.0),
+            endAt = raw.optDouble("end_at", 0.0),
             startText = raw.optText("start_text"),
             rules = raw.optJSONArray("rules")?.let { array -> List(array.length()) { array.optString(it) } }.orEmpty(),
             limitCount = raw.optInt("limit_count", 1).coerceAtLeast(1),
@@ -142,7 +142,25 @@ data class SelectionPlan(
     val lastError: String,
     val nextAttemptAt: Double?,
     val lessons: List<SelectionLesson>,
+    val studentId: Int? = null,
+    val monitorFirst: Boolean = false,
+    val autoDrop: Boolean = false,
 ) {
+    internal fun shouldPoll(nowSec: Double): Boolean = when (status) {
+        "running", "monitoring" -> true
+        "scheduled" -> (endAt <= 0 || nowSec <= endAt) && (nextAttemptAt != null || startAt > 0 && nowSec >= startAt)
+        else -> false
+    }
+
+    internal fun editBlockReason(turn: SelectionTurn): String? = when {
+        status == "cancelled" -> null
+        studentId != null && studentId != turn.studentId -> "同批次已有其他学籍的计划"
+        status in setOf("running", "monitoring") -> "执行中"
+        status == "success" -> "选课成功"
+        monitorFirst || autoDrop -> "请在网页端修改监控计划"
+        else -> null
+    }
+
     companion object {
         fun parse(raw: JSONObject): SelectionPlan {
             val lessons = raw.optJSONArray("lessons")?.let { array ->
@@ -156,8 +174,8 @@ data class SelectionPlan(
                 id = raw.getInt("id"),
                 turnId = raw.getInt("turn_id"),
                 turnName = raw.optText("turn_name"),
-                startAt = raw.optDouble("start_at"),
-                endAt = raw.optDouble("end_at"),
+                startAt = raw.optDouble("start_at", 0.0),
+                endAt = raw.optDouble("end_at", 0.0),
                 status = raw.optText("status"),
                 attempts = raw.optInt("attempts"),
                 selectedLessonId = selectedLessonId,
@@ -169,6 +187,9 @@ data class SelectionPlan(
                 lastError = raw.optText("last_error"),
                 nextAttemptAt = if (raw.isNull("next_attempt_at")) null else raw.optDouble("next_attempt_at"),
                 lessons = lessons,
+                studentId = raw.optInt("student_id").takeIf { it > 0 },
+                monitorFirst = raw.optBoolean("monitor_first"),
+                autoDrop = raw.optBoolean("auto_drop"),
             )
         }
     }

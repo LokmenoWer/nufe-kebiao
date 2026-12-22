@@ -274,8 +274,8 @@ class AcademicClient(
         val items = mutableListOf<AcademicEntry>()
         var creditSum = 0.0
         var gpSum = 0.0
-        groups.keys().forEach { key ->
-            val rows = groups.optJSONArray(key) ?: JSONArray()
+        // 有些响应包含多个学期。跨学期合并会算错绩点，还会把往期成绩当作新出分。
+        groups.optJSONArray(targetSemester.toString())?.let { rows ->
             for (i in 0 until rows.length()) {
                 val row = rows.optJSONObject(i) ?: continue
                 val credits = row.optDouble("credits", 0.0)
@@ -292,7 +292,7 @@ class AcademicClient(
                 val gaGrade = optClean("gaGrade")
                 val badge = if (published) gaGrade.ifEmpty { "已发布" } else "未发布"
                 items += AcademicEntry(
-                    title = optClean("courseName").ifEmpty { row.optString("courseName") },
+                    title = optClean("courseName").ifEmpty { courseCode.ifEmpty { "未命名课程" } },
                     subtitle = listOf(courseCode, lessonCode).filter(String::isNotEmpty).joinToString(" · "),
                     detail = "$credits 学分 · ${if (!published) "成绩未发布" else if (passed) "通过" else "未通过"}",
                     badge = badge,
@@ -415,21 +415,16 @@ class AcademicClient(
         val passedCredits = summary.optDouble("passedCredits", 0.0).takeUnless { it.isNaN() } ?: 0.0
         val recognizedCredits = summary.optDouble("recognizedCredits", 0.0).takeUnless { it.isNaN() } ?: 0.0
         val skipCredits = summary.optDouble("skipCredits", 0.0).takeUnless { it.isNaN() } ?: 0.0
-        val failedCredits = summary.optDouble("failedCredits", 0.0).takeUnless { it.isNaN() } ?: 0.0
         val earnedCredits = passedCredits + recognizedCredits + skipCredits
         val inProg = inProgressCredits(model)
-        val explicitRequired = listOf("requireCredits", "requiredCredits", "planCredits", "totalCredits")
+        // 缺少毕业要求时只展示已修和在修学分，不能用未通过或在修学分反推毕业门槛。
+        val required = listOf("requireCredits", "requiredCredits", "planCredits", "totalCredits")
             .map { summary.optDouble(it, Double.NaN) }
-            .firstOrNull { !it.isNaN() && it > 0.0 }
-        val derivedRequired = when {
-            explicitRequired != null -> explicitRequired
-            failedCredits > 0.0 -> earnedCredits + failedCredits
-            else -> maxOf(earnedCredits + inProg, 0.0)
-        }
+            .firstOrNull { it.isFinite() && it > 0.0 } ?: 0.0
         val progSummary = ProgramSummary(
             passedCredits = earnedCredits,
             inProgressCredits = inProg,
-            requiredCredits = derivedRequired,
+            requiredCredits = required,
             passedCount = counts["PASSED"] ?: 0,
             takingCount = counts["TAKING"] ?: 0,
             failedCount = counts["FAILED"] ?: 0,

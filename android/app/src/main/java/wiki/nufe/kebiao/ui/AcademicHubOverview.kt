@@ -210,7 +210,11 @@ internal fun AcademicHubOverview(
         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
     }
 
-    var selectionOverview by remember { mutableStateOf(CourseSelectionClient.cachedOverview) }
+    val epoch = remember { repo.accountEpoch }
+    val hosted = Hosting.state(context).hosted
+    var selectionOverview by remember(hosted) {
+        mutableStateOf(CourseSelectionClient.cachedOverview?.takeIf { it.hosted == hosted })
+    }
     var selectionLoading by remember { mutableStateOf(false) }
     var selectionRefreshNonce by remember { mutableIntStateOf(0) }
     val initialSnap = remember { AcademicHubCache.peek() }
@@ -220,7 +224,7 @@ internal fun AcademicHubOverview(
     var lastRoomsRefreshNonce by remember { mutableIntStateOf(0) }
     var roomCampus by remember { mutableIntStateOf(2) }
     var roomPreset by remember { mutableStateOf(RoomQuickPreset.Now) }
-    val resolvedPreset = remember(roomPreset) { resolveRoomPreset(roomPreset) }
+    val resolvedPreset = remember(roomPreset, roomsRefreshNonce) { resolveRoomPreset(roomPreset) }
     val roomCacheKey = "rooms:$roomCampus:${resolvedPreset.date}:${resolvedPreset.units}"
     var roomsResult by remember(roomCacheKey) { mutableStateOf(AcademicClient.cachedResult(roomCacheKey)) }
     var roomsLoading by remember { mutableStateOf(false) }
@@ -233,6 +237,7 @@ internal fun AcademicHubOverview(
         try {
             val loadedDisk = AcademicHubCache.peek()
                 ?: withContext(Dispatchers.IO) { AcademicHubCache.load(context) }
+            if (repo.accountEpoch != epoch) return
             hub = loadedDisk
             val nowMs = System.currentTimeMillis()
             val needProgram = force || loadedDisk.program?.isFresh(AcademicHubCache.TTL_PROGRAM_MS, nowMs) != true
@@ -263,16 +268,20 @@ internal fun AcademicHubOverview(
                     val newNotices = noticesJob?.await()
                     val ts = System.currentTimeMillis()
                     if (newExams != null || newProgram != null || newGrades != null || newNotices != null) {
-                        val updated = AcademicHubCache.update(context) { cur ->
-                            cur.copy(
-                                exams = newExams?.let { AcademicHubCache.Section(it, ts) } ?: cur.exams,
-                                program = newProgram?.let { AcademicHubCache.Section(it, ts) } ?: cur.program,
-                                grades = newGrades?.let { AcademicHubCache.Section(it, ts) } ?: cur.grades,
-                                notices = newNotices?.let { AcademicHubCache.Section(it, ts) } ?: cur.notices,
-                            )
+                        val accepted = repo.ifAccountCurrent(epoch) {
+                            AcademicHubCache.update(context) { cur ->
+                                cur.copy(
+                                    exams = newExams?.let { AcademicHubCache.Section(it, ts) } ?: cur.exams,
+                                    program = newProgram?.let { AcademicHubCache.Section(it, ts) } ?: cur.program,
+                                    grades = newGrades?.let { AcademicHubCache.Section(it, ts) } ?: cur.grades,
+                                    notices = newNotices?.let { AcademicHubCache.Section(it, ts) } ?: cur.notices,
+                                )
+                            }
+                            if (newExams != null) ExamReminders.reschedule(context)
                         }
-                        withContext(Dispatchers.Main) { hub = updated }
-                        if (newExams != null) ExamReminders.reschedule(context)
+                        if (accepted) withContext(Dispatchers.Main) {
+                            if (repo.accountEpoch == epoch) AcademicHubCache.peek()?.let { hub = it }
+                        }
                     }
                 }
             }
@@ -287,19 +296,19 @@ internal fun AcademicHubOverview(
         refreshHub(force = false)
     }
 
-    LaunchedEffect(selectionRefreshNonce) {
+    LaunchedEffect(hosted, selectionRefreshNonce) {
         if (selectionRefreshNonce == 0 && selectionOverview == null) {
-            val disk = withContext(Dispatchers.IO) { CourseSelectionClient.loadDiskOverview(context) }
-            if (disk != null) selectionOverview = disk
+            val disk = withContext(Dispatchers.IO) { CourseSelectionClient.loadDiskOverview(context, epoch) }
+            if (disk != null && repo.accountEpoch == epoch && disk.hosted == hosted) selectionOverview = disk
         }
-        val shouldFetch = selectionRefreshNonce > 0 || !CourseSelectionClient.isOverviewFresh()
+        val shouldFetch = selectionRefreshNonce > 0 || selectionOverview == null || !CourseSelectionClient.isOverviewFresh()
         if (!shouldFetch) return@LaunchedEffect
         selectionLoading = true
         try {
             val fetched = withContext(Dispatchers.IO) {
-                runCatching { CourseSelectionClient.overview(context) }.getOrNull()
+                runCatching { CourseSelectionClient.overview(context, epoch) }.getOrNull()
             }
-            if (fetched != null) {
+            if (fetched != null && repo.accountEpoch == epoch) {
                 selectionOverview = fetched
             }
         } finally {
@@ -346,8 +355,9 @@ internal fun AcademicHubOverview(
             val loaded = withContext(Dispatchers.IO) {
                 repo.academicClient().freeRooms(resolvedPreset.date, resolvedPreset.unitsList, roomCampus)
             }
-            AcademicClient.putCachedResult(key, loaded)
-            roomsResult = loaded
+            if (repo.ifAccountCurrent(epoch) { AcademicClient.putCachedResult(key, loaded) }) {
+                roomsResult = loaded
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

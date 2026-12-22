@@ -19,7 +19,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.time.OffsetDateTime
 import wiki.nufe.kebiao.R
 import wiki.nufe.kebiao.data.Day
 import wiki.nufe.kebiao.data.LocalVpnService
@@ -90,7 +89,8 @@ object Reminders {
         return out.sortedBy { it.date }
     }
 
-    fun plan(payload: Payload, now: Now, lead: Int, includeNextExam: Boolean = true): List<Item> {
+    // 考试（包括旧课表里的 nextExam）只由 ExamReminders 排，关闭考前提醒不能回退到上课闹钟。
+    fun plan(payload: Payload, now: Now, lead: Int): List<Item> {
         if (lead <= 0) return emptyList()
         val out = mutableListOf<Item>()
         for (day in lessonDays(payload, now)) {
@@ -114,25 +114,11 @@ object Reminders {
                 )
             }
         }
-        if (includeNextExam) {
-            payload.nextExam?.let { exam ->
-                val startAt = runCatching { OffsetDateTime.parse(exam.startAt).toInstant().toEpochMilli() }.getOrNull()
-                val at = startAt?.minus(lead * 60_000L)
-                if (at != null && at > now.ms) {
-                    val leadText = if (lead % 60 == 0) "${lead / 60} 小时" else "$lead 分钟"
-                    out += Item(atMs = at, title = "${leadText}后考试：${exam.course}",
-                        text = "${exam.time} · ${exam.campus} ${exam.room}", date = exam.startAt.take(10),
-                        start = exam.startAt.drop(11).take(5), end = exam.endAt.drop(11).take(5),
-                        name = exam.course, room = exam.room)
-                }
-            }
-        }
         return out.sortedBy { it.atMs }.take(MAX)
     }
 
     fun configureAlertChannel(channel: NotificationChannel) {
-        if (Build.VERSION.SDK_INT < 26) return
-        channel.lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
+        channel.lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
         channel.enableVibration(true)
         channel.vibrationPattern = VIBRATION_PATTERN
         val soundUri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
@@ -143,19 +129,31 @@ object Reminders {
         channel.setSound(soundUri, attrs)
     }
 
-    fun ensureChannel(context: Context) {
-        if (Build.VERSION.SDK_INT < 26) return
+    /** 旧渠道若已被静音、关闭或定制，沿用它，避免用新 ID 覆盖系统里的用户选择。 */
+    internal fun ensureAlertChannel(context: Context, legacyId: String, channel: NotificationChannel): String {
         val manager = context.getSystemService(NotificationManager::class.java)
-        // 清理未开启震动的旧通道，确保已装机用户立刻迁移到带震动的新通道。
-        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL) }
-        if (manager.getNotificationChannel(CHANNEL) != null) return
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, "上课提醒", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "课前按设定的分钟数提醒课程、时间和教室"
-                configureAlertChannel(this)
-            },
-        )
+        if (manager.getNotificationChannel(channel.id) != null) return channel.id
+        val legacy = manager.getNotificationChannel(legacyId)
+        if (legacy != null) {
+            val customized = legacy.importance != channel.importance ||
+                legacy.sound != android.provider.Settings.System.DEFAULT_NOTIFICATION_URI ||
+                legacy.shouldVibrate() ||
+                (Build.VERSION.SDK_INT >= 29 && legacy.hasUserSetImportance()) ||
+                (Build.VERSION.SDK_INT >= 30 && legacy.hasUserSetSound())
+            if (customized) return legacyId
+        }
+        configureAlertChannel(channel)
+        manager.createNotificationChannel(channel)
+        if (legacy != null) manager.deleteNotificationChannel(legacyId)
+        return channel.id
     }
+
+    fun ensureChannel(context: Context): String = ensureAlertChannel(
+        context, LEGACY_CHANNEL,
+        NotificationChannel(CHANNEL, "上课提醒", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "课前按设定的分钟数提醒课程、时间和教室"
+        },
+    )
 
     /** 按缓存里的课表整批重排。启动恢复和后台同步可能同时进来，串行化避免互相抵消。 */
     @Synchronized
@@ -163,7 +161,7 @@ object Reminders {
         val repo = Repository(context)
         val snapshot = repo.cached()
         val items = if (snapshot == null || !repo.hasTimetable || !repo.alarmEnabled) emptyList()
-        else plan(snapshot.payload, Now.current(), repo.remindMinutes, includeNextExam = !repo.examReminderEnabled)
+        else plan(snapshot.payload, Now.current(), repo.remindMinutes)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val useClock = needsAlarmClock()
         val signature = buildString {
@@ -346,7 +344,7 @@ class ReminderReceiver : BroadcastReceiver() {
             Diag.i("reminder skipped: stale")
             return
         }
-        Reminders.ensureChannel(context)
+        val channel = Reminders.ensureChannel(context)
         val open = PendingIntent.getActivity(
             context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
@@ -356,7 +354,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val timeout = startMs?.let {
             (it + Reminders.IN_CLASS_VISIBLE_MS - System.currentTimeMillis()).coerceAtLeast(1L)
         } ?: Reminders.IN_CLASS_VISIBLE_MS
-        val notification = NotificationCompat.Builder(context, Reminders.CHANNEL)
+        val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notify_calendar)
             .setLargeIcon(Reminders.appIconBitmap(context))
             .setContentTitle(intent.getStringExtra("title"))

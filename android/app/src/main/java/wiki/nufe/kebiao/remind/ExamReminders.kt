@@ -7,19 +7,20 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import java.time.Instant
+import java.security.MessageDigest
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import wiki.nufe.kebiao.BuildConfig
 import wiki.nufe.kebiao.R
 import wiki.nufe.kebiao.data.AcademicEntry
 import wiki.nufe.kebiao.data.AcademicHubCache
@@ -39,6 +40,7 @@ object ExamReminders {
     const val CHANNEL = "exam_reminder_v1"
     const val ACTION = "wiki.nufe.kebiao.EXAM_REMIND"
     private const val PREFS = "exam_reminders"
+    private const val ACCOUNT_TOKEN = "account_token"
     private const val REQUEST_OFFSET = 200_000
     private const val MAX_ALARMS = 40
     private const val HORIZON_DAYS = 14L
@@ -78,7 +80,7 @@ object ExamReminders {
     }
 
     internal fun plan(
-        entries: List<AcademicEntry>,
+        entries: List<AcademicEntry>?,
         fallbackNextExam: Exam?,
         nowMs: Long,
         leadMinutes: Int,
@@ -151,7 +153,9 @@ object ExamReminders {
         return out.sortedBy { it.atMs }.take(MAX_ALARMS)
     }
 
-    private fun normalizeExams(entries: List<AcademicEntry>, fallbackNextExam: Exam?): List<NormalizedExam> {
+    private fun normalizeExams(entries: List<AcademicEntry>?, fallbackNextExam: Exam?): List<NormalizedExam> {
+        // 只有尚未拉取完整考表才回退。最新考表已明确清空时，旧课表中一周才刷一次的 nextExam 可能已取消。
+        if (entries == null) return listOfNotNull(fallbackNextExam?.let(::fromLegacyExam))
         val list = mutableListOf<NormalizedExam>()
         val seen = mutableSetOf<String>()
         for (entry in entries) {
@@ -159,9 +163,6 @@ object ExamReminders {
             val meta = entry.exam ?: continue
             val item = fromMeta(entry.title, meta, entry.detail) ?: continue
             if (seen.add("${item.course}|${item.startMs}")) list += item
-        }
-        if (list.isEmpty() && fallbackNextExam != null) {
-            fromLegacyExam(fallbackNextExam)?.let { list += it }
         }
         return list
     }
@@ -207,7 +208,6 @@ object ExamReminders {
     }
 
     fun ensureChannel(context: Context) {
-        if (Build.VERSION.SDK_INT < 26) return
         val manager = context.getSystemService(NotificationManager::class.java)
         if (manager.getNotificationChannel(CHANNEL) != null) return
         manager.createNotificationChannel(
@@ -218,31 +218,34 @@ object ExamReminders {
         )
     }
 
-    @Synchronized
     fun reschedule(context: Context, force: Boolean = false) {
         val app = context.applicationContext
         val repo = Repository(app)
-        val entries = AcademicHubCache.load(app).exams?.result?.items.orEmpty()
-        val fallback = repo.cached()?.payload?.nextExam
-        val items = if (!repo.hasTimetable || !repo.examReminderEnabled) {
-            emptyList()
-        } else {
-            plan(
+        // 和账号导入、清除共用一把锁，避免清理之后旧闹钟又被排回。
+        repo.ifAccountCurrent(repo.accountEpoch) {
+            if (!repo.hasTimetable || !repo.examReminderEnabled) {
+                clear(app)
+                return@ifAccountCurrent
+            }
+            val entries = AcademicHubCache.load(app).exams?.result?.items
+            val items = plan(
                 entries = entries,
-                fallbackNextExam = fallback,
+                fallbackNextExam = if (entries == null) repo.cached()?.payload?.nextExam else null,
                 nowMs = System.currentTimeMillis(),
                 leadMinutes = repo.examRemindLeadMinutes,
                 includeEve = repo.examEveReminderEnabled,
             )
+            schedule(app, items, force)
         }
+    }
+
+    private fun schedule(app: Context, items: List<AlarmItem>, force: Boolean) {
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val useClock = Reminders.needsAlarmClock()
-        val signature = buildString {
-            append(useClock)
-            for (item in items) {
-                append('|').append(item.atMs).append(':').append(item.kind.name).append(':').append(item.title).append(':').append(item.text)
-            }
-        }
+        // 仅保存摘要，避免把课程和考场明文写入偏好文件。
+        val signature = java.util.Base64.getEncoder().encodeToString(
+            MessageDigest.getInstance("SHA-256").digest("$useClock|$items".toByteArray()),
+        )
         val nowMs = System.currentTimeMillis()
         val savedSig = prefs.getString("sig", null)
         val savedMinAt = prefs.getLong("min_at", 0L)
@@ -255,10 +258,13 @@ object ExamReminders {
         for (i in items.size until maxOf(previous, items.size)) {
             pending(app, i, null)?.let { alarms.cancel(it); it.cancel() }
         }
+        // PendingIntent 可跨进程存活，不能用进程内的 accountEpoch 作为其凭证。
+        val token = prefs.getString(ACCOUNT_TOKEN, null) ?: UUID.randomUUID().toString()
         items.forEachIndexed { i, item ->
-            Reminders.schedule(app, item.atMs, REQUEST_OFFSET + i, pending(app, i, item)!!, useClock)
+            Reminders.schedule(app, item.atMs, REQUEST_OFFSET + i, pending(app, i, item, token)!!, useClock)
         }
         prefs.edit()
+            .putString(ACCOUNT_TOKEN, token)
             .putInt("count", items.size)
             .putString("sig", signature)
             .putLong("min_at", items.firstOrNull()?.atMs ?: 0L)
@@ -270,17 +276,33 @@ object ExamReminders {
         val app = context.applicationContext
         val alarms = app.getSystemService(AlarmManager::class.java)
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val previous = prefs.getInt("count", MAX_ALARMS)
+        val previous = prefs.getInt("count", 0)
         for (i in 0 until previous) {
             pending(app, i, null)?.let { alarms.cancel(it); it.cancel() }
         }
         prefs.edit().clear().apply()
+        val notifications = app.getSystemService(NotificationManager::class.java)
+        notifications.activeNotifications.filter { it.notification.channelId == CHANNEL }.forEach {
+            notifications.cancel(it.tag, it.id)
+        }
+        if (LiveUpdates.showingExam(app)) LiveUpdates.cancel(app)
     }
 
-    private fun pending(context: Context, index: Int, item: AlarmItem?): PendingIntent? {
+    internal fun isCurrentAlarm(context: Context, intent: Intent): Boolean {
+        // debug 页直接构造测试广播，不依赖已登录课表。
+        if (BuildConfig.DEBUG && !intent.hasExtra(ACCOUNT_TOKEN)) return true
+        val token = intent.getStringExtra(ACCOUNT_TOKEN) ?: return false
+        return token == context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(ACCOUNT_TOKEN, null)
+    }
+
+    internal fun shouldDeliver(kind: Kind, atMs: Long, examStartMs: Long, nowMs: Long, eveEnabled: Boolean): Boolean =
+        (kind != Kind.EVE || eveEnabled) && atMs > 0L && nowMs - atMs in 0L..(15 * 60_000L) && nowMs < examStartMs
+
+    private fun pending(context: Context, index: Int, item: AlarmItem?, token: String? = null): PendingIntent? {
         val intent = Intent(context, ExamReminderReceiver::class.java).setAction(ACTION)
         if (item != null) {
-            intent.putExtra("kind", item.kind.name)
+            intent.putExtra(ACCOUNT_TOKEN, token)
+                .putExtra("kind", item.kind.name)
                 .putExtra("at", item.atMs)
                 .putExtra("title", item.title)
                 .putExtra("text", item.text)
@@ -302,19 +324,21 @@ class ExamReminderReceiver : BroadcastReceiver() {
         if (intent.action != ExamReminders.ACTION) return
         if (!Reminders.canNotify(context)) return
         val repo = Repository(context)
-        if (!repo.examReminderEnabled) return
+        repo.ifAccountCurrent(repo.accountEpoch) {
+            if (repo.examReminderEnabled && ExamReminders.isCurrentAlarm(context, intent)) {
+                deliver(context, intent, repo)
+            }
+        }
+    }
 
+    private fun deliver(context: Context, intent: Intent, repo: Repository) {
         val atMs = intent.getLongExtra("at", 0L)
         val nowMs = System.currentTimeMillis()
-        // 错过太久（超过 15 分钟）不再补发，避免进考场后才补响。
-        if (atMs > 0L && nowMs - atMs > 15 * 60_000L) return
-
         val kind = runCatching {
             ExamReminders.Kind.valueOf(intent.getStringExtra("kind").orEmpty())
-        }.getOrDefault(ExamReminders.Kind.BEFORE)
+        }.getOrNull() ?: return
         val examStartMs = intent.getLongExtra("exam_start_ms", 0L)
-        // 临场提醒绝不在开考之后发出，严守考场静音纪律。
-        if (kind == ExamReminders.Kind.BEFORE && examStartMs > 0L && nowMs >= examStartMs) return
+        if (!ExamReminders.shouldDeliver(kind, atMs, examStartMs, nowMs, repo.examEveReminderEnabled)) return
 
         val title = intent.getStringExtra("title").orEmpty()
         val text = intent.getStringExtra("text").orEmpty()
@@ -344,6 +368,7 @@ class ExamReminderReceiver : BroadcastReceiver() {
 
         ExamReminders.ensureChannel(context)
         val openIntent = Intent(context, MainActivity::class.java)
+            .setAction(ExamReminders.ACTION)
             .putExtra(MainActivity.EXTRA_VIEW, MainActivity.VIEW_ACADEMIC_EXAMS)
         val open = PendingIntent.getActivity(
             context,
@@ -361,9 +386,7 @@ class ExamReminderReceiver : BroadcastReceiver() {
             .setContentIntent(open)
             .setAutoCancel(true)
             .apply {
-                if (kind == ExamReminders.Kind.BEFORE && examStartMs > nowMs) {
-                    setTimeoutAfter((examStartMs - nowMs).coerceAtLeast(1L))
-                }
+                setTimeoutAfter(examStartMs - nowMs)
                 if (silenceAlert) {
                     setSilent(true)
                 } else {
@@ -371,7 +394,7 @@ class ExamReminderReceiver : BroadcastReceiver() {
                 }
             }
         try {
-            NotificationManagerCompat.from(context).notify((atMs / 60_000L).toInt(), builder.build())
+            NotificationManagerCompat.from(context).notify(ExamReminders.CHANNEL, (atMs / 60_000L).toInt(), builder.build())
             Diag.i("exam reminder posted kind=${kind.name}")
         } catch (_: SecurityException) {
             Diag.w("exam reminder failed: security")

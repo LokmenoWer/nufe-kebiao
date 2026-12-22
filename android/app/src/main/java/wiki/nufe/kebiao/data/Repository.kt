@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import wiki.nufe.kebiao.diag.Diag
 import wiki.nufe.kebiao.remind.ExamReminders
+import wiki.nufe.kebiao.remind.LiveUpdates
 import wiki.nufe.kebiao.sync.AcademicAlerts
 import wiki.nufe.kebiao.sync.ChangeAlert
 import wiki.nufe.kebiao.sync.LoginAlert
@@ -44,6 +45,15 @@ class Repository(context: Context) {
                 .remove("link_invalid").remove("widget_opens_app").putBoolean("needs_login", true).apply()
             File(app.filesDir, "profile.enc").delete()
         }
+    }
+
+    /** 各 Repository 实例共享登录代数。发起异步读取前记录，写回时与导入、清除互斥。 */
+    internal val accountEpoch: Long get() = synchronized(cacheLock) { generation.get() }
+
+    internal fun ifAccountCurrent(epoch: Long, block: () -> Unit): Boolean = synchronized(cacheLock) {
+        if (epoch != generation.get()) return false
+        block()
+        true
     }
 
     val hasTimetable: Boolean get() = timetableFile.baseFile.exists() || legacyCache.exists()
@@ -101,7 +111,7 @@ class Repository(context: Context) {
         get() = prefs.getBoolean("academic_exam_alert", true)
         set(value) = prefs.edit().putBoolean("academic_exam_alert", value).apply()
 
-    /** 学业更新通知开关：新选课批次开放提醒（默认开，需开启服务器托管）。 */
+    /** 学业更新通知开关：新选课批次开放提醒（默认开，支持本机查询）。 */
     var academicSelectionAlertEnabled: Boolean
         get() = prefs.getBoolean("academic_selection_alert", true)
         set(value) = prefs.edit().putBoolean("academic_selection_alert", value).apply()
@@ -187,6 +197,7 @@ class Repository(context: Context) {
     }
 
     fun cached(): Snapshot? {
+        val readEpoch = generation.get()
         val data = stored()
         if (data != null) {
             val now = Now.current()
@@ -194,6 +205,7 @@ class Repository(context: Context) {
             val status = if (needsLogin && !Hosting.coversForLocal(app)) "needs_rebind" else "ok"
             val payload = synchronized(cacheLock) {
                 val epoch = generation.get()
+                if (readEpoch != epoch) return null
                 val p = cachedPayload
                 if (p != null && cachedEpoch == epoch && cachedPayloadDate == now.date &&
                     cachedPayloadStatus == status && kotlin.math.abs(now.ms - cachedPayloadNowMs) < 300_000L
@@ -268,7 +280,7 @@ class Repository(context: Context) {
                 val keepalive = runCatching { client.touchSso() }.getOrDefault(true)
                 if (!keepalive) Diag.w("sso keepalive refused; CASTGC likely expired")
                 prefs.edit().putBoolean("needs_login", !keepalive).putBoolean("local_offline", false).remove("local_error").apply()
-                syncHosting(jar)
+                syncHosting(epoch)
                 cached().also { it?.let { snap ->
                     LoginAlert.update(app, snap.payload)
                     ChangeAlert.update(app, snap.payload)
@@ -321,12 +333,13 @@ class Repository(context: Context) {
     }
 
     /** 双层兜底之二：本机刚刷新成功、而本站那边的登录态坏了，就把本机的新会话再交一次。 */
-    private fun syncHosting(jar: SchoolCookieJar) {
+    private fun syncHosting(epoch: Long) {
+        if (accountEpoch != epoch) return
         if (Hosting.active(app) && Hosting.recheckDue(app)) {
             runCatching {
                 val server = Hosting.pull(app)
                 if (server.optString("status") != "ok") {
-                    Hosting.enroll(app, jar, keepSession = true)
+                    Hosting.enroll(app, keepSession = true, epoch = epoch)
                     Diag.i("hosting re-enrolled with fresh local session")
                 }
             }.onFailure { Diag.w("hosting sync failed: ${it.javaClass.simpleName}") }
@@ -363,18 +376,29 @@ class Repository(context: Context) {
             }
         }
 
-    private fun commitImport(timetable: JSONObject, jar: SchoolCookieJar, agent: String, epoch: Long): Snapshot {
-        // 与 fetch 同理：解析/导入期间被清除就不写回，避免复活旧数据与登录态。
-        if (!saveTimetable(timetable, epoch)) throw SchoolPageException("本机数据已清除，请重新登录后再导入")
-        session.save(jar.serialize())
-        AcademicClient.clearCache()
-        AcademicHubCache.clear(app)
-        // 只有真取到学校凭据才算登录成功；抓到空 jar 时保持需登录，别让 App 以为已连上。
-        prefs.edit().putString("school_user_agent", agent).putBoolean("needs_login", !jar.hasSession)
-            .putBoolean("local_offline", false).remove("local_error").remove("change_alert_at").remove(ChangeAlert.PREF_SIGNATURE).apply()
-        LoginAlert.clear(app)
-        return requireNotNull(cached())
-    }
+    private fun commitImport(timetable: JSONObject, jar: SchoolCookieJar, agent: String, epoch: Long): Snapshot =
+        synchronized(cacheLock) {
+            val oldCode = stored()?.optJSONObject("student")?.optString("code").orEmpty()
+            val newCode = timetable.optJSONObject("student")?.optString("code").orEmpty()
+            if (!saveTimetable(timetable, epoch)) throw SchoolPageException("本机数据已清除，请重新登录后再导入")
+            // 客户端、选课令牌、后台请求和会话都必须随一次新导入失效。
+            cachedEpoch = generation.incrementAndGet()
+            clearAcademicData()
+            if (oldCode.isBlank() || oldCode != newCode) {
+                clearUniversityConfig()
+                // 确认换号时先解除原设备绑定，避免新账号托管失败后仍操作旧账号的计划。
+                if (oldCode.isNotBlank() && newCode.isNotBlank() && Hosting.active(app)) {
+                    Hosting.leaveAndResetAsync(app)
+                }
+            }
+            session.replace(jar.serialize())
+            prefs.edit().putString("school_user_agent", agent).putBoolean("needs_login", !jar.hasSession)
+                .putBoolean("local_offline", false).remove("local_error").remove("exam_fetched_at")
+                .remove("change_alert_at").remove(ChangeAlert.PREF_SIGNATURE).apply()
+            LoginAlert.clear(app)
+            ChangeAlert.clear(app)
+            requireNotNull(cached())
+        }
 
     /** 在缓存锁内复核代数后落盘：clearLocalData 也持这把锁，二者不会交错写回已清除的数据。 */
     private fun saveTimetable(timetable: JSONObject, epoch: Long): Boolean = synchronized(cacheLock) {
@@ -429,9 +453,19 @@ class Repository(context: Context) {
         }
         LoginAlert.clear(app)
         ChangeAlert.clear(app)
+        clearUniversityConfig()
+        clearAcademicData()
+    }
+
+    private fun clearUniversityConfig() {
+        prefs.edit().remove("university_enroll_year").remove("university_duration_years").apply()
+    }
+
+    private fun clearAcademicData() {
         AcademicAlerts.clear(app)
         ExamReminders.clear(app)
-        AcademicClient.clearCache()
+        LiveUpdates.cancel(app)
+        CourseSelectionClient.clearCache(app)
         AcademicHubCache.clear(app)
     }
 

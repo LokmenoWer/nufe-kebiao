@@ -25,7 +25,18 @@ class CasSessionManager(context: Context) {
         })
     }
 
-    fun save(cookies: JSONArray) = synchronized(lock) {
+    /** 切换登录后，旧请求返回的 Set-Cookie 不能覆盖新账号会话。 */
+    fun replace(cookies: JSONArray) = synchronized(lock) {
+        revision++
+        try {
+            save(cookies)
+        } catch (error: Exception) {
+            file.delete()
+            throw error
+        }
+    }
+
+    private fun save(cookies: JSONArray) {
         val bytes = DeviceKeys.encrypt(JSONObject().put("cookies", cookies).toString().toByteArray(Charsets.UTF_8), PURPOSE)
         val output = file.startWrite()
         try {

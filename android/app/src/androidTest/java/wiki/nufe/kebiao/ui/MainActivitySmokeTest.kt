@@ -2,10 +2,13 @@ package wiki.nufe.kebiao.ui
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -57,33 +60,46 @@ class MainActivitySmokeTest {
         Repository(ApplicationProvider.getApplicationContext<Context>()).clearLocalData()
     }
 
+    // performScrollTo 只滚到屏幕边缘，窄屏上按钮仍可能被悬浮底栏遮住。
+    private fun scrollMine() {
+        compose.waitForIdle()
+        compose.onNode(hasScrollAction()).performTouchInput { swipeUp() }
+        compose.waitForIdle()
+    }
+
     @Test
     fun mainTabsSettingsBackAboutPrivacyAndFeedback() {
         compose.onNodeWithText("学业").assertIsDisplayed().performClick()
         compose.onNodeWithText("登录学校账号后可读取考试、成绩和更多教务数据。").assertIsDisplayed()
 
-        compose.onNodeWithText("抢课").performClick()
-        compose.onNodeWithText("需要开启服务器托管").assertIsDisplayed()
-        compose.onNodeWithText("前往“我的 → 设置 → 互助与同步”").performClick()
+        compose.onNodeWithText("抢课").assertDoesNotExist()
+        compose.onNodeWithText("我的").performClick()
+        scrollMine()
+        compose.onNodeWithText("设置").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText("首页显示").assertIsDisplayed()
         compose.onNodeWithText("今日节奏表盘").assertIsDisplayed()
         compose.onNodeWithText("课表").assertDoesNotExist()
+        compose.onNodeWithText("默认进入功能").performClick()
+        compose.onNodeWithText("抢课").assertIsDisplayed().performClick()
+        compose.onNodeWithText("抢课").assertIsDisplayed()
+        compose.onNodeWithText("默认进入功能").performClick()
+        compose.onNodeWithText("总览（默认）").performClick()
 
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        compose.waitForIdle()
-        compose.onNodeWithText("提交反馈").assertIsDisplayed()
+        scrollMine()
+        compose.onNodeWithText("提交反馈").performScrollTo().assertIsDisplayed()
 
-        compose.onNodeWithText("关于 nufe课表").performClick()
+        compose.onNodeWithText("关于 nufe课表").performScrollTo().performClick()
         compose.onNodeWithText("当前版本").assertExists()
         compose.onNodeWithText(BuildConfig.VERSION_NAME).assertExists()
         compose.onNodeWithText("隐私与数据说明").performScrollTo().performClick()
         compose.onNodeWithText("知道了").performClick()
 
         scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        compose.waitForIdle()
-        compose.onNodeWithText("提交反馈").performClick()
+        scrollMine()
+        compose.onNodeWithText("提交反馈").performScrollTo().performClick()
         compose.onNodeWithText("遇到问题或有建议，可以先导出诊断日志，再选择反馈方式。").assertIsDisplayed()
         compose.onNodeWithText("取消").performClick()
-        compose.onNodeWithText("关于 nufe课表").assertIsDisplayed()
+        compose.onNodeWithText("关于 nufe课表").performScrollTo().assertIsDisplayed()
     }
 }

@@ -52,7 +52,7 @@ import wiki.nufe.kebiao.data.Profile
 import wiki.nufe.kebiao.data.AppUpdater
 import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.diag.Diag
-import wiki.nufe.kebiao.remind.LiveUpdates
+import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.remind.Reminders
 import wiki.nufe.kebiao.sync.LoginAlert
 import wiki.nufe.kebiao.sync.Sync
@@ -102,9 +102,9 @@ internal fun AppRoot(
     var focusVpn by remember { mutableStateOf(false) }
     var hostingVersion by remember { mutableIntStateOf(0) }
     var minePage by remember { mutableStateOf(MinePage.Main) }
-    var academicInSubpage by remember { mutableStateOf(false) }
-    var academicDeepLink by remember { mutableStateOf<AcademicModule?>(null) }
-    var academicDeepLinkPulse by remember { mutableIntStateOf(0) }
+    // 仅本次通知打开的页面使用目标模块，手动切回学业时仍尊重默认页。
+    var academicSubpagePulse by remember { mutableStateOf<Int?>(null) }
+    var academicDeepLink by remember { mutableStateOf<Pair<Int, AcademicModule>?>(null) }
     var notificationsOk by remember { mutableStateOf(Reminders.canNotify(context)) }
     var exactOk by remember {
         mutableStateOf(Build.VERSION.SDK_INT < 31 || exactAlarms?.canScheduleExactAlarms() == true)
@@ -126,6 +126,7 @@ internal fun AppRoot(
     ) { granted ->
         notificationsOk = granted
         Reminders.rescheduleAsync(context)
+        ExamReminders.rescheduleAsync(context)
     }
 
     // cached() 要用 Keystore 解密整学期课表再投影，放到 IO 线程，避免每 30 秒/每次回前台卡主线程。
@@ -154,10 +155,14 @@ internal fun AppRoot(
             if (result.resultCode == Activity.RESULT_OK) {
                 message = null
                 tab = Tab.Timetable
+                academicDeepLink = null
+                universityEnrollYear = repo.universityEnrollYear
+                universityDurationYears = repo.universityDurationYears
                 LoginAlert.clear(context)
                 Sync.schedule(context)
                 Sync.armBoundary(context)
                 Reminders.rescheduleAsync(context)
+                ExamReminders.rescheduleAsync(context)
                 Sync.redraw(context)
             }
         }
@@ -215,6 +220,7 @@ internal fun AppRoot(
                 }
                 snapshot?.let { LoginAlert.update(context, it.payload) }
                 Reminders.rescheduleAsync(context)
+                ExamReminders.rescheduleAsync(context)
                 Sync.armBoundary(context)
                 Sync.redraw(context)
             } catch (error: CancellationException) {
@@ -281,7 +287,9 @@ internal fun AppRoot(
         repo.clearLocalData()
         LoginAlert.clear(context)
         Sync.cancelAll(context)
-        LiveUpdates.cancel(context)
+        academicDeepLink = null
+        universityEnrollYear = repo.universityEnrollYear
+        universityDurationYears = repo.universityDurationYears
         Reminders.rescheduleAsync(context)
         scope.launch { Sync.redraw(context) }
         reloadLocal()
@@ -335,9 +343,8 @@ internal fun AppRoot(
         }
         if (academicTarget != null) {
             tab = Tab.Academic
-            academicDeepLink = academicTarget
-            academicDeepLinkPulse++
             pagePulse++
+            academicDeepLink = pagePulse to academicTarget
             return@LaunchedEffect
         }
         tab = Tab.Timetable
@@ -372,7 +379,7 @@ internal fun AppRoot(
                             fadeIn(tween(160))) togetherWith fadeOut(tween(120))
                     },
                     label = "tab-page",
-                ) { (target, _) ->
+                ) { (target, targetPulse) ->
                     when (target) {
                         Tab.Timetable -> HomeScreen(
                             snapshot = snapshot,
@@ -411,11 +418,12 @@ internal fun AppRoot(
                                 repo = repo,
                                 needsLogin = needsLogin,
                                 onLogin = ::openSchoolLogin,
-                                deepLinkModule = academicDeepLink,
-                                deepLinkPulse = academicDeepLinkPulse,
+                                deepLinkModule = academicDeepLink?.takeIf { it.first == targetPulse }?.second,
                                 onNeedHosting = { minePage = MinePage.Settings; tab = Tab.Mine },
                                 onOpenVpnSettings = { focusVpn = true; minePage = MinePage.Settings; tab = Tab.Mine },
-                                onSubpageChange = { academicInSubpage = it },
+                                onSubpageChange = { inSubpage ->
+                                    if (targetPulse == pagePulse) academicSubpagePulse = targetPulse.takeIf { inSubpage }
+                                },
                             )
                         }
                         Tab.Mine -> EnterUp {
@@ -474,7 +482,7 @@ internal fun AppRoot(
                     }
                 }
                 if (!(tab == Tab.Mine && minePage != MinePage.Main) &&
-                    !(tab == Tab.Academic && academicInSubpage)
+                    !(tab == Tab.Academic && academicSubpagePulse == pagePulse)
                 ) {
                     GlassNav(
                         tab,

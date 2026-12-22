@@ -66,7 +66,7 @@ class MainActivity : ComponentActivity() {
         if (debuggable && intent?.getBooleanExtra("host_now", false) == true) {
             lifecycleScope.launch(Dispatchers.IO) {
                 val app = applicationContext
-                val r = runCatching { wiki.nufe.kebiao.data.Hosting.enroll(app, wiki.nufe.kebiao.data.CasSessionManager(app).load()) }
+                val r = runCatching { wiki.nufe.kebiao.data.Hosting.enroll(app) }
                 Diag.i("debug host_now: ${r.exceptionOrNull()?.message ?: "ok"}")
                 wiki.nufe.kebiao.sync.Sync.now(app, refresh = true)
             }

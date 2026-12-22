@@ -2,6 +2,7 @@ package wiki.nufe.kebiao.remind
 
 import java.time.OffsetDateTime
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import wiki.nufe.kebiao.data.AcademicEntry
@@ -69,7 +70,7 @@ class ExamRemindersTest {
     }
 
     @Test
-    fun fallsBackToLegacyNextExamWhenHubCacheIsEmpty() {
+    fun fallsBackToLegacyNextExamOnlyBeforeAnAuthoritativeExamListIsAvailable() {
         val nowMs = OffsetDateTime.parse("2026-12-20T07:00:00+08:00").toInstant().toEpochMilli()
         val legacy = Exam(
             course = "线性代数",
@@ -81,7 +82,7 @@ class ExamRemindersTest {
             type = "期末",
         )
         val items = ExamReminders.plan(
-            entries = emptyList(),
+            entries = null,
             fallbackNextExam = legacy,
             nowMs = nowMs,
             leadMinutes = 30,
@@ -91,6 +92,7 @@ class ExamRemindersTest {
         assertEquals(1, items.size)
         assertEquals(ExamReminders.Kind.BEFORE, items[0].kind)
         assertEquals("30 分钟后考试：线性代数", items[0].title)
+        assertTrue(ExamReminders.plan(emptyList(), legacy, nowMs, 30, true).isEmpty())
 
         assertEquals(
             "15分钟后开考",
@@ -104,5 +106,20 @@ class ExamRemindersTest {
             "正在考试",
             OemIslandExtras.formatCapsuleShortText(isBeforeClass = false, remainMinutes = 10L, isExam = true),
         )
+    }
+
+    @Test
+    fun dropsStalePrematureAndDisabledEveBroadcasts() {
+        val minute = 60_000L
+        val at = 60 * minute
+        val start = at + 10 * minute
+        fun shouldDeliver(now: Long, kind: ExamReminders.Kind = ExamReminders.Kind.BEFORE, eve: Boolean = false) =
+            ExamReminders.shouldDeliver(kind, at, start, now, eve)
+        assertTrue(shouldDeliver(at))
+        assertFalse(shouldDeliver(at - 1))
+        assertFalse(shouldDeliver(start))
+        assertFalse(shouldDeliver(at, ExamReminders.Kind.EVE))
+        assertTrue(shouldDeliver(at, ExamReminders.Kind.EVE, true))
+        assertFalse(ExamReminders.shouldDeliver(ExamReminders.Kind.BEFORE, at, at + 45 * minute, at + 16 * minute, true))
     }
 }

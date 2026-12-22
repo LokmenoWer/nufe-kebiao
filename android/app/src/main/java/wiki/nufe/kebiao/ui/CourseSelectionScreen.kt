@@ -25,6 +25,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -100,12 +101,14 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import wiki.nufe.kebiao.R
 import wiki.nufe.kebiao.data.CourseSelectionClient
 import wiki.nufe.kebiao.data.Hosting
+import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.data.SelectionCatalog
 import wiki.nufe.kebiao.data.SelectionLesson
 import wiki.nufe.kebiao.data.SelectionPlan
@@ -127,19 +130,26 @@ internal fun CourseSelectionScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val hosted = Hosting.state(context).hosted
-    val initialOverview = remember { CourseSelectionClient.cachedOverview }
+    val repo = remember { Repository(context) }
+    val epoch = remember { repo.accountEpoch }
+    val initialOverview = remember { CourseSelectionClient.cachedOverview?.takeIf { it.hosted == hosted } }
+    var overviewReady by remember { mutableStateOf(false) }
+    var serverOverview by remember(hosted) { mutableStateOf(false) }
+    val canPlan = hosted && serverOverview
+    var nowSec by remember { mutableStateOf(System.currentTimeMillis() / 1000.0) }
     var turns by remember { mutableStateOf(initialOverview?.turns.orEmpty()) }
     var plans by remember { mutableStateOf(initialOverview?.plans.orEmpty()) }
     var hasLoaded by remember { mutableStateOf(initialOverview != null) }
     var selectedTurn by remember { mutableStateOf<SelectionTurn?>(null) }
     var catalog by remember { mutableStateOf<SelectionCatalog?>(null) }
-    var activeScope by remember(selectedTurn?.id) { mutableStateOf<String?>(null) }
-    var knownLessons by remember(selectedTurn?.id) { mutableStateOf<Map<Int, SelectionLesson>>(emptyMap()) }
+    var activeScope by remember { mutableStateOf<String?>(null) }
+    var knownLessons by remember { mutableStateOf<Map<Int, SelectionLesson>>(emptyMap()) }
     var mode by remember { mutableStateOf("single") }
     var chosen by remember { mutableStateOf<List<Int>>(emptyList()) }
     var showPrioritySheet by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var overviewLoading by remember { mutableStateOf(false) }
+    var catalogJob by remember { mutableStateOf<Job?>(null) }
     var catalogLoading by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -148,7 +158,7 @@ internal fun CourseSelectionScreen(
     var confirmCancel by remember { mutableStateOf<SelectionPlan?>(null) }
     var confirmRemoveLesson by remember { mutableStateOf<SelectionLesson?>(null) }
     var detailLesson by remember { mutableStateOf<SelectionLesson?>(null) }
-    var vpn by remember { mutableStateOf(if (hosted) CourseSelectionClient.cachedVpn else null) }
+    var vpn by remember(hosted) { mutableStateOf<VpnClient.Status?>(null) }
     // 「选课 / 计划编辑」是二级页面：进入时可通过返回回到批次与计划总览。
     var creating by remember { mutableStateOf(false) }
     var editingPlan by remember { mutableStateOf<SelectionPlan?>(null) }
@@ -156,6 +166,8 @@ internal fun CourseSelectionScreen(
     var pageDir by remember { mutableIntStateOf(1) }
 
     fun clearSelection() {
+        catalogJob?.cancel()
+        catalogLoading = false
         selectedTurn = null
         catalog = null
         activeScope = null
@@ -184,21 +196,23 @@ internal fun CourseSelectionScreen(
     LaunchedEffect(hosted, refreshPulse) {
         if (hosted) {
             val fresh = withContext(Dispatchers.IO) { runCatching { VpnClient.status(context) }.getOrNull() }
-            if (fresh != null) {
-                vpn = fresh
-                CourseSelectionClient.cachedVpn = fresh
-            }
+            if (repo.accountEpoch == epoch && fresh != null) vpn = fresh
         }
     }
 
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
 
+    fun setPlans(fresh: List<SelectionPlan>) {
+        if (repo.accountEpoch != epoch) return
+        plans = fresh
+        CourseSelectionClient.updatePlans(repo, epoch, fresh)
+    }
+
     suspend fun loadPlans() {
-        runCatching {
-            val fresh = withContext(Dispatchers.IO) { CourseSelectionClient.plans(context) }
-            plans = fresh
-            CourseSelectionClient.cachedOverview = CourseSelectionClient.Overview(turns, fresh)
+        val fresh = withContext(Dispatchers.IO) {
+            runCatching { CourseSelectionClient.plans(context, epoch) }.getOrNull()
         }
+        if (fresh != null) setPlans(fresh)
     }
 
     suspend fun loadOverview() {
@@ -206,33 +220,34 @@ internal fun CourseSelectionScreen(
         overviewLoading = true
         error = null
         try {
-            val result = withContext(Dispatchers.IO) { CourseSelectionClient.overview(context) }
+            val result = withContext(Dispatchers.IO) { CourseSelectionClient.overview(context, epoch) }
+            if (repo.accountEpoch != epoch) return
             turns = result.turns
             plans = result.plans
+            serverOverview = result.hosted
             hasLoaded = true
-            CourseSelectionClient.cachedOverview = result
-            if (selectedTurn != null && result.turns.none { it.id == selectedTurn?.id }) {
-                selectedTurn = null
-                catalog = null
-                activeScope = null
+            if (selectedTurn != null && result.turns.none { it.id == selectedTurn?.id && it.studentId == selectedTurn?.studentId }) {
+                closeCreator()
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             error = selectionErrorMessage(e, "读取选课批次失败")
         } finally {
             overviewLoading = false
+            overviewReady = true
         }
     }
 
     fun loadCatalog(turn: SelectionTurn, scopeKey: String? = null) {
-        scope.launch {
+        catalogJob?.cancel()
+        catalogJob = scope.launch {
             catalogLoading = true
             error = null
             try {
                 val loaded = withContext(Dispatchers.IO) {
-                    CourseSelectionClient.lessons(context, turn, scope = scopeKey)
+                    CourseSelectionClient.lessons(context, epoch, turn, canPlan, scope = scopeKey)
                 }
-                if (selectedTurn?.id == turn.id) {
+                if (repo.accountEpoch == epoch && selectedTurn == turn) {
                     catalog = loaded
                     activeScope = loaded.activeScope.ifBlank { scopeKey }
                     val merged = knownLessons.toMutableMap()
@@ -244,20 +259,23 @@ internal fun CourseSelectionScreen(
                 if (e is CancellationException) throw e
                 error = selectionErrorMessage(e, "读取教学班失败")
             } finally {
-                if (selectedTurn?.id == turn.id) catalogLoading = false
+                if (selectedTurn == turn && coroutineContext[Job]?.isActive == true) catalogLoading = false
             }
         }
     }
 
-    fun select(turn: SelectionTurn, initialChoices: List<Int>? = null) {
+    fun select(turn: SelectionTurn) {
+        if (saving || (hosted && (!overviewReady || overviewLoading))) return
         selectedTurn = turn
         catalog = null
         activeScope = null
         error = null
         lessonPage = 0
-        val existing = plans.firstOrNull { it.turnId == turn.id && it.status in setOf("scheduled", "failed", "running", "monitoring") }
+        val existing = plans.firstOrNull {
+            canPlan && it.turnId == turn.id && (it.studentId == null || it.studentId == turn.studentId) && it.status != "cancelled"
+        }
         editingPlan = existing
-        chosen = initialChoices ?: existing?.lessons?.map { it.id }.orEmpty()
+        chosen = existing?.lessons?.map { it.id }.orEmpty()
         mode = existing?.mode ?: if (turn.limitCount > 1) "multiple" else "single"
         val seeded = mutableMapOf<Int, SelectionLesson>()
         existing?.lessons?.forEach { seeded[it.id] = it }
@@ -266,16 +284,12 @@ internal fun CourseSelectionScreen(
         loadCatalog(turn, scopeKey = null)
     }
 
-    LaunchedEffect(initialTurnId, hasLoaded, turns) {
+    LaunchedEffect(initialTurnId, hasLoaded, turns, overviewReady) {
         val targetId = initialTurnId ?: return@LaunchedEffect
-        if (!hasLoaded) return@LaunchedEffect
+        if (!hasLoaded || !overviewReady) return@LaunchedEffect
         val match = turns.firstOrNull { it.id == targetId }
-        if (match != null) {
-            onInitialTurnConsumed()
-            select(match)
-        } else {
-            onInitialTurnConsumed()
-        }
+        onInitialTurnConsumed()
+        if (match != null) select(match)
     }
 
     fun moveChoiceTo(fromIndex: Int, toIndex: Int) {
@@ -287,35 +301,42 @@ internal fun CourseSelectionScreen(
     }
 
     fun editPlan(plan: SelectionPlan) {
-        val match = turns.firstOrNull { it.id == plan.turnId }
+        val match = turns.firstOrNull { it.id == plan.turnId && (plan.studentId == null || plan.studentId == it.studentId) }
         if (match == null) {
             toast("当前选课批次已关闭或不可编辑")
             return
         }
-        editingPlan = plan
-        creating = true
-        select(match, initialChoices = plan.lessons.map { it.id })
-        mode = plan.mode
+        select(match)
     }
 
     fun save() {
         val turn = selectedTurn ?: return
-        if (chosen.isEmpty() || saving) return
+        if (chosen.isEmpty() || saving || !canPlan) return
+        if (plans.any { it.turnId == turn.id && it.editBlockReason(turn) != null }) return
+        val choices = chosen
+        val saveMode = mode
         val now = System.currentTimeMillis() / 1000.0
         val inProgress = turn.startAt > 0.0 && now >= turn.startAt && (turn.endAt <= 0.0 || now <= turn.endAt)
         saving = true
         scope.launch {
             try {
-                val savedPlan = withContext(Dispatchers.IO) { CourseSelectionClient.save(context, turn, chosen, mode) }
-                val finalPlan = if (inProgress) {
-                    withContext(Dispatchers.IO) {
-                        runCatching { CourseSelectionClient.run(context, savedPlan) }.getOrDefault(savedPlan)
-                    }
-                } else savedPlan
-                plans = plans.filterNot { it.id == finalPlan.id || it.turnId == finalPlan.turnId } + finalPlan
-                CourseSelectionClient.cachedOverview = CourseSelectionClient.Overview(turns, plans)
-                toast(if (inProgress) "已提交选课请求" else "抢课计划已启用，服务器会到点自动执行")
+                val saved = withContext(Dispatchers.IO) { CourseSelectionClient.save(context, epoch, turn, choices, saveMode) }
+                setPlans(plans.filterNot { it.id == saved.id || it.turnId == saved.turnId } + saved)
                 closeCreator()
+                if (!inProgress) {
+                    toast("抢课计划已启用，服务器会到点自动执行")
+                    return@launch
+                }
+                // 保存和立即执行是两次独立请求，调度器也可能已经领取了计划。
+                try {
+                    val result = withContext(Dispatchers.IO) { CourseSelectionClient.run(context, epoch, saved) }
+                    setPlans(plans.filterNot { it.id == result.id } + result)
+                    toast("已提交选课请求")
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    toast("计划已保存，立即执行结果未确认，请查看计划状态")
+                    loadPlans()
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 toast(selectionErrorMessage(e, "保存失败"))
@@ -325,10 +346,10 @@ internal fun CourseSelectionScreen(
         }
     }
 
-    LaunchedEffect(refreshPulse) {
+    LaunchedEffect(hosted, refreshPulse) {
         if (!hasLoaded && refreshPulse == 0) {
-            val disk = withContext(Dispatchers.IO) { CourseSelectionClient.loadDiskOverview(context) }
-            if (disk != null) {
+            val disk = withContext(Dispatchers.IO) { CourseSelectionClient.loadDiskOverview(context, epoch) }
+            if (disk != null && repo.accountEpoch == epoch) {
                 turns = disk.turns
                 plans = disk.plans
                 hasLoaded = true
@@ -336,16 +357,19 @@ internal fun CourseSelectionScreen(
         }
         loadOverview()
     }
-    LaunchedEffect(hosted) {
-        if (!hosted) return@LaunchedEffect
+    LaunchedEffect(canPlan, saving, overviewLoading) {
         while (true) {
             delay(3000)
-            if (plans.any { it.status in setOf("running", "monitoring") || (it.status == "scheduled" && it.nextAttemptAt != null) }) loadPlans()
+            nowSec = System.currentTimeMillis() / 1000.0
+            if (canPlan && !saving && !overviewLoading && plans.any { it.shouldPoll(nowSec) }) loadPlans()
         }
     }
 
-    val activePlans = plans.filterNot { it.status == "cancelled" }
-    val nowSec = System.currentTimeMillis() / 1000.0
+    val activePlans = if (canPlan) plans.filterNot { it.status == "cancelled" } else emptyList()
+    val editBlock = selectedTurn?.let { turn ->
+        activePlans.firstOrNull { it.turnId == turn.id }?.editBlockReason(turn)
+            ?: "已结束".takeIf { turn.endAt > 0.0 && nowSec > turn.endAt }
+    }
     val isRefreshing = overviewLoading || catalogLoading
 
     Box(Modifier.fillMaxSize()) {
@@ -437,7 +461,7 @@ internal fun CourseSelectionScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        TextButton(onClick = { refreshPulse++ }, enabled = !overviewLoading) {
+                        TextButton(onClick = { refreshPulse++ }, enabled = !overviewLoading && !saving) {
                             Text(if (overviewLoading) "刷新中…" else "刷新")
                         }
                     }
@@ -521,7 +545,7 @@ internal fun CourseSelectionScreen(
                                     Spacer(Modifier.height(3.dp))
                                     Hint("学校暂未开放或当前没有对你可见的选课批次，开放后将在此直接显示。")
                                 }
-                                TextButton(onClick = { refreshPulse++ }, enabled = !overviewLoading) {
+                                TextButton(onClick = { refreshPulse++ }, enabled = !overviewLoading && !saving) {
                                     Text("刷新", fontSize = 12.sp)
                                 }
                             }
@@ -634,6 +658,10 @@ internal fun CourseSelectionScreen(
                                 shape = RoundedCornerShape(14.dp),
                             ) { Text("前往“我的 → 设置 → 互助与同步”") }
                         }
+                    } else if (!canPlan) {
+                        SectionCard {
+                            Hint(if (overviewLoading) "正在加载服务器计划…" else "暂未获取服务器计划，目前仅可本机浏览，请刷新后再编辑。")
+                        }
                     } else if (activePlans.isEmpty()) {
                         SectionCard {
                             Hint(
@@ -645,6 +673,8 @@ internal fun CourseSelectionScreen(
                         activePlans.forEach { plan ->
                             SelectionPlanCard(
                                 plan = plan,
+                                now = nowSec,
+                                enabled = !saving && !overviewLoading,
                                 onClick = { editPlan(plan) },
                                 onRun = { confirmRun = plan },
                                 onCancel = { confirmCancel = plan },
@@ -717,6 +747,7 @@ internal fun CourseSelectionScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                             .padding(bottom = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -815,8 +846,8 @@ internal fun CourseSelectionScreen(
                                         SelectionLessonRow(
                                             lesson = lesson,
                                             rank = chosen.indexOf(lesson.id).let { if (it < 0) null else it + 1 },
-                                            canAdd = hosted && chosen.size < 10,
-                                            allowAdd = hosted,
+                                            canAdd = canPlan && !saving && editBlock == null && chosen.size < 10,
+                                            allowAdd = canPlan,
                                             onClick = { detailLesson = lesson },
                                             onAdd = {
                                                 if (!chosen.contains(lesson.id) && chosen.size < 10) {
@@ -824,14 +855,14 @@ internal fun CourseSelectionScreen(
                                                     knownLessons = knownLessons + (lesson.id to lesson)
                                                 }
                                             },
-                                            onRequestRemove = { confirmRemoveLesson = lesson },
+                                            onRequestRemove = { if (editBlock == null && !saving) confirmRemoveLesson = lesson },
                                         )
                                         Spacer(Modifier.height(8.dp))
                                     }
                                 }
                             }
                         }
-                        if (data.truncated) Hint("课程较多，目前只显示前 500 个教学班，请使用搜索缩小范围。")
+                        if (data.truncated) Hint("仅展示已加载的 ${data.lessons.size} 个教学班，搜索范围限于已加载课程。")
                     }
                 }
                 Spacer(Modifier.height(110.dp))
@@ -840,9 +871,6 @@ internal fun CourseSelectionScreen(
 
         // 底部悬浮志愿栏（仅在二级选课页且已选定批次时展示）
         val activeTurn = selectedTurn
-        val existingLocked = activeTurn?.let { t ->
-            plans.firstOrNull { it.turnId == t.id && it.status in setOf("running", "monitoring", "success") }
-        }
         AnimatedVisibility(
             visible = creating && activeTurn != null,
             modifier = Modifier
@@ -860,17 +888,17 @@ internal fun CourseSelectionScreen(
                 shadowElevation = 10.dp,
                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
             ) {
-                if (!hosted) {
+                if (!canPlan) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text("当前为浏览模式", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            Text("开启托管后可保存志愿自动代抢", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(if (hosted) "服务器计划未加载，请返回刷新" else "开启托管后可保存志愿自动代抢", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Spacer(Modifier.width(10.dp))
-                        Button(onClick = onNeedHosting, shape = RoundedCornerShape(14.dp)) {
+                        if (!hosted) Button(onClick = onNeedHosting, shape = RoundedCornerShape(14.dp)) {
                             Text("开启托管", fontSize = 13.sp)
                         }
                     }
@@ -903,13 +931,13 @@ internal fun CourseSelectionScreen(
                         (activeTurn.endAt <= 0.0 || nowSec <= activeTurn.endAt)
                     Button(
                         onClick = ::save,
-                        enabled = chosen.isNotEmpty() && !saving && existingLocked == null,
+                        enabled = chosen.isNotEmpty() && !saving && editBlock == null,
                         shape = RoundedCornerShape(14.dp),
                     ) {
                         Text(
                             when {
                                 saving -> if (activeInProgress) "提交中…" else "保存中…"
-                                existingLocked != null -> "执行中"
+                                editBlock != null -> editBlock
                                 activeInProgress -> "保存并立即选课"
                                 editingPlan != null -> "重新提交"
                                 else -> "保存并预约"
@@ -924,11 +952,10 @@ internal fun CourseSelectionScreen(
 
     if (showPrioritySheet && selectedTurn != null) {
         val turn = selectedTurn!!
-        val existingLocked = plans.firstOrNull { it.turnId == turn.id && it.status in setOf("running", "monitoring", "success") }
         PopupCard(onDismissRequest = { showPrioritySheet = false }) {
             Text("志愿顺序", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(8.dp))
-            SelectionModeSwitch(mode = mode, enabled = existingLocked == null, onModeChange = { mode = it })
+            SelectionModeSwitch(mode = mode, enabled = editBlock == null && !saving, onModeChange = { mode = it })
             Spacer(Modifier.height(8.dp))
             Hint(
                 if (mode == "multiple") "本批次限选 ${turn.limitCount} 门 · 按序提交抢课，最多十项，长按调整。"
@@ -940,7 +967,7 @@ internal fun CourseSelectionScreen(
             } else {
                 PriorityChoicesList(
                     chosen = chosen,
-                    editable = existingLocked == null,
+                    editable = editBlock == null && !saving,
                     resolveLesson = { id ->
                         knownLessons[id]
                             ?: catalog?.lessons?.firstOrNull { it.id == id }
@@ -963,7 +990,9 @@ internal fun CourseSelectionScreen(
             onDismissRequest = { confirmRun = null },
             title = { Text("立即提交选课请求？") },
             text = {
-                Text(if (plan.mode == "multiple") {
+                Text(if (plan.autoDrop) {
+                    "这个计划已开启自动退选。第一志愿出现空位时，服务器会先退掉已选的备选课，再尝试第一志愿。退选后可能两门都选不上。确认立即执行？"
+                } else if (plan.mode == "multiple") {
                     "将按 1–${plan.lessons.size} 志愿顺序尝试，达到本批次限选 ${plan.limitCount ?: plan.targetCount} 门即完成；已选中的志愿会保留。"
                 } else {
                     "将从第一志愿“${plan.lessons.firstOrNull()?.name ?: "未设置"}”开始直接提交；未选中时按顺序尝试后续志愿。"
@@ -972,15 +1001,18 @@ internal fun CourseSelectionScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmRun = null
+                    saving = true
                     scope.launch {
                         try {
-                            val result = withContext(Dispatchers.IO) { CourseSelectionClient.run(context, plan) }
-                            plans = plans.filterNot { it.id == result.id } + result
-                            CourseSelectionClient.cachedOverview = CourseSelectionClient.Overview(turns, plans)
+                            val result = withContext(Dispatchers.IO) { CourseSelectionClient.run(context, epoch, plan) }
+                            setPlans(plans.filterNot { it.id == result.id } + result)
                             toast("已开始提交选课请求")
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
                             toast(selectionErrorMessage(e, "执行失败"))
+                            loadPlans()
+                        } finally {
+                            saving = false
                         }
                     }
                 }) { Text("立即抢课") }
@@ -996,15 +1028,18 @@ internal fun CourseSelectionScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmCancel = null
+                    saving = true
                     scope.launch {
                         try {
-                            withContext(Dispatchers.IO) { CourseSelectionClient.cancel(context, plan) }
-                            plans = plans.filterNot { it.id == plan.id }
-                            CourseSelectionClient.cachedOverview = CourseSelectionClient.Overview(turns, plans)
+                            withContext(Dispatchers.IO) { CourseSelectionClient.cancel(context, epoch, plan) }
+                            setPlans(plans.filterNot { it.id == plan.id })
                             if (selectedTurn?.id == plan.turnId) chosen = emptyList()
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
                             toast(selectionErrorMessage(e, "取消失败"))
+                            loadPlans()
+                        } finally {
+                            saving = false
                         }
                     }
                 }) { Text("取消计划") }
@@ -1483,13 +1518,14 @@ private fun VpnShortcut(vpn: VpnClient.Status, onOpen: () -> Unit) {
 @Composable
 private fun SelectionPlanCard(
     plan: SelectionPlan,
+    now: Double,
+    enabled: Boolean,
     onClick: () -> Unit,
     onRun: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    val now = System.currentTimeMillis() / 1000.0
     val inProgress = plan.startAt > 0.0 && plan.startAt <= now && (plan.endAt <= 0.0 || now <= plan.endAt)
-    val canRun = plan.status in setOf("scheduled", "failed") && inProgress
+    val canRun = enabled && plan.status in setOf("scheduled", "failed") && inProgress
     val selectedIds = plan.selectedLessonIds.toSet() + listOfNotNull(plan.selectedLessonId)
     val status = when {
         plan.mode == "multiple" && selectedIds.isNotEmpty() && plan.status in setOf("scheduled", "running") ->
@@ -1507,7 +1543,7 @@ private fun SelectionPlanCard(
     SectionCard(
         modifier = Modifier
             .clip(RoundedCornerShape(26.dp))
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -1526,6 +1562,11 @@ private fun SelectionPlanCard(
             if (inProgress) "选课进行中 · 第 ${plan.attempts} 次执行"
             else "${formatCompactTurnTime(plan.startAt, plan.endAt, "", now)} · 第 ${plan.attempts} 次执行",
         )
+        if (plan.autoDrop) {
+            Text("已开启自动退选备选课", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+        } else if (plan.monitorFirst) {
+            Hint("已开启第一志愿监控")
+        }
         plan.nextAttemptAt?.let {
             Spacer(Modifier.height(4.dp))
             Text("将于 ${selectionTime(it)} 自动重试，无需保持 App 在线", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
@@ -1561,7 +1602,7 @@ private fun SelectionPlanCard(
                     }
                     Spacer(Modifier.width(8.dp))
                 }
-                TextButton(onClick = onCancel) { Text("取消计划") }
+                TextButton(onClick = onCancel, enabled = enabled) { Text("取消计划") }
             }
         }
     }

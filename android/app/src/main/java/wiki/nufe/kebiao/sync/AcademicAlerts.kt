@@ -5,17 +5,23 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import java.security.MessageDigest
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import wiki.nufe.kebiao.R
 import wiki.nufe.kebiao.data.AcademicEntry
 import wiki.nufe.kebiao.data.AcademicHubCache
 import wiki.nufe.kebiao.data.AcademicResult
 import wiki.nufe.kebiao.data.CourseSelectionClient
-import wiki.nufe.kebiao.data.Hosting
 import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.data.SelectionTurn
 import wiki.nufe.kebiao.diag.Diag
@@ -42,7 +48,6 @@ object AcademicAlerts {
 
     private const val PREFS = "academic_alerts"
     private const val KEY_SEEN_GRADES = "seen_grades"
-    private const val KEY_SEEN_EXAMS = "seen_exams"
     private const val KEY_SEEN_NOTICES = "seen_notices"
     private const val KEY_SEEN_SELECTION = "seen_selection_turns"
     private const val KEY_SELECTION_CHECKED_AT = "selection_checked_at"
@@ -53,6 +58,7 @@ object AcademicAlerts {
     internal const val POLL_NOTICES_MS = 4 * 60 * 60_000L
     internal const val POLL_SELECTION_MS = 2 * 60 * 60_000L
 
+    private val pollLock = Mutex()
     private val SHANGHAI: ZoneId = ZoneId.of("Asia/Shanghai")
 
     data class ExamDiff(
@@ -67,10 +73,14 @@ object AcademicAlerts {
         return hour >= 23 || hour < 7
     }
 
+    // 已通知集合只用于去重，不保存课程名称、课程代码或公告正文。
+    private fun keyDigest(value: String): String = java.util.Base64.getEncoder()
+        .encodeToString(MessageDigest.getInstance("SHA-256").digest(value.toByteArray()))
+
     internal fun gradeKey(semesterId: Int?, entry: AcademicEntry): String {
         val code = entry.grade?.courseCode?.trim().orEmpty().ifBlank { entry.title.trim() }
         val lesson = entry.grade?.lessonCode?.trim().orEmpty()
-        return "${semesterId ?: 0}|$code|$lesson"
+        return keyDigest("${semesterId ?: 0}|$code|$lesson")
     }
 
     private fun isPublishedGrade(entry: AcademicEntry): Boolean =
@@ -85,8 +95,9 @@ object AcademicAlerts {
         if (current.currentSemesterId != null && current.selectedSemesterId != current.currentSemesterId) {
             return emptyList()
         }
+        // latestGrades 可回退到上学期。回退页本身不推送，也不能把上学期的同名课程当作本学期已出分。
         val prevKeys = previous.items
-            .filter(::isPublishedGrade)
+            .filter { previous.selectedSemesterId == current.selectedSemesterId && isPublishedGrade(it) }
             .map { gradeKey(previous.selectedSemesterId, it) }
             .toSet()
         return current.items.filter { entry ->
@@ -103,6 +114,7 @@ object AcademicAlerts {
         return listOf(
             entry.title.trim(),
             meta?.startAt?.trim().orEmpty().ifBlank { entry.subtitle.trim() },
+            meta?.endAt?.trim().orEmpty(),
             meta?.campus?.trim().orEmpty(),
             meta?.building?.trim().orEmpty(),
             meta?.room?.trim().orEmpty(),
@@ -112,29 +124,24 @@ object AcademicAlerts {
     internal fun diffExamChanges(
         previous: AcademicResult?,
         current: AcademicResult,
-        alreadyNotifiedSigs: Set<String> = emptySet(),
     ): ExamDiff {
         if (previous == null) return ExamDiff()
-        val prevByCourse = previous.items
-            .filterNot { it.finished }
-            .associateBy(::examIdentityKey)
+        // 仅比较上一次成功同步的状态。考场 A → B → A 时，最后一次调整也必须通知。
+        val upcoming = previous.items.filterNot { it.finished }
+        val previousCourses = upcoming.map(::examIdentityKey).toSet()
+        val previousDetails = upcoming.map(::examDetailSignature).toSet()
         val added = mutableListOf<AcademicEntry>()
         val updated = mutableListOf<AcademicEntry>()
         for (entry in current.items) {
             if (entry.finished) continue
-            val sig = examDetailSignature(entry)
-            if (sig in alreadyNotifiedSigs) continue
-            val old = prevByCourse[examIdentityKey(entry)]
-            when {
-                old == null -> added += entry
-                examDetailSignature(old) != sig -> updated += entry
-            }
+            if (examDetailSignature(entry) in previousDetails) continue
+            if (examIdentityKey(entry) in previousCourses) updated += entry else added += entry
         }
         return ExamDiff(added = added, updated = updated)
     }
 
     internal fun noticeKey(entry: AcademicEntry): String =
-        "${entry.title.trim()}|${entry.subtitle.trim()}"
+        keyDigest("${entry.title.trim()}|${entry.subtitle.trim()}")
 
     internal fun diffNewNotices(
         previous: AcademicResult?,
@@ -209,128 +216,123 @@ object AcademicAlerts {
         return "有 ${newTurns.size} 个新选课批次" to "$names，点击提前预设志愿。"
     }
 
-    /** 供 SyncWorker 顺路调用：按分频节流检查成绩/考试/公告更新，同步更新缓存并发送差异通知。 */
+    internal fun shouldPollExams(
+        updatesEnabled: Boolean,
+        remindersEnabled: Boolean,
+        cacheFresh: Boolean,
+    ): Boolean = (updatesEnabled || remindersEnabled) && !cacheFresh
+
+    /** 周期、单次和手动同步可能并发，先串行再检查缓存，避免重复请求和重复通知。 */
     suspend fun checkInBackground(context: Context) {
         val app = context.applicationContext
         val repo = Repository(app)
-        if (repo.needsLogin || !repo.hasTimetable) return
-        val wantGrades = repo.academicGradeAlertEnabled
-        val wantExams = repo.academicExamAlertEnabled
-        val wantNotices = repo.academicNoticeAlertEnabled
-        val wantSelection = repo.academicSelectionAlertEnabled
-        if (!wantGrades && !wantExams && !wantNotices && !wantSelection) return
-        if (isQuietHours()) return
+        val epoch = repo.accountEpoch
+        withContext(Dispatchers.IO) {
+            pollLock.withLock {
+                if (repo.accountEpoch == epoch) checkDue(app, repo, epoch)
+            }
+        }
+    }
 
+    private suspend fun checkDue(app: Context, repo: Repository, epoch: Long) {
+        if (repo.needsLogin || !repo.hasTimetable || isQuietHours()) return
         val snap = AcademicHubCache.load(app)
         val nowMs = System.currentTimeMillis()
         val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val dueGrades = wantGrades && snap.grades?.isFresh(POLL_GRADES_MS, nowMs) != true
-        val dueExams = wantExams && snap.exams?.isFresh(POLL_EXAMS_MS, nowMs) != true
-        val dueNotices = wantNotices && snap.notices?.isFresh(POLL_NOTICES_MS, nowMs) != true
-        val dueSelection = wantSelection && (nowMs - prefs.getLong(KEY_SELECTION_CHECKED_AT, 0L) >= POLL_SELECTION_MS)
+        val dueGrades = repo.academicGradeAlertEnabled && snap.grades?.isFresh(POLL_GRADES_MS, nowMs) != true
+        val dueExams = shouldPollExams(
+            repo.academicExamAlertEnabled, repo.examReminderEnabled, snap.exams?.isFresh(POLL_EXAMS_MS, nowMs) == true,
+        )
+        val dueNotices = repo.academicNoticeAlertEnabled && snap.notices?.isFresh(POLL_NOTICES_MS, nowMs) != true
+        val dueSelection = repo.academicSelectionAlertEnabled &&
+            nowMs - prefs.getLong(KEY_SELECTION_CHECKED_AT, 0L) !in 0 until POLL_SELECTION_MS
         if (!dueGrades && !dueExams && !dueNotices && !dueSelection) return
 
         val client = repo.academicClient()
-        val canNotify = Reminders.canNotify(app)
 
-        var newGradesRes: AcademicResult? = null
-        var newExamsRes: AcademicResult? = null
-        var newNoticesRes: AcademicResult? = null
-
-        if (dueGrades) {
-            runCatching { client.latestGrades() }
-                .onSuccess { fetched ->
-                    newGradesRes = fetched
-                    val seen = prefs.getStringSet(KEY_SEEN_GRADES, emptySet()).orEmpty()
-                    val added = diffNewGrades(snap.grades?.result, fetched, seen)
-                    if (added.isNotEmpty()) {
-                        val updatedSeen = seen + added.map { gradeKey(fetched.selectedSemesterId, it) }
-                        prefs.edit().putStringSet(KEY_SEEN_GRADES, updatedSeen).apply()
-                        if (canNotify) {
-                            val (title, text) = formatGradeNotification(added, repo.academicGradeAlertHideScore)
-                            post(app, CHANNEL_GRADES, "成绩出分提醒", NotificationManager.IMPORTANCE_HIGH, ID_GRADES, title, text, MainActivity.VIEW_ACADEMIC_GRADES)
-                        }
-                    }
-                }
-                .onFailure { Diag.w("academic alert grades check failed: ${it.javaClass.simpleName}") }
+        // 阻塞式网络请求不能依赖 WorkManager 取消来中止。写入和通知前复核账号、取消状态及免打扰时段。
+        suspend fun <T> poll(name: String, fetch: () -> T, save: (T) -> Unit) {
+            currentCoroutineContext().ensureActive()
+            if (repo.accountEpoch != epoch || isQuietHours()) return
+            val fetched = try {
+                fetch()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Diag.w("academic alert $name check failed: ${error.javaClass.simpleName}")
+                return
+            }
+            currentCoroutineContext().ensureActive()
+            repo.ifAccountCurrent(epoch) {
+                if (!isQuietHours()) save(fetched)
+            }
         }
 
+        // 仅在前台未刷新同一分区时更新，避免慢请求覆盖更新的考场或成绩。
         if (dueExams) {
-            runCatching { client.exams() }
-                .onSuccess { fetched ->
-                    newExamsRes = fetched
-                    val seen = prefs.getStringSet(KEY_SEEN_EXAMS, emptySet()).orEmpty()
-                    val diff = diffExamChanges(snap.exams?.result, fetched, seen)
+            var updated = false
+            poll("exams", client::exams) { fetched ->
+                if (AcademicHubCache.peek()?.exams !== snap.exams) return@poll
+                AcademicHubCache.update(app) { it.copy(exams = AcademicHubCache.Section(fetched, System.currentTimeMillis())) }
+                updated = true
+                if (repo.academicExamAlertEnabled && Reminders.canNotify(app)) {
+                    val diff = diffExamChanges(snap.exams?.result, fetched)
                     if (!diff.isEmpty) {
-                        val updatedSeen = seen + (diff.added + diff.updated).map(::examDetailSignature)
-                        prefs.edit().putStringSet(KEY_SEEN_EXAMS, updatedSeen).apply()
-                        if (canNotify) {
-                            val (title, text) = formatExamNotification(diff)
-                            post(app, CHANNEL_EXAMS, "考试安排更新", NotificationManager.IMPORTANCE_HIGH, ID_EXAMS, title, text, MainActivity.VIEW_ACADEMIC_EXAMS)
-                        }
+                        val (title, text) = formatExamNotification(diff)
+                        post(app, CHANNEL_EXAMS, "考试安排更新", NotificationManager.IMPORTANCE_HIGH, ID_EXAMS, title, text, MainActivity.VIEW_ACADEMIC_EXAMS)
                     }
                 }
-                .onFailure { Diag.w("academic alert exams check failed: ${it.javaClass.simpleName}") }
+            }
+            if (updated) ExamReminders.reschedule(app)
+        }
+
+        if (dueGrades) {
+            poll("grades", client::latestGrades) { fetched ->
+                if (!repo.academicGradeAlertEnabled || AcademicHubCache.peek()?.grades !== snap.grades) return@poll
+                AcademicHubCache.update(app) { it.copy(grades = AcademicHubCache.Section(fetched, System.currentTimeMillis())) }
+                val seen = prefs.getStringSet(KEY_SEEN_GRADES, emptySet()).orEmpty()
+                val added = diffNewGrades(snap.grades?.result, fetched, seen)
+                if (added.isNotEmpty() && Reminders.canNotify(app)) {
+                    val updatedSeen = seen + added.map { gradeKey(fetched.selectedSemesterId, it) }
+                    prefs.edit().putStringSet(KEY_SEEN_GRADES, updatedSeen).apply()
+                    val (title, text) = formatGradeNotification(added, repo.academicGradeAlertHideScore)
+                    post(app, CHANNEL_GRADES, "成绩出分提醒", NotificationManager.IMPORTANCE_HIGH, ID_GRADES, title, text, MainActivity.VIEW_ACADEMIC_GRADES)
+                }
+            }
         }
 
         if (dueNotices) {
-            runCatching { client.notices() }
-                .onSuccess { fetched ->
-                    newNoticesRes = fetched
-                    val seen = prefs.getStringSet(KEY_SEEN_NOTICES, emptySet()).orEmpty()
-                    val added = diffNewNotices(snap.notices?.result, fetched, seen)
-                    if (added.isNotEmpty()) {
-                        val updatedSeen = seen + added.map(::noticeKey)
-                        prefs.edit().putStringSet(KEY_SEEN_NOTICES, updatedSeen).apply()
-                        if (canNotify) {
-                            val (title, text) = formatNoticeNotification(added)
-                            post(app, CHANNEL_NOTICES, "教务公告提醒", NotificationManager.IMPORTANCE_DEFAULT, ID_NOTICES, title, text, MainActivity.VIEW_ACADEMIC_NOTICES)
-                        }
-                    }
+            poll("notices", client::notices) { fetched ->
+                if (!repo.academicNoticeAlertEnabled || AcademicHubCache.peek()?.notices !== snap.notices) return@poll
+                AcademicHubCache.update(app) { it.copy(notices = AcademicHubCache.Section(fetched, System.currentTimeMillis())) }
+                val seen = prefs.getStringSet(KEY_SEEN_NOTICES, emptySet()).orEmpty()
+                val added = diffNewNotices(snap.notices?.result, fetched, seen)
+                if (added.isNotEmpty() && Reminders.canNotify(app)) {
+                    val updatedSeen = seen + added.map(::noticeKey)
+                    prefs.edit().putStringSet(KEY_SEEN_NOTICES, updatedSeen).apply()
+                    val (title, text) = formatNoticeNotification(added)
+                    post(app, CHANNEL_NOTICES, "教务公告提醒", NotificationManager.IMPORTANCE_DEFAULT, ID_NOTICES, title, text, MainActivity.VIEW_ACADEMIC_NOTICES)
                 }
-                .onFailure { Diag.w("academic alert notices check failed: ${it.javaClass.simpleName}") }
+            }
         }
 
         if (dueSelection) {
-            runCatching { CourseSelectionClient.overview(app) }
-                .onSuccess { fetched ->
-                    CourseSelectionClient.cachedOverview = fetched
-                    val baselineReady = prefs.getBoolean(KEY_SELECTION_BASELINE_READY, false)
-                    val seen = prefs.getStringSet(KEY_SEEN_SELECTION, emptySet()).orEmpty()
-                    val added = diffNewSelectionTurns(baselineReady, fetched.turns, seen)
-                    val updatedSeen = seen + fetched.turns.map { it.id.toString() }
-                    prefs.edit()
-                        .putLong(KEY_SELECTION_CHECKED_AT, nowMs)
-                        .putBoolean(KEY_SELECTION_BASELINE_READY, true)
-                        .putStringSet(KEY_SEEN_SELECTION, updatedSeen)
-                        .apply()
-                    if (added.isNotEmpty() && canNotify) {
-                        val (title, text) = formatSelectionNotification(added)
-                        post(
-                            app,
-                            CHANNEL_SELECTION,
-                            "选课开放提醒",
-                            NotificationManager.IMPORTANCE_HIGH,
-                            ID_SELECTION,
-                            title,
-                            text,
-                            MainActivity.VIEW_ACADEMIC_SELECTION,
-                        )
-                    }
+            poll("selection", { CourseSelectionClient.overview(app, epoch) }) { fetched ->
+                if (!repo.academicSelectionAlertEnabled) return@poll
+                val baselineReady = prefs.getBoolean(KEY_SELECTION_BASELINE_READY, false)
+                val seen = prefs.getStringSet(KEY_SEEN_SELECTION, emptySet()).orEmpty()
+                val added = diffNewSelectionTurns(baselineReady, fetched.turns, seen)
+                val updatedSeen = seen + fetched.turns.map { it.id.toString() }
+                prefs.edit()
+                    .putLong(KEY_SELECTION_CHECKED_AT, nowMs)
+                    .putBoolean(KEY_SELECTION_BASELINE_READY, true)
+                    .putStringSet(KEY_SEEN_SELECTION, updatedSeen)
+                    .apply()
+                if (added.isNotEmpty() && Reminders.canNotify(app)) {
+                    val (title, text) = formatSelectionNotification(added)
+                    post(app, CHANNEL_SELECTION, "选课开放提醒", NotificationManager.IMPORTANCE_HIGH, ID_SELECTION, title, text, MainActivity.VIEW_ACADEMIC_SELECTION)
                 }
-                .onFailure { Diag.w("academic alert selection check failed: ${it.javaClass.simpleName}") }
-        }
-
-        if (newGradesRes != null || newExamsRes != null || newNoticesRes != null) {
-            val ts = System.currentTimeMillis()
-            AcademicHubCache.update(app) { cur ->
-                cur.copy(
-                    grades = newGradesRes?.let { AcademicHubCache.Section(it, ts) } ?: cur.grades,
-                    exams = newExamsRes?.let { AcademicHubCache.Section(it, ts) } ?: cur.exams,
-                    notices = newNoticesRes?.let { AcademicHubCache.Section(it, ts) } ?: cur.notices,
-                )
             }
-            if (newExamsRes != null) ExamReminders.reschedule(app)
         }
     }
 
@@ -344,15 +346,13 @@ object AcademicAlerts {
         text: String,
         targetView: String,
     ) {
-        if (Build.VERSION.SDK_INT >= 26) {
-            val manager = context.getSystemService(NotificationManager::class.java)
-            if (manager.getNotificationChannel(channelId) == null) {
-                manager.createNotificationChannel(
-                    NotificationChannel(channelId, channelName, importance).apply {
-                        Reminders.configureAlertChannel(this)
-                    },
-                )
-            }
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (manager.getNotificationChannel(channelId) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(channelId, channelName, importance).apply {
+                    Reminders.configureAlertChannel(this)
+                },
+            )
         }
         val intent = Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_VIEW, targetView)
         val open = PendingIntent.getActivity(

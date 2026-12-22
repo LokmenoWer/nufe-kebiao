@@ -41,12 +41,9 @@ object ChangeAlert {
             ) || !Reminders.canNotify(context)
         ) return
         val changed = requireNotNull(payload.changedAt)
-        val manager = context.getSystemService(NotificationManager::class.java)
-        runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL) }
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, "调课通知", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                Reminders.configureAlertChannel(this)
-            },
+        val channel = Reminders.ensureAlertChannel(
+            context, LEGACY_CHANNEL,
+            NotificationChannel(CHANNEL, "调课通知", NotificationManager.IMPORTANCE_DEFAULT),
         )
         val target = Intent(context, MainActivity::class.java)
             .putExtra(MainActivity.EXTRA_VIEW, MainActivity.VIEW_CHANGES)
@@ -56,7 +53,7 @@ object ChangeAlert {
         val weeks = payload.changes.mapNotNull { it.week }.distinct().sorted()
         val text = if (weeks.isEmpty()) "本机发现课程调整，点击查看详细信息。"
         else "第${weeks.joinToString("、")}周调整了课程，点击查看详细信息。"
-        val notification = NotificationCompat.Builder(context, CHANNEL)
+        val notification = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notify_calendar)
             .setContentTitle("课表有变化")
             .setContentText(text)

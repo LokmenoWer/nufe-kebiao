@@ -81,20 +81,20 @@ internal object AcademicHubCache {
     fun clear(context: Context) {
         synchronized(lock) {
             memory = null
-            runCatching {
-                File(context.applicationContext.filesDir, FILE_NAME).delete()
-            }
+            AcademicClient.clearCache()
+            AtomicFile(File(context.applicationContext.filesDir, FILE_NAME)).delete()
         }
     }
 
     private fun seedProcessCache(snap: Snapshot) {
-        snap.program?.result?.let { AcademicClient.putCachedResult("program", it) }
-        snap.exams?.result?.let { AcademicClient.putCachedResult("exams", it) }
-        snap.notices?.result?.let { AcademicClient.putCachedResult("notices", it) }
-        snap.grades?.result?.let { grades ->
-            grades.selectedSemesterId?.let { AcademicClient.putCachedResult("grades:$it", grades) }
+        snap.program?.let { AcademicClient.putCachedResult("program", it.result, it.fetchedAtMs) }
+        snap.exams?.let { AcademicClient.putCachedResult("exams", it.result, it.fetchedAtMs) }
+        snap.notices?.let { AcademicClient.putCachedResult("notices", it.result, it.fetchedAtMs) }
+        snap.grades?.let { section ->
+            val grades = section.result
+            grades.selectedSemesterId?.let { AcademicClient.putCachedResult("grades:$it", grades, section.fetchedAtMs) }
             if (grades.selectedSemesterId == grades.currentSemesterId) {
-                AcademicClient.putCachedResult("grades:current", grades)
+                AcademicClient.putCachedResult("grades:current", grades, section.fetchedAtMs)
             }
         }
     }

@@ -113,10 +113,13 @@ object LiveUpdates {
         }
     }
 
-    /** 守护服务被系统重启时用：用户仍开着提醒和灵动显示、且系统仍允许，才恢复卡片。 */
+    internal fun showingExam(context: Context): Boolean = savedItem(context)?.name?.startsWith("考试：") == true
+
+    /** 上课、考试提醒各自独立，恢复时只检查对应的开关。 */
     internal fun restorable(context: Context): Boolean {
         val repo = Repository(context)
-        return repo.alarmEnabled && repo.liveUpdateEnabled && available(context)
+        val enabled = if (showingExam(context)) repo.examReminderEnabled else repo.alarmEnabled
+        return enabled && repo.liveUpdateEnabled && available(context)
     }
 
     /**
@@ -191,7 +194,9 @@ object LiveUpdates {
         val item = savedItem(context) ?: return
         val preview = isPreview(null, context)
         // 例如上课中改成“上课时立即收起”：新配置下已过收起时间，直接撤掉卡片和守护服务。
-        if (!post(context, item, LiveConfig.from(Repository(context)), isPreview = preview)) cancel(context)
+        val config = LiveConfig.from(Repository(context))
+        val updated = if (item.name.startsWith("考试：")) config.copy(dismissMode = LiveDismissMode.AT_CLASS_START) else config
+        if (!post(context, item, updated, isPreview = preview)) cancel(context)
     }
 
     /** 课前闹钟到点：发 Live Update，并按用户设定的收起模式安排上课切换与自动撤销（预览模式不注册系统闹钟）。 */
@@ -331,8 +336,13 @@ object LiveUpdates {
         val timeout = (dismissMs - now).coerceAtLeast(1L)
         val open = PendingIntent.getActivity(
             context,
-            0,
-            Intent(context, MainActivity::class.java),
+            if (isExam) NOTIFICATION_ID else 0,
+            Intent(context, MainActivity::class.java).apply {
+                if (isExam) {
+                    action = ExamReminders.ACTION
+                    putExtra(MainActivity.EXTRA_VIEW, MainActivity.VIEW_ACADEMIC_EXAMS)
+                }
+            },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         // 固定三层顺序：第一层（contentTitle）上课时间与教室，第二层（contentText）课程名称，

@@ -59,7 +59,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -110,6 +109,7 @@ import wiki.nufe.kebiao.data.AcademicEntry
 import wiki.nufe.kebiao.data.AcademicGroup
 import wiki.nufe.kebiao.data.AcademicHubCache
 import wiki.nufe.kebiao.data.AcademicResult
+import wiki.nufe.kebiao.data.Hosting
 import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.data.SemesterOption
 import wiki.nufe.kebiao.data.TimetableParser
@@ -158,7 +158,6 @@ internal fun AcademicScreen(
     needsLogin: Boolean,
     onLogin: () -> Unit,
     deepLinkModule: AcademicModule? = null,
-    deepLinkPulse: Int = 0,
     onNeedHosting: () -> Unit = {},
     onOpenVpnSettings: () -> Unit = {},
     onSubpageChange: (Boolean) -> Unit = {},
@@ -169,23 +168,17 @@ internal fun AcademicScreen(
         view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
     }
 
-    val defaultKey = remember { repo.defaultAcademicModule }
+    val epoch = remember { repo.accountEpoch }
     val initialRoomPreset = remember { resolveRoomPreset(RoomQuickPreset.Now) }
     var activeModule by remember {
-        mutableStateOf<AcademicModule?>(
-            if (deepLinkPulse > 0 && deepLinkModule != null) deepLinkModule
-            else if (defaultKey == "Overview") null
-            else AcademicModule.fromName(defaultKey),
-        )
+        val defaultKey = repo.defaultAcademicModule
+        mutableStateOf(deepLinkModule ?: if (defaultKey == "Overview") null else AcademicModule.fromName(defaultKey))
     }
-    var enteredFromOverview by remember { mutableStateOf(deepLinkPulse > 0 && deepLinkModule != null) }
+    var enteredFromOverview by remember { mutableStateOf(deepLinkModule != null) }
     var initialSelectionTurnId by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(deepLinkPulse) {
-        if (deepLinkPulse > 0 && deepLinkModule != null) {
-            enteredFromOverview = true
-            activeModule = deepLinkModule
-        }
-    }
+    var creatingPlan by remember { mutableStateOf(false) }
+    val hostedSelection = needsLogin && Hosting.state(context).hosted
+    val loginRequired = needsLogin && !(hostedSelection && activeModule == AcademicModule.CourseSelection)
     var query by remember { mutableStateOf("") }
     var date by remember { mutableStateOf(initialRoomPreset.date) }
     var showRoomDatePicker by remember { mutableStateOf(false) }
@@ -220,13 +213,9 @@ internal fun AcademicScreen(
     var requestGeneration by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(activeModule, enteredFromOverview) {
-        onSubpageChange(activeModule != null && enteredFromOverview)
-    }
-    DisposableEffect(Unit) {
-        onDispose { onSubpageChange(false) }
-    }
-    BackHandler(enabled = activeModule != null && enteredFromOverview) {
+    val hideNavigation = !loginRequired && activeModule != null && (enteredFromOverview || creatingPlan)
+    LaunchedEffect(hideNavigation) { onSubpageChange(hideNavigation) }
+    BackHandler(enabled = !loginRequired && activeModule != null && enteredFromOverview) {
         initialSelectionTurnId = null
         activeModule = null
         enteredFromOverview = false
@@ -287,29 +276,32 @@ internal fun AcademicScreen(
             error = null
             try {
                 val loaded = request(targetClass, requestedModule, targetGradeSemesterId)
-                AcademicClient.putCachedResult(key, loaded)
-                if (requestedModule == AcademicModule.Grades && loaded.selectedSemesterId != null) {
-                    AcademicClient.putCachedResult("grades:${loaded.selectedSemesterId}", loaded)
-                    if (loaded.selectedSemesterId == loaded.currentSemesterId) {
-                        AcademicClient.putCachedResult("grades:current", loaded)
+                val accepted = withContext(Dispatchers.IO) {
+                    repo.ifAccountCurrent(epoch) {
+                        AcademicClient.putCachedResult(key, loaded)
+                        val section = AcademicHubCache.Section(loaded, System.currentTimeMillis())
+                        when (requestedModule) {
+                            AcademicModule.Exams -> {
+                                AcademicHubCache.update(context) { it.copy(exams = section) }
+                                ExamReminders.reschedule(context)
+                            }
+                            AcademicModule.Program -> AcademicHubCache.update(context) { it.copy(program = section) }
+                            AcademicModule.Notices -> AcademicHubCache.update(context) { it.copy(notices = section) }
+                            AcademicModule.Grades -> {
+                                loaded.selectedSemesterId?.let { AcademicClient.putCachedResult("grades:$it", loaded) }
+                                // 查往期成绩只更新该学期，避免覆盖总览与本学期出分通知基线。
+                                if (loaded.selectedSemesterId == loaded.currentSemesterId) {
+                                    AcademicClient.putCachedResult("grades:current", loaded)
+                                    if (loaded.items.any { it.grade?.published == true }) {
+                                        AcademicHubCache.update(context) { it.copy(grades = section) }
+                                    }
+                                }
+                            }
+                            else -> Unit
+                        }
                     }
                 }
-                val ts = System.currentTimeMillis()
-                withContext(Dispatchers.IO) {
-                    when (requestedModule) {
-                        AcademicModule.Exams -> {
-                            AcademicHubCache.update(context) { it.copy(exams = AcademicHubCache.Section(loaded, ts)) }
-                            ExamReminders.reschedule(context)
-                        }
-                        AcademicModule.Program -> AcademicHubCache.update(context) { it.copy(program = AcademicHubCache.Section(loaded, ts)) }
-                        AcademicModule.Notices -> AcademicHubCache.update(context) { it.copy(notices = AcademicHubCache.Section(loaded, ts)) }
-                        AcademicModule.Grades -> if (loaded.items.any { it.grade?.published == true }) {
-                            AcademicHubCache.update(context) { it.copy(grades = AcademicHubCache.Section(loaded, ts)) }
-                        }
-                        else -> Unit
-                    }
-                }
-                if (generation == requestGeneration) {
+                if (accepted && generation == requestGeneration && repo.accountEpoch == epoch) {
                     applyLoadedState(requestedModule, loaded, targetGradeSemesterId)
                 }
             } catch (cancelled: CancellationException) {
@@ -329,10 +321,10 @@ internal fun AcademicScreen(
         }
     }
 
-    LaunchedEffect(activeModule) {
+    LaunchedEffect(activeModule, needsLogin) {
+        requestJob?.cancel()
         val target = activeModule ?: return@LaunchedEffect
         if (target == AcademicModule.CourseSelection) {
-            requestJob?.cancel()
             loading = false
             error = null
             result = null
@@ -359,7 +351,7 @@ internal fun AcademicScreen(
         reload(targetClass = null, targetGradeSemesterId = null)
     }
 
-    if (needsLogin) {
+    if (loginRequired) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -389,6 +381,12 @@ internal fun AcademicScreen(
                 },
                 shape = RoundedCornerShape(16.dp),
             ) { Text("登录学校账号") }
+            if (hostedSelection) {
+                TextButton(onClick = {
+                    enteredFromOverview = true
+                    activeModule = AcademicModule.CourseSelection
+                }) { Text("查看托管抢课计划") }
+            }
         }
         return
     }
@@ -489,6 +487,7 @@ internal fun AcademicScreen(
                 backLabel = if (enteredFromOverview) "返回" else "总览",
                 initialTurnId = initialSelectionTurnId,
                 onInitialTurnConsumed = { initialSelectionTurnId = null },
+                onCreatingChange = { creatingPlan = it },
             )
         } else {
             val module = currentModule ?: AcademicModule.Exams

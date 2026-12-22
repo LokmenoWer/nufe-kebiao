@@ -239,7 +239,6 @@ internal fun SettingsScreen(
                     examReminderEnabled = checked
                     repo.examReminderEnabled = checked
                     ExamReminders.rescheduleAsync(context)
-                    Reminders.rescheduleAsync(context)
                 },
             )
             if (examReminderEnabled) {
@@ -305,7 +304,7 @@ internal fun SettingsScreen(
                     minutes = Repository.DEFAULT_REMIND_MINUTES
                     repo.remindMinutes = Repository.DEFAULT_REMIND_MINUTES
                 }
-                if (!enabled) LiveUpdates.cancel(context)
+                if (!enabled && !LiveUpdates.showingExam(context)) LiveUpdates.cancel(context)
                 Reminders.rescheduleAsync(context)
             },
             liveUpdate = liveUpdate,

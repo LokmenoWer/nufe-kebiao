@@ -281,7 +281,7 @@ class SchoolLoginActivity : ComponentActivity() {
         Hosting.setWanted(app, true)
         status = "课表已保存，正在托管到 nufe课表 服务器…"
         val result = withContext(Dispatchers.IO) {
-            runCatching { Hosting.enroll(app, CasSessionManager(app).load(), keepSession = true) }
+            runCatching { Hosting.enroll(app, keepSession = true) }
         }
         if (before.dataSource) Repository(app).pushToServer()
         val message = result.fold({ "已托管到 nufe课表 服务器，双重保障已开启" },

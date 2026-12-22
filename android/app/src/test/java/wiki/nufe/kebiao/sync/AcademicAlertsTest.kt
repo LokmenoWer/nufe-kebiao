@@ -46,6 +46,7 @@ class AcademicAlertsTest {
         // Previous semester fallback emits nothing
         val fallbackPrev = AcademicResult(listOf(g1, g2Pub), selectedSemesterId = 141, currentSemesterId = 161)
         assertTrue(AcademicAlerts.diffNewGrades(AcademicResult(emptyList(), selectedSemesterId = 141, currentSemesterId = 161), fallbackPrev).isEmpty())
+        assertEquals(current.items, AcademicAlerts.diffNewGrades(fallbackPrev, current))
 
         // Newly published course detected
         val prev = AcademicResult(listOf(g1, g2Unpub), selectedSemesterId = 161, currentSemesterId = 161)
@@ -62,6 +63,14 @@ class AcademicAlertsTest {
         assertFalse(msgHide.contains("88"))
         val (_, msgShow) = AcademicAlerts.formatGradeNotification(added, hideScore = false)
         assertTrue(msgShow.contains("88"))
+    }
+
+    @Test
+    fun examPollingServesUpdatesAndRemindersIndependently() {
+        assertFalse(AcademicAlerts.shouldPollExams(false, false, cacheFresh = false))
+        assertTrue(AcademicAlerts.shouldPollExams(true, false, cacheFresh = false))
+        assertTrue(AcademicAlerts.shouldPollExams(false, true, cacheFresh = false))
+        assertFalse(AcademicAlerts.shouldPollExams(true, true, cacheFresh = true))
     }
 
     @Test
@@ -82,6 +91,11 @@ class AcademicAlertsTest {
 
         val (title, text) = AcademicAlerts.formatExamNotification(diff)
         assertTrue(title.contains("新增 1 场") && title.contains("变动 1 场"))
+        val restored = AcademicAlerts.diffExamChanges(AcademicResult(listOf(e1Moved)), AcademicResult(listOf(e1)))
+        assertEquals(listOf(e1), restored.updated)
+        val later = examEntry("概率论", "2026-12-21T08:30:00+08:00", "308")
+        val twoSessions = AcademicResult(listOf(e1, later))
+        assertTrue(AcademicAlerts.diffExamChanges(twoSessions, twoSessions).isEmpty)
         assertTrue(text.contains("宏观经济学") && text.contains("概率论"))
     }
 

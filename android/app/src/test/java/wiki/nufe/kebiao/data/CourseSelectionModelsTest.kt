@@ -1,9 +1,15 @@
 package wiki.nufe.kebiao.data
 
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class CourseSelectionModelsTest {
@@ -272,5 +278,120 @@ class CourseSelectionModelsTest {
         assertEquals(1007, LocalCourseSelectionClient.parseTakenCount("1007-1125"))
         assertNull(LocalCourseSelectionClient.parseTakenCount(null))
         assertNull(LocalCourseSelectionClient.parseTakenCount(JSONObject.NULL))
+    }
+
+    @Test fun schoolResponsesBoundKnownAndStreamingBodies() {
+        assertEquals("选课", LocalCourseSelectionClient.readSchoolBody("选课".toResponseBody()))
+        val tooLarge = ByteArray(8 * 1024 * 1024 + 1)
+        for (length in listOf(-1L, tooLarge.size.toLong())) {
+            Buffer().write(tooLarge).asResponseBody(contentLength = length).use { body ->
+                assertThrows(java.io.IOException::class.java) { LocalCourseSelectionClient.readSchoolBody(body) }
+            }
+        }
+    }
+
+    @Test fun serverTurnsWithNullableTimesRoundTripWithoutCachingPlans() {
+        val overview = CourseSelectionClient.parseOverview(JSONObject("""
+            {"turns":[{"id":7,"student_id":41,"name":"选课","start_at":null,"end_at":null}],
+             "plans":[{"id":12,"turn_id":7,"status":"scheduled","lessons":[{"id":33}]}]}
+        """))
+        val ts = 10_000_000L
+        val payload = CourseSelectionClient.diskPayload(overview, ts)
+        assertFalse(payload.has("plans"))
+        assertTrue(overview.hosted)
+        assertFalse(CourseSelectionClient.parseOverview(payload).hosted)
+        assertEquals(overview.turns, CourseSelectionClient.parseOverview(payload).turns)
+        assertEquals(0.0, overview.turns.single().startAt, 0.0)
+        assertTrue(CourseSelectionClient.isFresh(ts, ts + 179_999))
+        assertFalse(CourseSelectionClient.isFresh(ts, ts + 180_000))
+        assertFalse(CourseSelectionClient.isFresh(ts, ts - 1))
+        assertFalse(CourseSelectionClient.isFresh(0, 1))
+    }
+
+    @Test fun savedPlansPollAtOpeningAndProtectExistingMonitorOrOtherStudent() {
+        val turn = SelectionTurn(7, 41, "选课", 100.0, 300.0, "", emptyList(), 1)
+        val plan = SelectionPlan.parse(JSONObject("""
+            {"id":12,"turn_id":7,"student_id":41,"start_at":100,"end_at":300,
+             "status":"scheduled","next_attempt_at":null,"monitor_first":true,"auto_drop":true}
+        """))
+        assertFalse(plan.shouldPoll(99.0))
+        assertTrue(plan.shouldPoll(100.0))
+        assertFalse(plan.shouldPoll(301.0))
+        assertTrue(plan.copy(status = "running").shouldPoll(301.0))
+        assertFalse(plan.copy(status = "success").shouldPoll(150.0))
+        assertTrue(plan.editBlockReason(turn) != null)
+        val simple = plan.copy(monitorFirst = false, autoDrop = false)
+        assertNull(simple.editBlockReason(turn))
+        assertTrue(simple.editBlockReason(turn.copy(studentId = 42)) != null)
+        assertNull(plan.copy(status = "cancelled").editBlockReason(turn))
+    }
+
+    @Test fun localDefaultMergesPersonalTabsUsingLessonIdsAndDeduplicates() {
+        val turn = SelectionTurn(7, 41, "选课", 100.0, 300.0, "", emptyList(), 1)
+        val options = JSONObject("""
+            {"semester":{"id":99},"turn":{"turnTab":{"showPlanTab":true,"showPublicCourseTab":true,
+            "showRetakeTab":true,"showAcrossMajorTab":true,"showAllCourseTab":true}},"substituteCourseRetake":true}
+        """)
+        val queries = mutableListOf<JSONObject>()
+        var indexRequests = 0
+        fun catalog(scope: String?) = LocalCourseSelectionClient.queryCatalog(turn, options, setOf(21), scope) { path, body ->
+            when (path) {
+                "/major-plan/7/41" -> JSONObject("""
+                    {"programId":10,"courseModules":[{"children":[{"planCourses":[{"id":"2"}]}]}]}
+                """)
+                "/repaired-courses/7/41" -> JSONArray("""
+                    [{"id":3,"substituteCourseProfileVms":[{"substituteCourse":{"id":4}}]}]
+                """)
+                "/simplest-lessons/7" -> {
+                    indexRequests++
+                    JSONArray("""
+                        [{"id":21,"courseId":2},{"id":31,"courseId":3},{"id":41,"courseId":4},{"id":51,"courseId":5}]
+                    """)
+                }
+                "/query-lesson/41/7" -> {
+                    val query = requireNotNull(body)
+                    queries.add(query)
+                    val ids = query.optJSONArray("ids") ?: JSONArray("[21,51]")
+                    JSONObject().put("lessons", JSONArray(List(ids.length()) { JSONObject().put("id", ids.getInt(it)) }))
+                }
+                else -> error("Unexpected request: $path")
+            }
+        }
+        val merged = catalog(null)
+        assertEquals(listOf("plan", "public", "retake", "cross", "all"), merged.tabs.map { it.id })
+        assertEquals("default", merged.activeScope)
+        assertEquals(1, indexRequests)
+        assertEquals("[21]", queries[0].getJSONArray("ids").toString())
+        assertEquals("PUBLIC", queries[1].getString("flag"))
+        assertEquals("[31,41]", queries[2].getJSONArray("ids").toString())
+        assertEquals(listOf(21, 51, 31, 41), merged.lessons.map { it.id })
+        assertTrue(merged.lessons.first().selected)
+        assertEquals(4, merged.total)
+        assertEquals(listOf(31, 41), catalog("retake").lessons.map { it.id })
+        catalog("cross")
+        assertFalse(queries.last().getBoolean("inProgram"))
+        assertEquals(10, queries.last().getInt("programId"))
+        catalog("all")
+        assertFalse(queries.last().has("inProgram"))
+        assertFalse(queries.last().has("ids"))
+    }
+
+    @Test fun localRetakeWithoutLessonIndexFiltersByCourseAndHonorsSubstituteSetting() {
+        val turn = SelectionTurn(7, 41, "选课", 100.0, 300.0, "", emptyList(), 1)
+        val options = JSONObject("""{"semester":{"id":99},"turn":{"turnTab":{"showRetakeTab":true}}}""")
+        val result = LocalCourseSelectionClient.queryCatalog(turn, options, emptySet(), "retake") { path, _ ->
+            when (path) {
+                "/repaired-courses/7/41" -> JSONArray("""
+                    [{"id":3,"substituteCourseProfileVms":[{"substituteCourse":{"id":4}}]}]
+                """)
+                "/simplest-lessons/7" -> throw java.io.IOException()
+                "/query-lesson/41/7" -> JSONObject("""
+                    {"lessons":[{"id":31,"course":{"id":3}},{"id":41,"course":{"id":4}},{"id":51,"course":{"id":5}}]}
+                """)
+                else -> error("Unexpected request: $path")
+            }
+        }
+        assertEquals(listOf(31), result.lessons.map { it.id })
+        assertEquals(1, result.total)
     }
 }
