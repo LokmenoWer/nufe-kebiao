@@ -558,16 +558,17 @@ internal fun AcademicScreen(
                     ) { targetModule ->
                         Column(Modifier.fillMaxSize()) {
                             Spacer(Modifier.height(4.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    if (targetModule == module) summaryText.orEmpty() else "",
-                                    modifier = Modifier.weight(1f),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    style = MaterialTheme.typography.titleSmall,
-                                )
+                            if (targetModule != AcademicModule.Program) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        if (targetModule == module) summaryText.orEmpty() else "",
+                                        modifier = Modifier.weight(1f),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        style = MaterialTheme.typography.titleSmall,
+                                    )
                                 if (targetModule == AcademicModule.Exams && module == AcademicModule.Exams && examGroups.isNotEmpty()) {
                                     val examOptions = buildList {
                                         examGroups.forEach { g ->
@@ -610,6 +611,7 @@ internal fun AcademicScreen(
                                         },
                                     )
                                 }
+                            }
                             }
                             Spacer(Modifier.height(12.dp))
                             when (targetModule) {
@@ -789,6 +791,8 @@ internal fun AcademicScreen(
                                         shape = RoundedCornerShape(16.dp),
                                     ) { Text("重新加载") }
                                 }
+                            } else if (targetModule == AcademicModule.Program && result != null) {
+                                ProgramDetailContent(result = requireNotNull(result), haptic = ::haptic)
                             } else {
                                 val data = result
                                 val now = remember(result, activeSemesterKey) { OffsetDateTime.now(SHANGHAI_ZONE) }
