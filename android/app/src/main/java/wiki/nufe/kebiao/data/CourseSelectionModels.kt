@@ -10,6 +10,46 @@ private val SELECTION_HM_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("H
 private val SELECTION_MDHM_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 private val SEMESTER_PREFIX_RE = Regex("^\\d{4}-\\d{4}-\\d+\\s*")
 private val GENERIC_LESSON_NAMES = setOf("全校", "仙林", "福建路", "桥头")
+private val WEEKDAY_RE = Regex("(?:星期|周)([一二三四五六日天])")
+private val ONLINE_TEACHER_KEYWORDS = listOf("网络", "网课", "慕课", "mooc", "超星", "智慧树", "尔雅", "线上", "在线")
+
+internal data class SelectionQuickFilter(val key: String, val label: String)
+
+internal fun weekdayLabel(day: Int): String = when (day) {
+    1 -> "星期一"
+    2 -> "星期二"
+    3 -> "星期三"
+    4 -> "星期四"
+    5 -> "星期五"
+    6 -> "星期六"
+    7 -> "星期日"
+    else -> "其他"
+}
+
+internal fun extractSelectionFilters(lessons: List<SelectionLesson>): List<SelectionQuickFilter> {
+    if (lessons.isEmpty()) return emptyList()
+    val dayFilters = lessons
+        .flatMap { it.weekdays }
+        .distinct()
+        .sorted()
+        .map { SelectionQuickFilter("day:$it", weekdayLabel(it)) }
+    val hasOnline = lessons.any { it.isOnlineCourse }
+    val hasOffline = lessons.any { !it.isOnlineCourse }
+    val showOnlineFilter = hasOnline && (hasOffline || dayFilters.isNotEmpty())
+    if (dayFilters.isEmpty() && !showOnlineFilter) return emptyList()
+    return buildList {
+        add(SelectionQuickFilter("all", "全部"))
+        addAll(dayFilters)
+        if (showOnlineFilter) add(SelectionQuickFilter("online", "网课"))
+    }
+}
+
+internal fun SelectionLesson.matchesQuickFilter(filterKey: String): Boolean = when {
+    filterKey == "all" || filterKey.isBlank() -> true
+    filterKey == "online" -> isOnlineCourse
+    filterKey.startsWith("day:") -> filterKey.removePrefix("day:").toIntOrNull()?.let { it in weekdays } ?: true
+    else -> true
+}
 
 internal fun cleanTurnTitle(raw: String): String =
     raw.replace(SEMESTER_PREFIX_RE, "").trim().ifBlank { raw.trim() }
@@ -58,7 +98,11 @@ data class SelectionTurn(
     val startText: String,
     val rules: List<String>,
     val limitCount: Int,
+    val limitCountKnown: Boolean = true,
 ) {
+    // 学校未提供上限时，服务端的 1 只是回退值，不能承诺并行模式只会选中一门。
+    val limitLabel: String get() = if (limitCountKnown) "限选 $limitCount 门" else "限选门数未知"
+
     companion object {
         fun parse(raw: JSONObject) = SelectionTurn(
             id = raw.getInt("id"),
@@ -69,6 +113,7 @@ data class SelectionTurn(
             startText = raw.optText("start_text"),
             rules = raw.optJSONArray("rules")?.let { array -> List(array.length()) { array.optString(it) } }.orEmpty(),
             limitCount = raw.optInt("limit_count", 1).coerceAtLeast(1),
+            limitCountKnown = raw.optBoolean("limit_count_known", raw.optInt("limit_count") > 0),
         )
     }
 }
@@ -118,6 +163,29 @@ data class SelectionLesson(
             displayTitle != name && name.isNotBlank() -> name
             else -> ""
         }
+
+    val isOnlineCourse: Boolean
+        get() = teachers.any { teacher ->
+            ONLINE_TEACHER_KEYWORDS.any { teacher.contains(it, ignoreCase = true) }
+        }
+
+    val weekdays: List<Int>
+        get() = WEEKDAY_RE.findAll(time)
+            .mapNotNull { match ->
+                when (match.groupValues[1]) {
+                    "一" -> 1
+                    "二" -> 2
+                    "三" -> 3
+                    "四" -> 4
+                    "五" -> 5
+                    "六" -> 6
+                    "日", "天" -> 7
+                    else -> null
+                }
+            }
+            .distinct()
+            .sorted()
+            .toList()
 
     companion object {
         fun parse(raw: JSONObject) = SelectionLesson(
