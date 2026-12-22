@@ -416,18 +416,49 @@ class AcademicClient(
         }
         collectIncomplete(incompleteRoot)
 
+        val moduleKnownKeys = listOf(
+            "children", "childrenModuleList", "childModuleList", "subModuleList",
+            "subModules", "childrenModules", "childrenList", "childModules", "childList", "moduleList",
+        )
+        val courseKnownKeys = listOf("allCourseList", "courseList", "planCourseList", "requireCourseList", "moduleCourseList")
+        val skipChildKeys = (courseKnownKeys + listOf("substituteCourses", "rules")).toSet()
+        val moduleMarkerKeys = setOf(
+            "allCourseList", "courseList", "planCourseList", "passedCredits", "requireCredits",
+            "requiredCredits", "failedCredits", "children", "childrenModuleList", "subModules", "depth",
+        )
         fun childModulesOf(node: JSONObject): List<JSONObject> {
-            for (key in listOf("children", "childrenModuleList", "subModuleList", "childModules", "moduleList")) {
+            for (key in moduleKnownKeys) {
                 val arr = node.optJSONArray(key)
                 if (arr != null && arr.length() > 0) {
+                    val list = List(arr.length()) { arr.optJSONObject(it) }.filterNotNull()
+                    if (list.isNotEmpty()) return list
+                }
+            }
+            val keys = node.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key in skipChildKeys) continue
+                val arr = node.optJSONArray(key) ?: continue
+                if (arr.length() == 0) continue
+                val first = arr.optJSONObject(0) ?: continue
+                if (first.cleanOpt("nameZh").isEmpty()) continue
+                val looksLikeModule = (!first.has("gradeStr") && !first.has("termsContent")) ||
+                    moduleMarkerKeys.any { first.has(it) }
+                if (looksLikeModule) {
                     return List(arr.length()) { arr.optJSONObject(it) }.filterNotNull()
                 }
             }
             return emptyList()
         }
         fun coursesOf(node: JSONObject): List<JSONObject> {
-            val arr = node.optJSONArray("allCourseList") ?: node.optJSONArray("courseList") ?: return emptyList()
-            return List(arr.length()) { arr.optJSONObject(it) }.filterNotNull()
+            for (key in courseKnownKeys) {
+                val arr = node.optJSONArray(key) ?: continue
+                if (arr.length() > 0) {
+                    val list = List(arr.length()) { arr.optJSONObject(it) }.filterNotNull()
+                    if (list.isNotEmpty()) return list
+                }
+            }
+            return emptyList()
         }
 
         val items = mutableListOf<AcademicEntry>()
@@ -469,8 +500,14 @@ class AcademicClient(
                 val gradeStr = course.cleanOpt("gradeStr")
                 val termText = programTerm(course.cleanOpt("termsContent"))
                 val statusLabel = programStatusLabel(result)
-                val subtitle = if (subName.isNotEmpty() && subName != moduleName) {
-                    listOf(moduleName, subName, code).filter(String::isNotBlank).joinToString(" · ")
+                val effectiveSub = subName.ifBlank {
+                    listOf("subModuleName", "moduleName", "courseTypeName")
+                        .map { course.cleanOpt(it) }
+                        .firstOrNull { it.isNotEmpty() && it != moduleName }
+                        .orEmpty()
+                }
+                val subtitle = if (effectiveSub.isNotEmpty() && effectiveSub != moduleName) {
+                    listOf(moduleName, effectiveSub, code).filter(String::isNotBlank).joinToString(" · ")
                 } else {
                     listOf(moduleName, code).filter(String::isNotBlank).joinToString(" · ")
                 }

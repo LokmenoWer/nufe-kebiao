@@ -305,6 +305,40 @@ class AcademicClientHttpTest {
     }
 
     @Test
+    fun programDetectsSubModulesDuckTypedAndEmptyAllCourseListFallback() {
+        MockWebServer().use { server ->
+            server.start()
+            val client = AcademicClient(SchoolCookieJar(), "emulator-test", server.url("/"), allowed = { true })
+            server.enqueue(MockResponse().setBody("""
+                <script>var model = {
+                  "completionSummary": {"passedCredits": 2, "failedCredits": 10},
+                  "moduleList": [
+                    {
+                      "nameZh": "通识教育选修课",
+                      "requireCredits": 12,
+                      "passedCredits": 2,
+                      "failedCredits": 10,
+                      "customSubTree": [
+                        {
+                          "nameZh": "文明对话与国际视野",
+                          "allCourseList": [],
+                          "courseList": [
+                            {"id": 201, "nameZh": "从财政看世界", "code": "GE201", "credits": 2.0, "finalResultType": {"${'$'}name": "UNREPAIRED"}}
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                };</script>
+            """.trimIndent()))
+            val res = client.program()
+            assertEquals(1, res.groups.size)
+            assertEquals(1, res.groups[0].items.size)
+            assertEquals("通识教育选修课 · 文明对话与国际视野 · GE201", res.groups[0].items[0].subtitle)
+        }
+    }
+
+    @Test
     fun latestGradesFallsBackToMostRecentSemesterWithPublishedGrades() {
         val server = MockWebServer()
         server.start()

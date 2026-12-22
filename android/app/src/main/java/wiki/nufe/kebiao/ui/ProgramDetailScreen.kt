@@ -280,6 +280,7 @@ internal fun ProgramDetailContent(
                     group = group,
                     shownItems = shownItems,
                     expanded = isExpanded,
+                    forceExpandSub = forceExpand,
                     onToggle = {
                         haptic()
                         expandedMap[group.title] = !(expandedMap[group.title] == true)
@@ -468,6 +469,7 @@ private fun ProgramModuleCard(
     group: AcademicGroup,
     shownItems: List<AcademicEntry>,
     expanded: Boolean,
+    forceExpandSub: Boolean = false,
     onToggle: () -> Unit,
     onClickCourse: (AcademicEntry) -> Unit,
 ) {
@@ -598,40 +600,84 @@ private fun ProgramModuleCard(
                 } else {
                     val subGroups = shownItems.groupBy { subModuleNameOf(it, group.title) }
                     val hasSubModules = subGroups.keys.any { it.isNotEmpty() }
+                    val subExpandedMap = remember(group.title) { mutableStateMapOf<String, Boolean>() }
                     if (hasSubModules) {
                         subGroups.forEach { (subName, subItems) ->
-                            if (subName.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(TakingIndigo.copy(alpha = 0.8f)),
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        subName,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        "${subItems.size} 门",
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                                    )
+                            if (subName.isEmpty()) {
+                                subItems.forEach { entry ->
+                                    ProgramCourseRow(entry = entry, onClick = { onClickCourse(entry) })
                                 }
-                            }
-                            subItems.forEach { entry ->
-                                ProgramCourseRow(entry = entry, onClick = { onClickCourse(entry) })
+                            } else {
+                                val subOpen = forceExpandSub || (subExpandedMap[subName] == true)
+                                val subPassed = subItems.count { entryStatusCategory(it) == "passed" }
+                                val subChevron by animateFloatAsState(
+                                    targetValue = if (subOpen) 90f else 0f,
+                                    animationSpec = tween(160),
+                                    label = "sub-chevron",
+                                )
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.background.copy(alpha = 0.45f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                                ) {
+                                    Column {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    subExpandedMap[subName] = !subOpen
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (subPassed > 0) SuccessGreen else TakingIndigo.copy(alpha = 0.8f)),
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                subName,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                if (subPassed > 0) "已过 $subPassed / ${subItems.size} 门" else "${subItems.size} 门",
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_chevron_right),
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(14.dp).rotate(subChevron),
+                                            )
+                                        }
+                                        AnimatedVisibility(
+                                            visible = subOpen,
+                                            enter = expandVertically(tween(180)) + fadeIn(tween(140)),
+                                            exit = shrinkVertically(tween(150)) + fadeOut(tween(100)),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                subItems.forEach { entry ->
+                                                    ProgramCourseRow(entry = entry, onClick = { onClickCourse(entry) })
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     } else {
