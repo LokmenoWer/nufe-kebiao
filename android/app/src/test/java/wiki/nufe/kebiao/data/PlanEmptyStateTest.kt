@@ -98,6 +98,31 @@ class PlanEmptyStateTest {
     }
 
     @Test
+    fun cancelledFirstOrLastClassTakesPriorityOverRecomputedTermDates() {
+        val now = nowAt("2026-12-15", "18:00")
+        val today = Day(
+            now.date, 2, 15, emptyList(),
+            listOf(Cancelled("高数", "08:20", "10:00", "德经楼101", "#495057")),
+        )
+        val weeks = listOf(WeekBlock(15, "2026-12-14", listOf(today)))
+        val terms = listOf(Term("2026-12-16", "2027-01-17"), Term("2026-09-01", "2026-12-14"), null)
+        for (term in terms) {
+            val plan = buildTodayPlan(payload(today, weeks = weeks, term = term), now)
+            assertEquals(EmptyKind.ALL_CANCELLED, plan.emptyKind)
+            assertEquals("高数", plan.day?.cancelled?.single()?.name)
+        }
+    }
+
+    @Test
+    fun emptyTimetableWithoutTermDatesDoesNotImplyEndOfTerm() {
+        val now = nowAt("2026-12-15")
+        val today = Day(now.date, 2, 15, emptyList(), emptyList())
+        val weeks = listOf(WeekBlock(15, "2026-12-14", listOf(today)))
+        val plan = buildTodayPlan(payload(today, weeks = weeks, term = null), now)
+        assertEquals(EmptyKind.REST_WEEKDAY, plan.emptyKind)
+    }
+
+    @Test
     fun nearestClassWeekPrefersNextThenFallsBackToPrevious() {
         val emptyWeek = WeekBlock(1, "2026-09-07", listOf(Day("2026-09-07", 1, 1, emptyList(), emptyList())))
         val busyWeek = WeekBlock(2, "2026-09-14", listOf(Day("2026-09-14", 1, 2, listOf(lesson("高数")), emptyList())))

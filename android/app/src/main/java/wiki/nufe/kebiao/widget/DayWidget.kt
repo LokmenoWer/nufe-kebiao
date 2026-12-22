@@ -122,7 +122,9 @@ private fun DayContent(context: Context, data: WidgetData) {
     // 平板只把 1×1 当小号；1×2 / 2×2 用列表。手机沿用原来的宽度判断，避免改坏手机上正常的版面。
     val small = if (tablet) size.width < 220.dp && size.height < 220.dp else size.width < 200.dp
     val smallList = small && Repository(context).widgetSmallList
-    val tomorrowList = if (smallList && plan.slots.isEmpty() && !plan.showPreviewTitle) plan.preview else null
+    val tomorrowList = if (smallList && plan.slots.isEmpty() && !plan.showPreviewTitle &&
+        plan.emptyKind != EmptyKind.ALL_CANCELLED && plan.cancelled.isEmpty()
+    ) plan.preview else null
     val changed = plan.slots.any { it.lesson.changed } || plan.cancelled.isNotEmpty()
     val note = if (data.needsLogin) {
         Note(if (small) "App 内登录" else "在 App 重新登录", Tone.WARN)
@@ -143,7 +145,7 @@ private fun DayContent(context: Context, data: WidgetData) {
             Spacer(GlanceModifier.height(4.dp))
             when {
                 tomorrowList != null -> LessonList(context, tomorrowList.slots, tomorrowList.cancelled, null, size.height.value - PADDING.value * 2 - HEADER_H)
-                plan.slots.isEmpty() && small && !smallList -> SmallEmptyFocus(plan, snapshot.payload.nextExam)
+                plan.slots.isEmpty() && small -> SmallEmptyFocus(plan, snapshot.payload.nextExam)
                 plan.slots.isEmpty() -> EmptyState(context, plan, snapshot.payload.nextExam)
                 smallList -> LessonList(context, plan.slots, plan.cancelled, null, size.height.value - PADDING.value * 2 - HEADER_H)
                 small -> Focus(context, plan)
@@ -326,6 +328,7 @@ private fun ColumnScope.SmallEmptyFocus(plan: DayPlan, exam: Exam?) {
             plan.cancelled
         }
         when {
+            exam != null -> Label("考试 · ${exam.course}", size = 10.sp, bold = true, color = solid(WARN))
             todayCancelled.isNotEmpty() -> Label(
                 "今日停课 ${todayCancelled.size} 门",
                 size = 10.sp,
@@ -372,12 +375,51 @@ private data class SmallEmptyCopy(
     val accent: androidx.compose.ui.graphics.Color,
 )
 
+/** 扣除状态块、可选提示和预告标题，剩余高度放不下完整课程行时改用紧凑布局。 */
+internal fun emptyPreviewRows(height: Float, hasCancellation: Boolean, hasExam: Boolean): Int {
+    val banner = 50f
+    val previewHeader = 34f
+    val notices = (if (hasCancellation) 36f else 0f) + (if (hasExam) 48f else 0f)
+    val available = height - PADDING.value * 2 - HEADER_H - banner - previewHeader - notices
+    // Glance 的一个 Column 最多保留 10 个直接子元素。
+    return (available / ROW_H).toInt().coerceIn(0, 10)
+}
+
 /**
  * 中大号（4×2 / 4×4）无课态：先以柔和着色状态块说清场景（已下课 / 空堂 / 周末 / 停课 / 结课 / 假期），
  * 再用分隔线自然衔接下次上课预告（统一展示日期、门数与首节开课时间）。
  */
 @Composable
 private fun ColumnScope.EmptyState(context: Context, plan: DayPlan, exam: Exam?) {
+    val shownCancelled = if (plan.emptyKind == EmptyKind.ALL_CANCELLED) {
+        plan.day?.cancelled.orEmpty()
+    } else {
+        plan.cancelled
+    }
+    val preview = plan.preview
+    val first = preview?.slots?.firstOrNull()
+    val height = LocalSize.current.height.value
+    val count = emptyPreviewRows(height, shownCancelled.isNotEmpty(), exam != null)
+    if (count == 0 && (first != null || exam != null || shownCancelled.isNotEmpty())) {
+        // 矮卡片的标题栏已有今日状态，省掉重复的状态块，优先给停课、考试和下次上课留空间。
+        if (shownCancelled.isNotEmpty()) {
+            Label(cancelledText(shownCancelled), size = 10.sp, color = solid(WARN))
+        }
+        if (exam != null) {
+            Label("${exam.type} · ${exam.course} · ${exam.time}", size = 10.sp, bold = true, color = solid(WARN))
+            if (first == null) Label("${exam.campus} ${exam.room}", size = 10.sp)
+        }
+        if (preview != null && first != null) {
+            Label("${preview.title} · ${preview.slots.size} 门", size = 11.sp, bold = true, color = solid(ACCENT))
+            val lines = 1 + (if (shownCancelled.isNotEmpty()) 1 else 0) + (if (exam != null) 1 else 0)
+            if (height - PADDING.value * 2 - HEADER_H - lines * MORE_H >= 40f) {
+                LessonRow(context, first, null)
+            } else {
+                Label("${first.lesson.start} · ${first.lesson.name}", size = 11.sp, bold = true)
+            }
+        }
+        return
+    }
     val accent = when (plan.emptyKind) {
         EmptyKind.REST_WEEKDAY, EmptyKind.REST_WEEKEND, EmptyKind.HOLIDAY -> REST
         EmptyKind.ALL_CANCELLED, EmptyKind.STALE -> WARN
@@ -414,31 +456,24 @@ private fun ColumnScope.EmptyState(context: Context, plan: DayPlan, exam: Exam?)
             }
         }
     }
-    val shownCancelled = if (plan.emptyKind == EmptyKind.ALL_CANCELLED) {
-        plan.day?.cancelled.orEmpty()
-    } else {
-        plan.cancelled
-    }
     if (shownCancelled.isNotEmpty()) {
         Spacer(GlanceModifier.height(4.dp))
         Label(cancelledText(shownCancelled), size = 10.sp, color = solid(WARN), lines = 2)
     }
     if (exam != null) {
-        Spacer(GlanceModifier.height(6.dp))
-        WidgetDivider()
-        Spacer(GlanceModifier.height(4.dp))
-        Column(modifier = GlanceModifier.fillMaxWidth()) {
+        Column(modifier = GlanceModifier.fillMaxWidth().padding(top = 6.dp)) {
+            WidgetDivider()
+            Spacer(GlanceModifier.height(4.dp))
             Label("${exam.type} · ${exam.course}", size = 12.sp, bold = true, color = solid(WARN), lines = 1)
             Label("${exam.time} · ${exam.campus} ${exam.room}", size = 10.sp, color = GlanceTheme.colors.onSurfaceVariant, lines = 1)
         }
     }
-    val preview = plan.preview ?: return
-    val first = preview.slots.firstOrNull()?.lesson ?: return
+    if (preview == null || first == null) return
+    // 停课、考试、预告同时出现时也不能超过 Glance 的 10 个直接子元素上限。
     Spacer(GlanceModifier.height(6.dp))
     WidgetDivider()
-    Spacer(GlanceModifier.height(6.dp))
     Row(
-        modifier = GlanceModifier.fillMaxWidth(),
+        modifier = GlanceModifier.fillMaxWidth().padding(top = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Label(
@@ -448,18 +483,13 @@ private fun ColumnScope.EmptyState(context: Context, plan: DayPlan, exam: Exam?)
             color = GlanceTheme.colors.onSurfaceVariant,
             modifier = GlanceModifier.defaultWeight(),
         )
-        Label("首节 ${first.start}", size = 11.sp, bold = true, color = solid(ACCENT))
+        Label("首节 ${first.lesson.start}", size = 11.sp, bold = true, color = solid(ACCENT))
     }
-    Spacer(GlanceModifier.height(4.dp))
-    val size = LocalSize.current
-    val room = ((size.height.value - PADDING.value * 2 - HEADER_H - 76) / ROW_H).toInt()
-    val count = maxOf(1, room)
     Column(modifier = GlanceModifier.fillMaxWidth().clickable(openApp(context, "day"))) {
         for (slot in preview.slots.take(count)) {
-            LessonRow(context, slot, null)
-            Spacer(GlanceModifier.height(4.dp))
+            Column(modifier = GlanceModifier.fillMaxWidth().padding(top = 4.dp)) {
+                LessonRow(context, slot, null)
+            }
         }
-        val more = preview.slots.size - count
-        if (more > 0) Label("还有 $more 节", size = 11.sp, color = GlanceTheme.colors.onSurfaceVariant)
     }
 }

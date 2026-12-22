@@ -190,11 +190,19 @@ fun buildTodayPlan(payload: Payload, now: Now): DayPlan {
 
     val phase = termState(payload, now)
     val nextDay = nextClassDay(payload, now, tomorrow)
-    val hasWeeksCatalog = payload.weeks.isNotEmpty()
+    // 首次导入的空课表也有按日历生成的 weeks，不能仅凭它断言已经结课。
+    val hasWeeksCatalog = payload.term != null && payload.weeks.isNotEmpty()
     val allTermClassesDone = phase is TermPhase.After || (phase is TermPhase.During && today.week != null && hasWeeksCatalog && nextDay == null)
     val allCancelledToday = all.isEmpty() && today.cancelled.isNotEmpty()
 
     val (kind, headline, statusSummary, subtitle) = when {
+        // 学期首末日按剩余排课计算，首课或末课被取消时，今天可能已落在该范围之外。
+        allCancelledToday -> Quad(
+            EmptyKind.ALL_CANCELLED,
+            "今天课程已停课",
+            "今日停课",
+            "今天原定 ${today.cancelled.size} 门课已全部停课，注意调课安排",
+        )
         phase is TermPhase.Before -> Quad(
             EmptyKind.BEFORE_TERM,
             "距开学还有 ${phase.days} 天",
@@ -212,12 +220,6 @@ fun buildTodayPlan(payload: Payload, now: Now): DayPlan {
             "假期中",
             "假期中",
             if (nextDay != null) "好好享受假期，返校前记得留意课表" else "好好享受假期",
-        )
-        allCancelledToday -> Quad(
-            EmptyKind.ALL_CANCELLED,
-            "今天课程已停课",
-            "今日停课",
-            "今天原定 ${today.cancelled.size} 门课已全部停课，注意调课安排",
         )
         all.isNotEmpty() -> Quad(
             EmptyKind.FINISHED,
@@ -264,7 +266,7 @@ fun buildTodayPlan(payload: Payload, now: Now): DayPlan {
         normalDay ->
             base.copy(
                 tomorrowHint = if (all.isEmpty() || allTermClassesDone) null else "明天没课，好好休息吧!",
-                preview = nextClassDay(payload, now, null)?.let { previewOf(it, now) },
+                preview = nextDay?.let { previewOf(it, now) },
             )
         // 假期 / 开学前 / 结课：若后面有排课则给"下次上课"预告。
         else -> base.copy(preview = nextDay?.let { previewOf(it, now) })
