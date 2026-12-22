@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -1120,7 +1121,7 @@ internal fun CourseSelectionScreen(
                 } else if (plan.mode == "multiple") {
                     "将按 1–${plan.lessons.size} 志愿顺序尝试，达到本批次限选 ${plan.limitCount ?: plan.targetCount} 门即完成；已选中的志愿会保留。"
                 } else {
-                    "将从第一志愿“${plan.lessons.firstOrNull()?.name ?: "未设置"}”开始直接提交；未选中时按顺序尝试后续志愿。"
+                    "将从第一志愿“${plan.lessons.firstOrNull()?.displayTitle ?: "未设置"}”开始直接提交；未选中时按顺序尝试后续志愿。"
                 })
             },
             confirmButton = {
@@ -1319,13 +1320,18 @@ private fun PriorityChoicesList(
                             androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
                         } else null,
                     ) {
+                        val dark = isSystemInDarkTheme()
+                        val onlineAccent = if (dark) Color(0xFF38BDF8) else Color(0xFF0EA5E9)
+                        val rankColor = if (lesson.isOnlineCourse) onlineAccent else MaterialTheme.colorScheme.primary
+                        val timeText = lesson.time.ifEmpty { if (lesson.isOnlineCourse) "网络授课" else "时间待定" }
+                        val teacherText = lesson.teachers.joinToString("、")
                         Row(
                             Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Surface(
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                contentColor = MaterialTheme.colorScheme.primary,
+                                color = rankColor.copy(alpha = 0.12f),
+                                contentColor = rankColor,
                                 shape = RoundedCornerShape(50),
                             ) {
                                 Text(
@@ -1337,15 +1343,23 @@ private fun PriorityChoicesList(
                             }
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        lesson.displayTitle,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Tag(
+                                        if (lesson.isOnlineCourse) "网课" else "线下",
+                                        if (lesson.isOnlineCourse) onlineAccent else SuccessGreen,
+                                    )
+                                }
                                 Text(
-                                    lesson.displayTitle,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    lesson.time,
+                                    if (teacherText.isNotEmpty()) "$teacherText · $timeText" else timeText,
                                     fontSize = 10.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -1440,7 +1454,7 @@ private fun PriorityChoicesList(
         AlertDialog(
             onDismissRequest = { confirmDeleteId = null },
             title = { Text("确认删除") },
-            text = { Text("确认将“${lesson?.name ?: "该志愿"}”从志愿列表中移除吗？") },
+            text = { Text("确认将“${lesson?.displayTitle ?: "该志愿"}”从志愿列表中移除吗？") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDeleteId = null
