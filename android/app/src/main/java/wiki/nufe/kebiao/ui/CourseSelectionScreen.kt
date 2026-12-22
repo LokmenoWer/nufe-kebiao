@@ -157,7 +157,9 @@ internal fun CourseSelectionScreen(
     val hosted = queries.hosted(context)
     val repo = remember { Repository(context) }
     val epoch = remember { repo.accountEpoch }
-    val initialOverview = remember { queries.cachedOverview()?.takeIf { it.hosted == hosted } }
+    val initialOverview = remember {
+        (CourseSelectionClient.cachedOverviewAny ?: queries.cachedOverview())?.takeIf { it.hosted == hosted }
+    }
     // 缓存只用于首帧显示目标批次。网页端可能已修改计划，编辑前必须重新读取总览。
     val initialMatchTurn = remember { initialOverview?.turns?.firstOrNull { it.id == initialTurnId } }
     var pendingTurnId by remember { mutableStateOf(initialTurnId) }
@@ -238,7 +240,7 @@ internal fun CourseSelectionScreen(
     fun setPlans(fresh: List<SelectionPlan>) {
         if (repo.accountEpoch != epoch) return
         plans = fresh
-        CourseSelectionClient.updatePlans(repo, epoch, fresh)
+        CourseSelectionClient.updatePlansAndPersist(context, repo, epoch, fresh)
     }
 
     suspend fun loadPlans() {
@@ -276,8 +278,28 @@ internal fun CourseSelectionScreen(
     fun loadCatalog(turn: SelectionTurn, scopeKey: String? = null) {
         catalogJob?.cancel()
         catalogJob = scope.launch {
+            val memCached = CourseSelectionClient.cachedCatalog(turn, scopeKey)
+            if (memCached != null && catalog == null) {
+                catalog = memCached
+                activeScope = memCached.activeScope.ifBlank { scopeKey }
+                val merged = knownLessons.toMutableMap()
+                memCached.lessons.forEach { merged[it.id] = it }
+                knownLessons = merged
+            }
             catalogLoading = true
             error = null
+            if (memCached == null && catalog == null) {
+                val diskCached = withContext(Dispatchers.IO) {
+                    CourseSelectionClient.loadDiskCatalog(context, epoch, turn, scopeKey)
+                }
+                if (diskCached != null && repo.accountEpoch == epoch && selectedTurn == turn && catalog == null) {
+                    catalog = diskCached
+                    activeScope = diskCached.activeScope.ifBlank { scopeKey }
+                    val merged = knownLessons.toMutableMap()
+                    diskCached.lessons.forEach { merged[it.id] = it }
+                    knownLessons = merged
+                }
+            }
             try {
                 val loaded = withContext(Dispatchers.IO) {
                     queries.lessons(context, epoch, turn, canPlan, scopeKey)
@@ -385,13 +407,26 @@ internal fun CourseSelectionScreen(
         }
     }
 
+    LaunchedEffect(hosted) {
+        CourseSelectionClient.version.collect {
+            val latest = CourseSelectionClient.cachedOverviewAny?.takeIf { it.hosted == hosted } ?: return@collect
+            if (repo.accountEpoch != epoch || overviewLoading) return@collect
+            turns = latest.turns
+            plans = latest.plans
+            serverOverview = latest.hosted
+            hasLoaded = true
+            overviewReady = true
+        }
+    }
     LaunchedEffect(hosted, refreshPulse) {
         if (!hasLoaded && refreshPulse == 0) {
             val disk = withContext(Dispatchers.IO) { CourseSelectionClient.loadDiskOverview(context, epoch) }
-            if (disk != null && repo.accountEpoch == epoch) {
+            if (disk != null && repo.accountEpoch == epoch && disk.hosted == hosted) {
                 turns = disk.turns
                 plans = disk.plans
+                serverOverview = disk.hosted
                 hasLoaded = true
+                overviewReady = true
             }
         }
         loadOverview()

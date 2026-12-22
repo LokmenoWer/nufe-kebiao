@@ -216,7 +216,7 @@ internal fun AcademicHubOverview(
     val epoch = remember { repo.accountEpoch }
     val hosted = Hosting.state(context).hosted
     var selectionOverview by remember(hosted) {
-        mutableStateOf(CourseSelectionClient.cachedOverview?.takeIf { it.hosted == hosted })
+        mutableStateOf(CourseSelectionClient.cachedOverviewAny?.takeIf { it.hosted == hosted })
     }
     var selectionLoading by remember { mutableStateOf(false) }
     var selectionRefreshNonce by remember { mutableIntStateOf(0) }
@@ -299,6 +299,12 @@ internal fun AcademicHubOverview(
         refreshHub(force = false)
     }
 
+    LaunchedEffect(hosted) {
+        CourseSelectionClient.version.collect {
+            val latest = CourseSelectionClient.cachedOverviewAny?.takeIf { it.hosted == hosted } ?: return@collect
+            if (repo.accountEpoch == epoch) selectionOverview = latest
+        }
+    }
     LaunchedEffect(hosted, selectionRefreshNonce) {
         if (selectionRefreshNonce == 0 && selectionOverview == null) {
             val disk = withContext(Dispatchers.IO) { CourseSelectionClient.loadDiskOverview(context, epoch) }

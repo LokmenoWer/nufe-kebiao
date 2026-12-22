@@ -332,17 +332,29 @@ class CourseSelectionModelsTest {
         }
     }
 
-    @Test fun serverTurnsWithNullableTimesRoundTripWithoutCachingPlans() {
+    @Test fun serverOverviewRoundTripsPlansForHostedAndOmitsForLocal() {
         val overview = CourseSelectionClient.parseOverview(JSONObject("""
             {"turns":[{"id":7,"student_id":41,"name":"选课","start_at":null,"end_at":null}],
-             "plans":[{"id":12,"turn_id":7,"status":"scheduled","lessons":[{"id":33}]}]}
+             "plans":[{"id":12,"turn_id":7,"status":"scheduled","mode":"race",
+                       "pending_lesson_ids":[33],"lessons":[{"id":33,"course_name":"逻辑学导论"}]}]}
         """))
         val ts = 10_000_000L
         val payload = CourseSelectionClient.diskPayload(overview, ts)
-        assertFalse(payload.has("plans"))
         assertTrue(overview.hosted)
-        assertFalse(CourseSelectionClient.parseOverview(payload).hosted)
-        assertEquals(overview.turns, CourseSelectionClient.parseOverview(payload).turns)
+        assertTrue(payload.has("plans"))
+        val restored = CourseSelectionClient.parseOverview(payload)
+        assertTrue(restored.hosted)
+        assertEquals(overview.turns, restored.turns)
+        assertEquals(1, restored.plans.size)
+        assertEquals("race", restored.plans.single().mode)
+        assertEquals(listOf(33), restored.plans.single().pendingLessonIds)
+        assertEquals("逻辑学导论", restored.plans.single().lessons.single().courseName)
+
+        val localOverview = overview.copy(hosted = false, plans = emptyList())
+        val localPayload = CourseSelectionClient.diskPayload(localOverview, ts)
+        assertFalse(localPayload.has("plans"))
+        assertFalse(CourseSelectionClient.parseOverview(localPayload).hosted)
+
         assertEquals(0.0, overview.turns.single().startAt, 0.0)
         assertTrue(CourseSelectionClient.isFresh(ts, ts + 179_999))
         assertFalse(CourseSelectionClient.isFresh(ts, ts + 180_000))
@@ -356,6 +368,31 @@ class CourseSelectionModelsTest {
         raw.remove("limit_count_known")
         assertEquals("限选 1 门", SelectionTurn.parse(raw).limitLabel)
         assertEquals("限选门数未知", LocalCourseSelectionClient.parseLocalTurn(raw, 41)!!.limitLabel)
+    }
+
+    @Test fun catalogToJsonRoundTripsLessonsTabsAndMeta() {
+        val turn = SelectionTurn(7, 41, "选课", 100.0, 300.0, "", emptyList(), 1)
+        val original = SelectionCatalog(
+            turn = turn,
+            lessons = listOf(
+                SelectionLesson(
+                    id = 55, code = "C55", name = "全校", courseName = "逻辑学导论",
+                    teachers = listOf("通识网络课11"), time = "1~11周 星期三 11~13节",
+                    campus = "仙林校区", limitCount = 62, selectedCount = 12, selected = true,
+                ),
+            ),
+            total = 1,
+            truncated = true,
+            tabs = listOf(SelectionTab("public", "公选")),
+            activeScope = "public",
+        )
+        val json = CourseSelectionClient.catalogToJson(original, 10_000_000L)
+        val restored = CourseSelectionClient.parseCatalog(turn, json)
+        assertEquals(original.activeScope, restored.activeScope)
+        assertEquals(original.total, restored.total)
+        assertEquals(original.truncated, restored.truncated)
+        assertEquals(original.tabs, restored.tabs)
+        assertEquals(original.lessons, restored.lessons)
     }
 
     @Test fun savedPlansPollAtOpeningAndProtectExistingMonitorOrOtherStudent() {
