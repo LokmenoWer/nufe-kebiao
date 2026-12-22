@@ -17,6 +17,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1338,13 +1339,17 @@ private fun SelectionHeroCard(
     onClickTurn: (Int) -> Unit,
 ) {
     val nowSec = System.currentTimeMillis() / 1000.0
-    val hasFailureOnly = openTurns.isEmpty() && plans.isNotEmpty() && plans.all { it.status == "failed" }
-    val badgeColor = if (hasFailureOnly) WarmOrange else SuccessGreen
-    val badgeText = when {
-        plans.any { it.status in setOf("running", "monitoring") } -> "执行中"
-        plans.isNotEmpty() -> "${plans.size} 个计划"
-        openTurns.isNotEmpty() -> "${openTurns.size} 个批次开放"
-        else -> "进行中"
+    val dark = isSystemInDarkTheme()
+    val indigoAccent = if (dark) Color(0xFF6C8CFF) else Color(0xFF4B63E0)
+    val planTurnIds = plans.map { it.turnId }.toSet()
+    val unscheduledCount = openTurns.count { it.id !in planTurnIds }
+    val (badgeText, badgeColor) = when {
+        plans.any { it.status in setOf("running", "monitoring") } -> "执行中" to indigoAccent
+        unscheduledCount > 0 -> "$unscheduledCount 个待选" to SuccessGreen
+        plans.any { it.status == "failed" } -> "待重试" to WarmOrange
+        plans.isNotEmpty() && plans.all { it.status == "success" } -> "✓ 已选上" to SuccessGreen
+        plans.isNotEmpty() -> "已预约" to indigoAccent
+        else -> "进行中" to SuccessGreen
     }
     SectionCard {
         Row(
@@ -1372,14 +1377,30 @@ private fun SelectionHeroCard(
             )
         }
         Spacer(Modifier.height(10.dp))
-        val planTurnIds = plans.map { it.turnId }.toSet()
         val rows = buildList {
             plans.forEach { add(it to null) }
             openTurns.filter { it.id !in planTurnIds }.forEach { add(null to it) }
         }.take(2)
         rows.forEachIndexed { idx, (plan, turn) ->
             if (idx > 0) Spacer(Modifier.height(8.dp))
-            val accent = if (plan?.status == "failed") WarmOrange else SuccessGreen
+            val inProgress = if (plan != null) {
+                plan.startAt > 0.0 && nowSec >= plan.startAt && (plan.endAt <= 0.0 || nowSec <= plan.endAt)
+            } else if (turn != null) {
+                turn.startAt > 0.0 && nowSec >= turn.startAt && (turn.endAt <= 0.0 || nowSec <= turn.endAt)
+            } else false
+            val needsAttention = plan != null && (plan.status == "failed" || (inProgress && plan.status == "scheduled"))
+            val accent = when {
+                plan == null -> SuccessGreen
+                needsAttention -> WarmOrange
+                plan.status == "success" -> SuccessGreen
+                else -> indigoAccent
+            }
+            val rowBg = when {
+                plan == null -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                needsAttention -> WarmOrange.copy(alpha = 0.08f)
+                plan.status == "success" -> SuccessGreen.copy(alpha = 0.08f)
+                else -> indigoAccent.copy(alpha = 0.07f)
+            }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1389,7 +1410,7 @@ private fun SelectionHeroCard(
                         onClickTurn(targetId)
                     },
                 shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                color = rowBg,
             ) {
                 Row(
                     modifier = Modifier
@@ -1407,7 +1428,6 @@ private fun SelectionHeroCard(
                     )
                     Spacer(Modifier.width(10.dp))
                     if (plan != null) {
-                        val inProgress = plan.startAt > 0.0 && nowSec >= plan.startAt && (plan.endAt <= 0.0 || nowSec <= plan.endAt)
                         val firstLesson = plan.lessons.firstOrNull()?.displayTitle?.takeIf { it.isNotBlank() }
                         Column(Modifier.weight(1f)) {
                             Text(
@@ -1420,8 +1440,10 @@ private fun SelectionHeroCard(
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 when {
-                                    inProgress && plan.status == "scheduled" -> "进行中 · 可立即提交"
-                                    firstLesson != null -> "第一志愿：$firstLesson"
+                                    needsAttention && inProgress && plan.status == "scheduled" ->
+                                        "进行中 · 已设 ${plan.lessons.size} 志愿，可立即提交"
+                                    firstLesson != null ->
+                                        "已设 ${plan.lessons.size} 志愿 · 首选：$firstLesson"
                                     else -> formatCompactTurnTime(plan.startAt, plan.endAt, "", nowSec)
                                 },
                                 fontSize = 12.sp,
@@ -1431,21 +1453,16 @@ private fun SelectionHeroCard(
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            when {
-                                plan.status == "running" -> "抢课中"
-                                plan.status == "monitoring" -> "监控中"
-                                plan.status == "success" -> "已成功"
-                                plan.status == "failed" -> "待重试"
-                                inProgress && plan.status == "scheduled" -> "待提交"
-                                else -> "待执行"
-                            },
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (plan.status == "failed" || (inProgress && plan.status == "scheduled")) WarmOrange else SuccessGreen,
-                        )
+                        val statusLabel = when {
+                            plan.status == "running" -> "● 抢课中"
+                            plan.status == "monitoring" -> "● 监控中"
+                            plan.status == "success" -> "✓ 已选上"
+                            plan.status == "failed" -> "待重试"
+                            inProgress && plan.status == "scheduled" -> "待提交"
+                            else -> "✓ 待执行"
+                        }
+                        Tag(statusLabel, accent)
                     } else if (turn != null) {
-                        val inProgress = turn.startAt > 0.0 && nowSec >= turn.startAt && (turn.endAt <= 0.0 || nowSec <= turn.endAt)
                         val compact = formatCompactTurnTime(turn.startAt, turn.endAt, turn.startText, nowSec)
                         Column(Modifier.weight(1f)) {
                             Text(
@@ -1465,12 +1482,18 @@ private fun SelectionHeroCard(
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            if (inProgress) "立即选课" else "去设志愿",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = SuccessGreen,
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = SuccessGreen.copy(alpha = 0.14f),
+                        ) {
+                            Text(
+                                if (inProgress) "立即选课" else "去设志愿",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SuccessGreen,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
                     }
                 }
             }
