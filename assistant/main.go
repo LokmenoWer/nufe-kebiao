@@ -25,10 +25,10 @@ import (
 	"time"
 )
 
-const version = "1.5.0"
+const version = "1.6.0"
 const resultPolls = 8
 
-var assistantFeatures = []string{"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync", "race"}
+var assistantFeatures = []string{"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync", "race", "parallel_first"}
 
 var errAuthentication = errors.New("学校登录态已失效，请在网页重新登录后下载新配对包")
 
@@ -343,7 +343,9 @@ func (w *Worker) run(ctx context.Context) {
 	for {
 		for active < w.config.Workers && ctx.Err() == nil {
 			var claim Claim
+			sent := time.Now()
 			err := w.rpc("claim", map[string]any{"features": assistantFeatures}, &claim)
+			received := time.Now()
 			if err != nil {
 				w.log.Printf("领取计划失败：%v", err)
 				time.Sleep(time.Second)
@@ -362,6 +364,7 @@ func (w *Worker) run(ctx context.Context) {
 			}
 			active++
 			plan := claim.Plan
+			plan.alignSchedule(claim.ServerTime, sent, received)
 			school, err := w.newSchool(claim)
 			if err != nil {
 				w.log.Printf("计划 %d 初始化失败：%v", plan.ID, err)
@@ -543,7 +546,14 @@ func (s *School) pacedRequest(req *http.Request, enrollment bool) (int, []byte, 
 }
 
 func (s *School) sendReserved(req *http.Request) (int, []byte, error) {
-	response, err := s.client.Do(req)
+	client := s.client
+	if req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/add-request") {
+		// Never replay an enrollment POST at a redirect target, including 307/308.
+		one := *client
+		one.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &one
+	}
+	response, err := client.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -632,7 +642,7 @@ func (s *School) apiWith(method, path string, payload any, send schoolSender) (j
 	if status == 401 || status == 403 {
 		return nil, errAuthentication
 	}
-	if status >= 400 {
+	if status >= 300 {
 		return nil, &schoolError{status: status, message: fmt.Sprintf("学校选课接口返回 %d：%s", status, responseMessage(body))}
 	}
 	var envelope map[string]json.RawMessage
@@ -939,12 +949,20 @@ func (s *School) result(requestID string) (map[string]any, error) {
 }
 
 func (s *School) resultOperation(requestID, operation string) (map[string]any, error) {
+	return s.queryResult(requestID, operation, nil)
+}
+
+func (s *School) queryResult(requestID, operation string, first schoolSender) (map[string]any, error) {
 	send := s.request
 	if operation == "add" {
 		send = s.enrollmentRequest
 	}
 	for attempt := 0; attempt < resultPolls; attempt++ {
-		result, err := s.pollResult(requestID, operation, send)
+		poll := send
+		if attempt == 0 && first != nil {
+			poll = first
+		}
+		result, err := s.pollResult(requestID, operation, poll)
 		if err != nil || result != nil {
 			return result, err
 		}
@@ -1180,13 +1198,19 @@ func (s *School) recoveryLesson() *Lesson {
 
 // Overlap event delivery with the school POST and registration with its
 // result GET. Join before clearing pending state or finishing the plan.
-func (s *School) submitAndPoll(lesson *Lesson) (string, map[string]any, error) {
+func (s *School) submitAndPoll(ctx context.Context, lesson *Lesson, initial bool) (string, map[string]any, error) {
 	started := make(chan struct{})
 	go func() {
 		defer close(started)
 		s.event(&lesson.ID, "submit", "started", "提交选课请求", "")
 	}()
-	id, err := s.submit(lesson)
+	submit := s.enrollmentRequest
+	var poll schoolSender
+	if initial {
+		submit = s.firstRequest(ctx, nil)
+		poll = submit
+	}
+	id, err := s.submitWith(lesson, submit)
 	if err != nil {
 		<-started
 		return "", nil, err
@@ -1200,7 +1224,7 @@ func (s *School) submitAndPoll(lesson *Lesson) (string, map[string]any, error) {
 		<-started
 		s.event(&lesson.ID, "submit", "accepted", "学校已受理，等待处理结果", id)
 	}()
-	result, err := s.result(id)
+	result, err := s.queryResult(id, "add", poll)
 	<-reported
 	return id, result, err
 }
@@ -1359,6 +1383,7 @@ func (s *School) run(ctx context.Context) {
 			}
 		}
 		lessons := s.activeLessons(selected)
+		initial := plan.firstPass()
 		requestID := plan.PendingRequestID
 		if plan.PendingLessonID != nil && requestID != "" {
 			for index := range lessons {
@@ -1394,7 +1419,7 @@ func (s *School) run(ctx context.Context) {
 				var result map[string]any
 				var err error
 				if currentID == "" {
-					currentID, result, err = s.submitAndPoll(lesson)
+					currentID, result, err = s.submitAndPoll(ctx, lesson, initial && attempt == 0)
 				} else {
 					result, err = s.result(currentID)
 				}

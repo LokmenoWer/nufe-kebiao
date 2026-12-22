@@ -8,7 +8,7 @@ import { CHOICE_LIMIT, pendingLessonIds, planPollDelay, reorderChoiceIds, select
 import type { Me, SelectionLesson, SelectionPlan, SelectionTab, SelectionTurn } from "../types";
 
 const MODE_LABELS = { single: "单门模式", race: "并行抢一门", multiple: "多门模式" };
-const RACE_RULE = "按志愿顺序提交，不等上一项出结果，后面的课也可能先选中。确认选中一门后停止新提交。";
+const RACE_RULE = "本地助手 1.6.0 起，首轮按列表顺序对每个志愿提交一次，不等回复，请求可能全部送达。服务器和 1.5.0 版助手分批并行提交。确认选中后不再追加请求。";
 const PLAN_STATUS: Record<string, [string, string]> = {
   scheduled: ["等待选课开放", "scheduled"], running: ["正在抢课", "running"], monitoring: ["等待第一志愿空位", "running"],
   success: ["选课成功", "success"], failed: ["需要处理", "failed"], cancelled: ["已取消", "cancelled"],
@@ -38,7 +38,7 @@ function fallbackCopyText(text: string): boolean {
 
 function raceNotice(limit?: number) {
   const prefix = limit && limit > 1 ? `本批次限选 ${limit} 门` : "若批次允许多选";
-  return `${prefix}，已提交的其他志愿也可能选中，系统不会自动退课。`;
+  return `学校受理顺序可能与志愿顺序不同。${prefix}，可能选中多门，系统不会自动退课。`;
 }
 
 function checkingRaceResult(plan: SelectionPlan) {
@@ -271,7 +271,7 @@ export function Selection({ me, onOpenVpn }: { me: Me; onOpenVpn: () => void }) 
   const save = async () => {
     if (!planBody || locked || saving) return;
     if (mode === "race" && !await confirm({
-      title: `并行抢这 ${chosen.length} 个志愿中的一门？`,
+      title: `并行提交这 ${chosen.length} 个志愿？`,
       message: RACE_RULE + raceNotice(currentTurn?.limit_count),
       confirmText: "保存并行计划",
     })) return;
@@ -288,7 +288,7 @@ export function Selection({ me, onOpenVpn }: { me: Me; onOpenVpn: () => void }) 
   const runPlan = async (plan: SelectionPlan) => {
     const checking = checkingRaceResult(plan);
     const message = checking ? "已有志愿选中，只核对已发出的其他请求，不再提交新志愿。"
-      : plan.mode === "race" ? RACE_RULE + raceNotice(plan.limit_count)
+      : plan.mode === "race" ? "服务器将按列表分批并行提交，确认选中一门后停止新提交。" + raceNotice(plan.limit_count)
       : plan.mode === "multiple" ? `将按志愿顺序尝试未选中的课程，达到本批次限选 ${plan.limit_count || plan.target_count || "?"} 门即完成。`
       : "将按志愿顺序尝试，直到选课成功或批次结束。";
     if (!await confirm({ title: checking ? "继续核对选课结果？" : "开始抢课？", message, confirmText: checking ? "继续核对" : "开始抢课" })) return;
@@ -459,7 +459,12 @@ function Assistant() {
     return () => { mounted.current = false; };
   }, [load]);
   const online = Boolean(status?.last_seen_at && Date.now() / 1000 - status.last_seen_at < 45);
-  const outdated = online && !["multiple", "preference_limit", "seat_swap", "race"].every((feature) => (status.features || []).includes(feature));
+  const features: string[] = status?.features || [];
+  const outdated = online && !["multiple", "preference_limit", "seat_swap", "race"].every((feature) => features.includes(feature));
+  const raceSupport = !online ? "" : !features.includes("race")
+    ? "当前版本不支持并行抢一门，服务器将代为执行。下载新版可在本机并行抢课。"
+    : features.includes("parallel_first") ? "支持首轮并行提交全部志愿"
+    : "当前助手支持分批并行。下载 1.6.0 版助手，首轮可并行提交全部志愿。";
   const download = async () => {
     setDownloading(true);
     try {
@@ -501,7 +506,7 @@ function Assistant() {
   const statusDetail = [
     status?.last_seen_at ? `最近在线 ${T.formatDateTime(status.last_seen_at)}` : "下载个人配对包，解压并运行即可开始",
     status?.synced_at ? `已同步 ${T.formatDateTime(status.synced_at)}` : "",
-    online && !status.features?.includes("race") ? "当前版本不支持并行抢一门，服务器将代为执行。下载新版可在本机并行抢课。" : "",
+    raceSupport,
   ].filter(Boolean).join(" · ");
   return <div className="assistant-layout"><section className="assistant-hero"><div className="assistant-illustration"><Laptop /><span><Zap /></span><i /><i /></div><span className="eyebrow">本地助手</span><h2>在自己的电脑上运行抢课</h2><p>本地助手使用你的电脑网络访问学校系统，适合需要通过校园网或学校 VPN 选课的情况。下载的配对文件仅供本人使用。</p><div className="assistant-features"><span><ShieldCheck /> 使用本人网络</span><span><RefreshCw /> 断线后继续</span><span><ListChecks /> 查看选课记录</span></div></section><section className="assistant-setup"><div className="assistant-status"><span className={online && !outdated ? "online" : ""} /><div><strong>{outdated ? "助手需要更新" : online ? "本地助手运行中" : status?.enabled ? "已配对，当前离线" : "尚未配对本地助手"}</strong><p>{statusDetail}</p></div></div><label className="field"><span>选择操作系统</span><select className="select" value={platform} onChange={(e) => setPlatform(e.target.value)}><option value="windows-amd64">Windows 64 位</option><option value="macos-arm64">macOS · Apple 芯片</option><option value="macos-amd64">macOS · Intel</option><option value="linux-amd64">Linux · x86_64</option><option value="linux-arm64">Linux · ARM64</option></select></label><button className="button primary full" disabled={downloading || loading} onClick={download}>{downloading ? <Spinner /> : <Download />}{downloading ? "正在生成配对包…" : "下载本地助手"}</button>{status?.enabled && <button className="button secondary full" disabled={syncing || loading} onClick={() => void syncAssistant()}>{syncing ? <Spinner /> : <RefreshCw />}{syncing ? "正在通知本地助手…" : "立即同步抢课方案"}</button>}<p className="form-hint">运行中按 r + 回车，或点上方按钮即可主动刷新方案，无需重启助手。配置文件包含你的账号凭证，请勿分享。</p>{status?.enabled && <button className="button ghost full" onClick={async () => { if (!await confirm({ title: "解绑本地助手？", message: "已下载的配置将立即失效。", confirmText: "解绑", danger: true })) return; try { await api.post("api/course-selection/assistant/revoke"); await load(); toast("本地助手已解绑", "success"); } catch (err) { toast((err as Error).message, "error"); } }}>解绑当前助手</button>}</section></div>;
 }

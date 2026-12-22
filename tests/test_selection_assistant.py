@@ -121,8 +121,10 @@ def test_assistant_ws_race_round_trip(uid, helper_client, monkeypatch):
             assert reply["id"] == rpc_id and reply["status"] == 200
             return reply["body"]
 
-        assert rpc(1, "sync", features=["race"])["ok"]
-        assert rpc(2, "claim", features=["race"])["plan"]["id"] == plan_id
+        features = sorted(sa.PLAN_FEATURES)
+        assert rpc(1, "sync", features=features)["ok"]
+        assert rpc(2, "claim", features=features)["plan"]["id"] == plan_id
+        assert "parallel_first" in sa.status(uid)["features"]
         assert rpc(3, "heartbeat", plan_id=plan_id)["ok"]
         request = {"plan_id": plan_id, "lesson_id": 2, "request_id": "r2"}
         assert rpc(4, "pending", **request)["ok"]

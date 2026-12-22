@@ -15,7 +15,7 @@ from .selection import store
 
 TOKEN_PREFIX = "nsa_"  # noqa: S105 - token format prefix, not a secret
 TOKEN_RE = re.compile(r"nsa_[A-Za-z0-9_-]{40,50}")
-PLAN_FEATURES = {"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync", "race"}
+PLAN_FEATURES = {"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync", "race", "parallel_first"}
 PLATFORMS = {
     "windows-amd64": ("selection-helper-windows-amd64.exe", "selection-helper.exe"),
     "macos-arm64": ("selection-helper-macos-arm64", "selection-helper"),
@@ -31,7 +31,7 @@ README = """南财课表本地抢课助手
 4. 程序运行期间会持续领取并执行你的抢课计划，按 r + 回车可随时主动刷新方案（也可在网页端点击“立即同步抢课方案”），无需重启。关闭窗口即可停止。
 5. 普通计划停止后由服务器接管；自动退备选并抢第一志愿需重新运行本助手。达到限选门数或批次结束后可删除本目录。
 6. 只有你在网页明确授权后，助手才会在检测到第一志愿空位时退掉备选；未抢到会自动恢复备选，恢复失败会立即报错。
-7. 并行抢一门会按志愿顺序发起请求，确认选中后停止新提交。已发出的请求仍可能成功，请核对结果。此模式不会自动退课。
+7. 并行抢一门首轮会按列表发起所有志愿，每个志愿提交一次。学校可能同时选中多门，请核对结果。此模式不会自动退课。
 
 注意：配置包含个人访问令牌，不要分享或上传。每次下载新配对包都会作废旧令牌。
 本助手使用本机网络直连学校；如果学校仅允许内网访问，请连接学校 VPN 后再运行。

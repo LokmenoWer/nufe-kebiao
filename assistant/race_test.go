@@ -28,7 +28,6 @@ func mockRace(t *testing.T, handler http.HandlerFunc, onRPC func(raceRPC)) *Scho
 	t.Helper()
 	school := httptest.NewServer(handler)
 	t.Cleanup(school.Close)
-	school.Client().Timeout = 2 * time.Second
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var call raceRPC
 		if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
@@ -47,7 +46,13 @@ func mockRace(t *testing.T, handler http.HandlerFunc, onRPC func(raceRPC)) *Scho
 	for id := 1; id <= 5; id++ {
 		plan.Lessons = append(plan.Lessons, Lesson{ID: id, Name: fmt.Sprint(id), Request: map[string]any{"lessonAssoc": id}})
 	}
-	return &School{worker: worker, plan: plan, base: school.URL, client: school.Client(), authToken: "jwt"}
+	s, err := worker.newSchool(Claim{Plan: plan, APIBase: school.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.client.Timeout = 2 * time.Second
+	s.authToken = "jwt"
+	return s
 }
 
 func raceLessonID(t *testing.T, r *http.Request) int {
@@ -64,7 +69,7 @@ func raceLessonID(t *testing.T, r *http.Request) int {
 	return 0
 }
 
-func TestRaceOpensInOrderAndDrainsOutstandingSubmissions(t *testing.T) {
+func TestRaceLegacyQueueDrainsOutstandingSubmissions(t *testing.T) {
 	var mu sync.Mutex
 	var submitted, successes, pending, cleared []int
 	var last raceRPC
@@ -124,6 +129,7 @@ func TestRaceOpensInOrderAndDrainsOutstandingSubmissions(t *testing.T) {
 	s.run(context.Background())
 	mu.Lock()
 	defer mu.Unlock()
+	slices.Sort(submitted)
 	slices.Sort(pending)
 	if !slices.Equal(submitted, []int{1, 2, 3}) || !slices.Equal(pending, []int{1, 2, 3}) ||
 		!slices.Equal(cleared, []int{3}) || !slices.Equal(successes, []int{2, 1}) || last.Outcome != "race_done" || last.Uncertain {
@@ -161,6 +167,7 @@ func TestRaceLostAcknowledgmentReconcilesOtherWinOnce(t *testing.T) {
 		}
 	})
 	s.plan.Lessons = s.plan.Lessons[:2]
+	s.plan.StartAt = float64(time.Now().Unix())
 	s.plan.LimitCount = testLimit(2)
 	s.run(context.Background())
 	mu.Lock()
@@ -415,5 +422,109 @@ func TestRaceSchoolCooldownStopsQueuedApplications(t *testing.T) {
 	s.run(context.Background())
 	if submissions.Load() != 1 || s.worker.activeHTTP != 0 {
 		t.Fatalf("requests=%d active=%d", submissions.Load(), s.worker.activeHTTP)
+	}
+}
+
+func TestRaceFirstRoundDoesNotReplayRedirectedApplications(t *testing.T) {
+	for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			var posts atomic.Int32
+			s := mockRace(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/add-request":
+					posts.Add(1)
+					http.Redirect(w, r, "/unexpected-replay", status)
+				default:
+					t.Errorf("unexpected redirected request: %s %s", r.Method, r.URL)
+				}
+			}, func(raceRPC) {})
+			s.plan.StartAt = float64(time.Now().Unix())
+			s.plan.Lessons = s.plan.Lessons[:2]
+			s.run(context.Background())
+			if posts.Load() != 2 {
+				t.Fatalf("expected one submission per lesson, got %d", posts.Load())
+			}
+		})
+	}
+}
+
+func TestRaceFirstRoundRejectsInvalidChoicesBeforeDispatch(t *testing.T) {
+	for _, kind := range []string{"duplicate", "mismatch", "too few", "too many"} {
+		t.Run(kind, func(t *testing.T) {
+			var failed atomic.Bool
+			s := mockRace(t, func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("sent invalid plan to school: %s", r.URL)
+			}, func(call raceRPC) {
+				if call.Outcome == "failed" {
+					failed.Store(true)
+				}
+			})
+			s.plan.StartAt = float64(time.Now().Unix())
+			switch kind {
+			case "duplicate":
+				s.plan.Lessons[1] = s.plan.Lessons[0]
+			case "mismatch":
+				s.plan.Lessons[1].Request["lessonAssoc"] = 1
+			case "too few":
+				s.plan.Lessons = s.plan.Lessons[:1]
+			case "too many":
+				for id := 6; id <= 11; id++ {
+					s.plan.Lessons = append(s.plan.Lessons, Lesson{ID: id, Request: map[string]any{"lessonAssoc": id}})
+				}
+			}
+			s.run(context.Background())
+			if !failed.Load() {
+				t.Fatal("invalid plan was not rejected")
+			}
+		})
+	}
+}
+
+func TestRaceFirstRoundHonorsExistingEnrollmentAndPending(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending=%t", pending), func(t *testing.T) {
+			var polls atomic.Int32
+			s := mockRace(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/selected-lessons/2/1":
+					_, _ = io.WriteString(w, `{"data":[{"id":2}]}`)
+				case "/add-drop-response/1/r1":
+					polls.Add(1)
+					_, _ = io.WriteString(w, `{"data":{"success":false}}`)
+				default:
+					t.Errorf("unexpected request after success: %s", r.URL)
+				}
+			}, func(raceRPC) {})
+			s.plan.StartAt = float64(time.Now().Unix())
+			if pending {
+				s.plan.PendingRequests = map[int]string{1: "r1"}
+			} else {
+				s.plan.SelectedLessonIDs = []int{2}
+			}
+			s.run(context.Background())
+			if (pending && polls.Load() != 1) || (!pending && polls.Load() != 0) {
+				t.Fatalf("pending=%t polls=%d", pending, polls.Load())
+			}
+		})
+	}
+}
+
+func TestRaceFirstRoundPreflightStopsWhenTurnFull(t *testing.T) {
+	var full atomic.Bool
+	s := mockRace(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/selected-lessons/2/1" {
+			t.Errorf("unexpected request after confirmed full turn: %s", r.URL)
+		}
+		_, _ = io.WriteString(w, `{"data":[{"id":999}]}`)
+	}, func(call raceRPC) {
+		if call.Outcome == "race_done" {
+			full.Store(call.TurnFull)
+		}
+	})
+	s.plan.StartAt = float64(time.Now().Add(600*time.Millisecond).UnixNano()) / 1e9
+	s.plan.LimitCount = testLimit(1)
+	s.run(context.Background())
+	if !full.Load() {
+		t.Fatal("failed to stop when preflight showed a full turn")
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,50 @@ import (
 )
 
 func testLimit(value int) *int { return &value }
+
+type observeDispatch func(*http.Request) (*http.Response, error)
+
+func (f observeDispatch) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestInitialRoundEntersTransportInPreferenceOrder(t *testing.T) {
+	s := mockRace(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			fmt.Fprintf(w, `{"data":"r%d"}`, raceLessonID(t, r))
+			return
+		}
+		_, _ = io.WriteString(w, `{"data":{"success":false}}`)
+	}, func(raceRPC) {})
+	s.plan.StartAt = float64(time.Now().Unix())
+	s.plan.Lessons = []Lesson{s.plan.Lessons[3], s.plan.Lessons[4], s.plan.Lessons[1], s.plan.Lessons[0]}
+	var mu sync.Mutex
+	var sent []int
+	transport := s.client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	s.client.Transport = observeDispatch(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost {
+			copyReq := r.Clone(r.Context())
+			body, err := r.GetBody()
+			if err != nil {
+				return nil, err
+			}
+			copyReq.Body = body
+			defer body.Close()
+			id := raceLessonID(t, copyReq)
+			mu.Lock()
+			sent = append(sent, id)
+			mu.Unlock()
+		}
+		return transport.RoundTrip(r)
+	})
+	s.run(context.Background())
+	if !slices.Equal(sent, []int{4, 5, 2, 1}) {
+		t.Fatalf("requests entered the transport out of order: %v", sent)
+	}
+}
 
 func TestMessageAndResultParsing(t *testing.T) {
 	value := map[string]any{"errorMessage": map[string]any{"textZh": "教学班人数已满"}}
