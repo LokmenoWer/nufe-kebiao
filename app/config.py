@@ -4,6 +4,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -23,6 +24,12 @@ def _sync_dotenv(values: dict[str, str | None]) -> None:
     """把 .env 同步进环境：新增、修改的写入，从 .env 删掉的键也要移除（否则删配置要重启才生效）。"""
     global _dotenv_loaded
     wanted = {k: v for k, v in values.items() if k not in _initial_env and v is not None}
+    if "SCHOOL_NODE_HOST" in globals() and any(
+        k.startswith("SCHOOL_NODE_") and os.environ.get(k) != wanted.get(k)
+        for k in _dotenv_loaded | wanted.keys()
+    ):
+        # 运行中的 SSH 子进程可能还连着旧主机，不能把新令牌或新计划交给它。
+        raise RuntimeError("教务节点配置有变，请重启服务")
     for k in _dotenv_loaded - wanted.keys():
         os.environ.pop(k, None)
     os.environ.update(wanted)
@@ -123,6 +130,32 @@ SESSION_DAYS_LONG = _int("SESSION_DAYS_LONG", 180, minimum=1)
 SESSION_DAYS_SHORT = _int("SESSION_DAYS_SHORT", 7, minimum=1)
 
 SCHEDULER_ENABLED = _bool("SCHEDULER_ENABLED", True)
+
+# 节点只接受 SSH 本地转发。仅主站持有专用转发私钥，节点有独立 APP_SECRET_KEY。
+SCHOOL_NODE_HOST = os.getenv("SCHOOL_NODE_HOST", "").strip()
+SCHOOL_NODE_TOKEN = os.getenv("SCHOOL_NODE_TOKEN", "").strip()
+SCHOOL_NODE_PLANS = _bool("SCHOOL_NODE_PLANS", False)
+SCHOOL_NODE_WORKER = _bool("SCHOOL_NODE_WORKER", False)
+SCHOOL_NODE_SSH_KEY = os.getenv("SCHOOL_NODE_SSH_KEY", "")
+SCHOOL_NODE_HOST_KEY = os.getenv("SCHOOL_NODE_HOST_KEY", "").strip()
+SCHOOL_NODE_PROXY = "socks5h://127.0.0.1:18972" if SCHOOL_NODE_HOST else ""
+if SCHOOL_NODE_WORKER and (SCHOOL_NODE_HOST or SCHOOL_NODE_PLANS):
+    raise RuntimeError("节点不能同时作为主站")
+if SCHOOL_NODE_PLANS and not SCHOOL_NODE_HOST:
+    raise RuntimeError("开启节点计划前请先设置 SCHOOL_NODE_HOST")
+if (SCHOOL_NODE_WORKER or SCHOOL_NODE_HOST) and (
+    len(SCHOOL_NODE_TOKEN) < 32 or not SCHOOL_NODE_TOKEN.isascii() or not SCHOOL_NODE_TOKEN.isalnum()
+):
+    raise RuntimeError("SCHOOL_NODE_TOKEN 必须为至少 32 位随机英文字母或数字")
+if SCHOOL_NODE_HOST:
+    ipaddress.IPv4Address(SCHOOL_NODE_HOST)
+    try:
+        if not base64.b64decode(SCHOOL_NODE_SSH_KEY, validate=True).startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----"):
+            raise ValueError
+        if len(base64.b64decode(SCHOOL_NODE_HOST_KEY, validate=True)) != 51:
+            raise ValueError
+    except ValueError:
+        raise RuntimeError("请检查节点转发私钥和固定的 ED25519 主机公钥") from None
 REFRESH_MAX_FAILS = _int("REFRESH_MAX_FAILS", 3, minimum=1)
 # 后台刷新每秒最多花掉多少次对学校的请求（全站硬上限是 3 次/秒）。
 # 学校出错 / 变慢时调度器会自动减半，恢复后逐步加回这个值。

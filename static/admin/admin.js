@@ -356,12 +356,16 @@ function buildSchedule() {
     const sc = s.scheduler;
     const threads = Object.entries(sc.alive).map(([k, a]) => `${k} ${a ? "运行中" : "已停止"}`).join(" · ") || "未启动";
     const lt = sc.last_tick;
+    const node = sc.node;
+    const link = node?.connected ? `已连接 · 往返 ${node.rtt_ms} ms` : "等待重连";
     replace(summary, kv(
       ["后台刷新", sc.enabled ? threads : "已在配置中关闭（SCHEDULER_ENABLED=false）"],
+      ["教务出口", node?.enabled ? `节点 · ${link}` : "主站直连"],
+      ["节点计划", node?.plans ? `待回收 · 抢课 ${node.selection} 项 · 刷新 ${node.refresh} 项` : "未开启"],
       ["预算", `${sc.budget_rps} 次/秒（上限 ${sc.max_rps}）· 令牌 ${sc.tokens} · 每 ${sc.tick_seconds} 秒一轮`],
       ["学校健康", sc.upstream_cooldown > 0 ? `暂停中，还剩 ${sc.upstream_cooldown} 秒`
         : sc.upstream_penalty > 0 ? `额外间隔 ${sc.upstream_penalty} 秒` : "正常"],
-      ["上一轮", lt ? `${fmtTime(lt.at)}：到期 ${lt.due} 人，刷新 ${lt.refreshed} 人，保活 ${lt.kept_alive ?? 0} 人` : "还没跑过"],
+      ["上一轮", lt ? `${fmtTime(lt.at)} 到期 ${lt.due} 人，刷新 ${lt.refreshed} 人，下发 ${lt.planned ?? 0} 项，保活 ${lt.kept_alive ?? 0} 人` : "还没跑过"],
       ["当前排队", `${s.due} 人`]));
     v.data = s;
     renderScheduleList();

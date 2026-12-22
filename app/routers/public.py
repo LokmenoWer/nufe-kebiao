@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .. import android_releases, config
+from .. import android_releases, config, node_client
 from ..core.state import preserve_value
 
 router = APIRouter()
@@ -106,4 +106,7 @@ def android_apk(tag: str) -> FileResponse:
 @router.get("/health")
 @router.get("/healthz")
 def healthz() -> JSONResponse:
-    return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+    health = {"ok": True}
+    if config.SCHOOL_NODE_HOST:
+        health["school_node_connected"] = node_client.connected()
+    return JSONResponse(health, headers={"Cache-Control": "no-store"})

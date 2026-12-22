@@ -127,7 +127,11 @@ def package(uid: int, platform: str) -> bytes:
 
 
 def _running_plan(uid: int, plan_id: int):
-    row = db.connect().execute("SELECT * FROM selection_plans WHERE id=? AND user_id=?", (plan_id, uid)).fetchone()
+    row = db.connect().execute(
+        """SELECT * FROM selection_plans WHERE id=? AND user_id=? AND NOT EXISTS
+           (SELECT 1 FROM node_dispatch WHERE kind='selection' AND plan_id=selection_plans.id)""",
+        (plan_id, uid),
+    ).fetchone()
     if not row or row["status"] != "running":
         raise cs.SelectionError("计划已由其他执行器接管或已经结束", 409)
     return row
@@ -199,6 +203,7 @@ def claim(uid: int, features: list[str] | None = None) -> dict:
     _ack_sync(uid, sync_seq)
     rows = db.connect().execute("""SELECT * FROM selection_plans WHERE user_id=? AND status IN ('scheduled','monitoring')
                                 AND start_at<=? AND end_at>=? AND (next_attempt_at IS NULL OR next_attempt_at<=?)
+                                AND NOT EXISTS (SELECT 1 FROM node_dispatch WHERE kind='selection' AND plan_id=selection_plans.id)
                                 ORDER BY start_at,id LIMIT 20""", (uid, now + cs.PREPARE_SECONDS, now, now)).fetchall()
     row = None
     payload = None

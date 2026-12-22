@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from . import crypto, db, jwxt, service, vpn
+from . import config, crypto, db, jwxt, node_selection, service, vpn
 from .core.state import preserve, preserve_value
 from .polite import PoliteSession, dump_cookies, load_cookies
 from .selection import race, store
@@ -217,6 +217,8 @@ def _token(uid: int, session: PoliteSession) -> tuple[PoliteSession, str]:
         pass
     if service._renew_with_tgc(session, uid):
         return session, entry_token(session)
+    if config.SCHOOL_NODE_WORKER:
+        raise SelectionError("学校登录态已失效，请重新登录后再试", 401)
     try:
         result = service.refresh_user(uid, "scheduled", session=session if vpn.vpn_session(session) else None)
     except service.Busy:
@@ -708,7 +710,7 @@ def save_plan(
 
 def _upsert_plan(uid: int, student_id: int, turn_id: int, semester_id: int, turn: dict[str, Any], payload: dict[str, Any]) -> None:
     now = db.now()
-    with db.tx() as c:
+    with node_selection.edit(uid, turn_id=turn_id) as c:
         existing = c.execute("SELECT id,status,pending_request_id FROM selection_plans WHERE user_id=? AND turn_id=?", (uid, turn_id)).fetchone()
         if existing and existing["status"] in ("running", "monitoring"):
             raise SelectionError("计划正在执行或监控中，不能修改", 409)
@@ -734,7 +736,7 @@ def _upsert_plan(uid: int, student_id: int, turn_id: int, semester_id: int, turn
 
 
 def cancel_plan(uid: int, plan_id: int) -> None:
-    with db.tx() as c:
+    with node_selection.edit(uid, plan_id=plan_id) as c:
         changed = c.execute(
             """UPDATE selection_plans SET status='cancelled',updated_at=?,finished_at=COALESCE(finished_at,?)
                WHERE id=? AND user_id=? AND status IN ('scheduled','failed','cancelled','monitoring','success')
@@ -750,11 +752,13 @@ def cancel_plan(uid: int, plan_id: int) -> None:
 
 def _claim(plan_id: int, uid: int | None, manual: bool, assistant: bool = False,
            *, expected_payload: bytes | None = None) -> sqlite3.Row | None:
-    now = db.now()
     allowed = ("scheduled", "failed", "monitoring") if assistant else ("scheduled", "failed")
-    with db.tx() as c:
+    with node_selection.dispatch_lock, db.tx() as c:
+        now = db.now()
         row = c.execute("SELECT * FROM selection_plans WHERE id=?", (plan_id,)).fetchone()
         if not row or (uid is not None and row["user_id"] != uid) or row["status"] not in allowed:
+            return None
+        if node_selection.delegated(c, plan_id):
             return None
         if expected_payload is not None and row["payload_json"] != expected_payload:
             return None
@@ -767,6 +771,9 @@ def _claim(plan_id: int, uid: int | None, manual: bool, assistant: bool = False,
         if not manual and (row["start_at"] > now + PREPARE_SECONDS or row["end_at"] < now):
             return None
         if not manual and row["next_attempt_at"] is not None and row["next_attempt_at"] > now:
+            return None
+        # 新保存的计划可能已经到点，不能在节点调度器的两次扫描之间被主站抢先执行。
+        if config.SCHOOL_NODE_PLANS and not (assistant or manual) and node_selection.reserve(c, plan_id, now):
             return None
         sql = (
             "UPDATE selection_plans SET status='running',attempts=attempts+1,started_at=?,updated_at=?,finished_at=NULL,next_attempt_at=NULL "
@@ -1104,6 +1111,9 @@ def _succeed(row: sqlite3.Row, session: PoliteSession, lesson: dict[str, Any], r
     if status == "running":
         return status
     uid = row["user_id"]
+    # 节点临时账号只处理选课，主站收取结果后统一刷新课表。
+    if config.SCHOOL_NODE_WORKER:
+        return status
     try:
         service.refresh_user(uid, "scheduled", row["semester_id"], session=session if vpn.vpn_session(session) else None)
         if vpn.vpn_session(session):
@@ -1577,14 +1587,17 @@ def _run_lesson_queue(
 def _close_expired_plans(now: float) -> None:
     # 批次可能在两次调度之间结束。仅收尾，不向学校发请求。
     rows = db.connect().execute(
-        """SELECT * FROM selection_plans WHERE end_at<=? AND (status='scheduled'
+        """SELECT * FROM selection_plans WHERE end_at<=? AND NOT EXISTS
+           (SELECT 1 FROM node_dispatch WHERE kind='selection' AND plan_id=selection_plans.id)
+           AND (status='scheduled'
            OR (status='failed' AND id IN (SELECT plan_id FROM selection_race_pending)))""", (now,)
     ).fetchall()
     for row in rows:
         with db.tx() as c:
             changed = c.execute(
                 """UPDATE selection_plans SET status='running',started_at=?
-                   WHERE id=? AND status IN ('scheduled','failed') AND end_at<=?""",
+                   WHERE id=? AND status IN ('scheduled','failed') AND end_at<=? AND NOT EXISTS
+                   (SELECT 1 FROM node_dispatch WHERE kind='selection' AND plan_id=selection_plans.id)""",
                 (now, row["id"], now),
             ).rowcount
         if changed:
@@ -1599,11 +1612,21 @@ def _close_expired_plans(now: float) -> None:
 
 def run_due() -> int:
     now = db.now()
-    stale_rows = db.connect().execute("SELECT * FROM selection_plans WHERE status='running' AND started_at<?", (now - 300,)).fetchall()
+    stale_rows = db.connect().execute(
+        """SELECT * FROM selection_plans WHERE status='running' AND started_at<? AND NOT EXISTS
+           (SELECT 1 FROM node_dispatch WHERE kind='selection' AND plan_id=selection_plans.id)""",
+        (now - 300,),
+    ).fetchall()
     for stale in stale_rows:
+        if stale["id"] in _inflight:
+            continue
         status = "monitoring" if _monitoring(stale) else "scheduled"
         with db.tx() as c:
-            c.execute("UPDATE selection_plans SET status=? WHERE id=? AND status='running'", (status, stale["id"]))
+            c.execute(
+                """UPDATE selection_plans SET status=? WHERE id=? AND status='running' AND started_at=? AND NOT EXISTS
+                   (SELECT 1 FROM node_dispatch WHERE kind='selection' AND plan_id=selection_plans.id)""",
+                (status, stale["id"], stale["started_at"]),
+            )
     if stale_rows:
         log.warning("recovered %s stale selection plans", len(stale_rows))
     _close_expired_plans(now)
@@ -1611,6 +1634,7 @@ def run_due() -> int:
         """SELECT p.*,u.selection_assistant_last_seen,u.selection_assistant_features
            FROM selection_plans p JOIN users u ON u.id=p.user_id
            WHERE p.status='scheduled' AND p.start_at<=? AND p.end_at>=?
+           AND NOT EXISTS (SELECT 1 FROM node_dispatch WHERE kind='selection' AND plan_id=p.id)
            AND (p.next_attempt_at IS NULL OR p.next_attempt_at<=?)
            ORDER BY p.start_at,p.id LIMIT 100""",
         (now + PREPARE_SECONDS, now, now),

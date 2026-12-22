@@ -151,6 +151,23 @@ deploy/deploy.sh
 
 > 订阅链接与小组件链接中的 token 即为访问凭证。应用已对自身 uvicorn 访问日志中的 `/ics/`、`/widget/`、`/mobile/` 路径做 `<redacted>` 脱敏；若反向代理、CDN 或云厂商日志仍会记录完整 URL，请自行对上述路径配置脱敏或忽略记录。
 
+### 教务出口与节点计划
+
+不填 `SCHOOL_NODE_HOST` 时沿用主站直连。设置出口后，主站通过 SSH 的 SOCKS5h 转发教务和统一认证的 HTTPS 请求，域名解析也在节点完成。临时断线时隧道自动重连，不会静默切换出口。用户开启的学校 VPN、手机代抓和本地选课助手保留原来的独立线路。
+
+打开 `SCHOOL_NODE_PLANS=true` 后，主站按预算提前最多 5 分钟下发抢课和课表刷新任务。节点把任务存到独立的 SQLite 库，按自己的时钟执行。已下发的抢课计划在开放前 20 秒准备，按原规则提交、查询和退避。节点与转发请求共用限速。刷新任务超过预定时间 5 分钟仍未开始就作废，交回主站重新排期。手动刷新和即时查询仍由主站发起。
+
+主站按任务号取回进度和结果。写库成功才确认清除，节点对未确认结果最多保留 24 小时。主站失联期间只有已经下发的计划能运行。改志愿、取消或清除托管会话时，主站需先确认节点已停止相应任务。未确认的选课请求不会因为主站超时而重新下发。结果过期时请在学校系统核对。
+
+**部署**（主站与节点各运行一个进程，保持两台主机时间同步）
+
+1. 在主站私有目录生成独立转发密钥，使用 `ssh-keygen -q -t ed25519 -N '' -f bridge`。只把 `bridge.pub` 复制到节点的临时发布目录，私钥留在主站。
+2. 节点需要 Ubuntu、OpenSSH Server、Python 3.10+、`python3-venv`、`rsync`、`openssl` 和 `curl`。把与主站同版本的 `app/`、`semesters.json`、`deploy/{install-node.sh,kebiao-node.service,requirements-frozen.txt}` 放进临时目录，不要复制主站的配置或数据库。在目录内执行 `sudo env MAIN_IP=主站公网IPv4 bash deploy/install-node.sh`。更新时可省略公钥文件，脚本保留现有密钥和数据。
+3. 节点仅需允许主站访问 SSH。专用转发账号限制来源和目的地址，节点服务只监听 `127.0.0.1:18971`。核对节点 ED25519 主机指纹，将 `/etc/ssh/ssh_host_ed25519_key.pub` 的第二列写入主站的 `SCHOOL_NODE_HOST_KEY`。通过可信通道将节点 `/opt/nufe-kebiao-node/.env` 中的 `SCHOOL_NODE_TOKEN` 写入主站配置。节点使用独立的 `APP_SECRET_KEY`，不接收主站密钥或学校密码。任务会携带学校会话 Cookie，节点和主站都需要妥善保护。
+4. 在主站受保护的 `.env` 填入节点 IPv4 `SCHOOL_NODE_HOST`、私钥文件的单行 Base64 `SCHOOL_NODE_SSH_KEY` 和计划开关 `SCHOOL_NODE_PLANS`。私钥与令牌不要写入 Git、日志或部署参数。主站需安装 OpenSSH 客户端并预留本机端口 18972。重启 `kebiao` 后，检查 `/healthz` 的 `school_node_connected` 和管理后台刷新排期中的连接状态、待回收任务数。
+
+**停用与排错**　先关闭计划开关并重启，保留节点连接直至待回收任务清零，再移除出口配置并重启。更换地址、密钥或令牌也要重启服务。节点用 `systemctl status kebiao-node` 和 `journalctl -u kebiao-node` 检查。断线时不要清空任一端的任务表，也不要把同一计划交给第二个执行器。
+
 ## 登录链路说明
 
 1. `GET /student/for-std/course-table`：未登录时**先落到教务系统自身的 `/student/login`**，不会直接跳转 CAS。

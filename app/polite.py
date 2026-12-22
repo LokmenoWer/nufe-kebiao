@@ -7,7 +7,7 @@
 - 429 / 503 带 Retry-After：全站暂停到指定时间（上限 10 分钟）；不带则暂停 30 秒；
 - 5xx / 超时 / 连接失败：在最小间隔上再加一段惩罚间隔，连续出错翻倍（上限 60 秒），正常响应后逐步减半。
 暂停期间后台刷新直接让路；交互请求最多等 INTERACTIVE_MAX_WAIT 秒，再久就报“学校繁忙”。
-（进程内的锁只对单进程有效，所以服务必须只跑 1 个 worker。）
+主站和出口节点各只跑 1 个 worker。启用节点计划后，主站每一跳还须借用节点进程的同一组名额。
 """
 from __future__ import annotations
 
@@ -15,15 +15,20 @@ import contextvars
 import math
 import os
 import random
+import secrets
 import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import CancelledError
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from copy import copy
+from urllib.parse import urlsplit
 
 import requests
 from requests.adapters import HTTPAdapter
+from requests.utils import select_proxy
+
+from . import config
 
 USER_AGENT = os.getenv(
     "UPSTREAM_USER_AGENT",
@@ -85,6 +90,7 @@ _role: contextvars.ContextVar[str] = (
 )
 _interactive_waiters: int = globals().get("_interactive_waiters", 0)
 _waiters_lock: threading.Lock = globals().get("_waiters_lock") or threading.Lock()
+_rpc_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar("rpc_deadline", default=None)
 
 
 class UpstreamYield(Exception):
@@ -173,6 +179,42 @@ def interactive_waiting() -> bool:
         return _interactive_waiters > 0
 
 
+@contextmanager
+def _interactive_request():
+    global _interactive_waiters
+    with _waiters_lock:
+        _interactive_waiters += 1
+    try:
+        yield
+    finally:
+        with _waiters_lock:
+            _interactive_waiters -= 1
+
+
+def _remaining() -> float | None:
+    deadline = _rpc_deadline.get()
+    return None if deadline is None else max(0.0, deadline - time.monotonic())
+
+
+@contextmanager
+def _acquired(lock):
+    """RPC 断线后不再无限排队。节点本地任务沿用正常阻塞行为。"""
+    wait = _remaining()
+    if not (lock.acquire() if wait is None else lock.acquire(timeout=wait)):
+        raise UpstreamCooldown(1)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _sleep_until(target: float) -> None:
+    if (deadline := _rpc_deadline.get()) is not None and target > deadline:
+        raise UpstreamCooldown(max(1, math.ceil(target - time.monotonic())))
+    if (remaining := target - time.monotonic()) > 0:
+        time.sleep(remaining)
+
+
 def selection_opening(start_at: float | None) -> bool:
     return start_at is not None and 0 <= time.time() - start_at < OPENING_SECONDS
 
@@ -180,7 +222,7 @@ def selection_opening(start_at: float | None) -> bool:
 def _pace(interactive: bool, selection: bool = False, start_at: float | None = None) -> None:
     global _last_request_at, _selection_last_request_at
     lock = _selection_pace_lock if selection else _pace_lock
-    with lock:  # 持锁等待：所有线程的请求按发起时刻严格排队
+    with _acquired(lock):  # 持锁等待：所有线程的请求按发起时刻严格排队
         with _health_lock:
             penalty, resume_at = _penalty, _cooldown_until
         # 排队期间别人可能刚撞上 429：不能持锁陪睡到暂停结束
@@ -194,15 +236,14 @@ def _pace(interactive: bool, selection: bool = False, start_at: float | None = N
             while True:
                 interval = OPENING_MIN_INTERVAL if selection_opening(start_at) else normal
                 target = max(_selection_last_request_at + interval + min(penalty, 1.0), resume_at)
-                remaining = target - time.monotonic()
-                if remaining <= 0:
+                if target <= time.monotonic():
                     break
-                time.sleep(remaining)
+                _sleep_until(target)
             _selection_last_request_at = time.monotonic()
             return
         target = max(_last_request_at + MIN_INTERVAL + penalty + random.uniform(0, JITTER), resume_at)
-        while (remaining := target - time.monotonic()) > 0:
-            time.sleep(remaining)
+        while target > time.monotonic():
+            _sleep_until(target)
         _last_request_at = time.monotonic()
 
 
@@ -216,7 +257,8 @@ def _selection_slot(start_at: float | None, interactive: bool):
 
     while True:
         with _selection_slots:
-            _selection_slots.wait_for(available)
+            if not _selection_slots.wait_for(available, timeout=_remaining()):
+                raise UpstreamCooldown(1)
         _pace(interactive, True, start_at)
         with _selection_slots:
             # 等速度配额时可能刚好跨过 5 秒边界。
@@ -231,36 +273,144 @@ def _selection_slot(start_at: float | None, interactive: bool):
             _selection_slots.notify_all()
 
 
+@contextmanager
+def _request_slot(selection: bool, start_at: float | None, interactive: bool):
+    with _selection_slot(start_at, interactive) if selection else _acquired(_slots):
+        if not interactive and interactive_waiting():
+            raise UpstreamYield()
+        if not selection:
+            _pace(interactive)
+        # 限流排队期间可能出现新一轮暂停。
+        if (pause := cooldown_remaining()) > 0:
+            if not interactive:
+                raise UpstreamYield()
+            raise UpstreamCooldown(math.ceil(pause))
+        yield
+
+
+# 每张票对应一个已取得的本地名额。主站未能回报时，由计时器归还；两条路径只结算一次。
+_LEASE_TTL = max(90.0, 3 * TIMEOUT)
+_lease_lock: threading.Lock = globals().get("_lease_lock") or threading.Lock()
+_leases: dict[str, tuple[ExitStack, threading.Timer]] = globals().get("_leases", {})
+
+
+def remote_acquire(data: dict) -> dict:
+    """供节点的内部 RPC 调用，和自主计划共用并发数、发起间隔、交互优先级和退避。"""
+    ticket, interactive = data["ticket"], data["interactive"]
+    start_at = data.get("start_at")
+    if not isinstance(ticket, str) or len(ticket) != 32 or not all(c in "0123456789abcdef" for c in ticket):
+        raise ValueError("invalid ticket")
+    if not isinstance(interactive, bool) or not isinstance(data["selection"], bool):
+        raise ValueError("invalid request type")
+    if start_at is not None and (not isinstance(start_at, int | float) or not math.isfinite(start_at)):
+        raise ValueError("invalid start time")
+    deadline = _rpc_deadline.set(time.monotonic() + INTERACTIVE_MAX_WAIT)
+    try:
+        with ExitStack() as stack:
+            if interactive:
+                stack.enter_context(_interactive_request())
+            stack.enter_context(_request_slot(data["selection"], start_at, interactive))
+            timer = threading.Timer(_LEASE_TTL, remote_release, args=({"ticket": ticket},))
+            timer.daemon = True
+            with _lease_lock:
+                if ticket in _leases:
+                    raise ValueError("duplicate ticket")
+                timer.start()
+                _leases[ticket] = stack.pop_all(), timer
+            return {"granted": True}
+    except UpstreamCooldown as exc:
+        return {"granted": False, "retry_after": exc.retry_after}
+    except UpstreamYield:
+        return {"granted": False, "retry_after": max(1, math.ceil(cooldown_remaining()))}
+    finally:
+        _rpc_deadline.reset(deadline)
+
+
+def remote_release(data: dict) -> dict:
+    """不接收请求的 URL、凭据或响应正文。失联时按一次连接失败计入退避。"""
+    with _lease_lock:
+        lease = _leases.pop(data["ticket"], None)
+    if lease is None:
+        return {"released": False}
+    stack, timer = lease
+    timer.cancel()
+    with stack:
+        status, retry_after = data.get("status"), data.get("retry_after")
+        if data.get("sent", True):
+            _record(status if isinstance(status, int) else None, retry_after if isinstance(retry_after, str) else None)
+    return {"released": True}
+
+
+@contextmanager
+def _node_slot(selection: bool, start_at: float | None, interactive: bool):
+    from . import node_client  # noqa: PLC0415 - 仅主站启用节点计划时需要 RPC
+    ticket = secrets.token_hex(16)
+    grant = node_client.call("acquire", {
+        "ticket": ticket, "selection": selection, "start_at": start_at, "interactive": interactive,
+    }, timeout=INTERACTIVE_MAX_WAIT + 2)
+    if grant.get("granted") is not True:
+        if not interactive:
+            raise UpstreamYield()
+        raise UpstreamCooldown(grant.get("retry_after") or 1)
+    report = {"ticket": ticket, "status": None, "retry_after": None, "sent": False}
+    try:
+        yield report
+    finally:
+        # 已完成的选课 POST 绝不能因反馈断线被误判失败并重发。失联时由节点超时回收。
+        with suppress(requests.RequestException):
+            node_client.call("release", report, timeout=2)
+
+
+_SCHOOL_HOSTS = frozenset({"jwxt.nufe.edu.cn", "authserver.nufe.edu.cn"})
+
+
 class _PoliteAdapter(HTTPAdapter):
     """单跳网络请求：占名额、排队限速、记录健康度。每跳结束即释放名额。"""
 
-    def __init__(self, *args, selection: bool = False, can_submit: Callable[[], bool] | None = None, **kwargs):
+    def __init__(self, *args, selection: bool = False, can_submit: Callable[[], bool] | None = None,
+                 node_proxy: str = "", **kwargs):
         super().__init__(*args, **kwargs)
+        self.node_proxy = node_proxy
         self.selection = selection
         self.can_submit = can_submit
         self.start_at: float | None = None
+
+    def _via_node(self, url: str, kwargs: dict) -> bool:
+        """仅修改本跳的参数。VPN 或调用方显式指定的代理优先，手机中继使用独立适配器。"""
+        if not self.node_proxy or select_proxy(url, kwargs.get("proxies")):
+            return False
+        target = urlsplit(url)
+        if target.hostname not in _SCHOOL_HOSTS:
+            return False
+        if target.scheme != "https" or target.port not in (None, 443):
+            raise requests.ConnectionError("教务节点只允许 HTTPS 443")
+        kwargs["proxies"] = {"https": self.node_proxy}
+        return True
 
     def send(self, request: requests.PreparedRequest, *args, **kwargs) -> requests.Response:
         interactive = _role.get() != "background"
         path = request.path_url.partition("?")[0]
         opening_api = path.endswith("/add-request") or "/add-drop-response/" in path or "/selected-lessons/" in path
-        slots = _selection_slot(self.start_at if opening_api else None, interactive) if self.selection else _slots
-        with slots:
-            # 拿到名额后再看一眼：等待期间可能来了交互请求
+        start_at = self.start_at if opening_api else None
+        shared = self._via_node(request.url or "", kwargs) and config.SCHOOL_NODE_PLANS
+        remote = _node_slot(self.selection, start_at, interactive) if shared else nullcontext()
+        with _request_slot(self.selection, start_at, interactive), remote as report:
+            # 远程排队期间可能需要让路，另一个志愿也可能已经成功。
             if not interactive and interactive_waiting():
                 raise UpstreamYield()
-            if not self.selection:
-                _pace(interactive)  # 可能抛 UpstreamCooldown，不算连接失败
-            # 等待限流期间另一个志愿可能已经成功，或学校刚要求暂停。
-            if self.selection and (pause := cooldown_remaining()) > 0:
+            if shared and (pause := cooldown_remaining()) > 0:
                 raise UpstreamCooldown(math.ceil(pause))
             if self.can_submit and request.method == "POST" and not self.can_submit():
                 raise CancelledError()
+            if report is not None:
+                report["sent"] = True
             try:
                 r = super().send(request, *args, **kwargs)
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
                 _record(None)
                 raise
+            if report is not None:
+                report.update(status=r.status_code, retry_after=r.headers.get("Retry-After"))
             _record(r.status_code, r.headers.get("Retry-After"))
             return r
 
@@ -271,8 +421,11 @@ class PoliteSession(requests.Session):
 
     def __init__(self) -> None:
         super().__init__()
-        self.mount("https://", _PoliteAdapter())
-        self.mount("http://", _PoliteAdapter())
+        self.node_proxy = config.SCHOOL_NODE_PROXY
+        if self.node_proxy:
+            self.trust_env = False
+        self.mount("https://", _PoliteAdapter(node_proxy=self.node_proxy))
+        self.mount("http://", _PoliteAdapter(node_proxy=self.node_proxy))
         self.headers.update({
             "User-Agent": USER_AGENT,
             "Accept-Language": "zh-CN,zh;q=0.9",
@@ -285,7 +438,7 @@ class PoliteSession(requests.Session):
                 # 开放时沿用准备阶段的连接池。
                 adapter.can_submit = can_submit
             else:
-                adapter = _PoliteAdapter(selection=True, can_submit=can_submit)
+                adapter = _PoliteAdapter(selection=True, can_submit=can_submit, node_proxy=self.node_proxy)
                 self.mount(scheme, adapter)
             adapter.start_at = self.selection_start_at
 
@@ -295,6 +448,7 @@ class PoliteSession(requests.Session):
         worker.cookies = self.cookies.copy()
         worker.headers = self.headers.copy()
         worker.proxies = self.proxies.copy()
+        worker.node_proxy = self.node_proxy
         worker.adapters = {}
         worker.selection_start_at = self.selection_start_at
         worker.enable_selection_burst(can_submit)
@@ -309,16 +463,8 @@ class PoliteSession(requests.Session):
             raise UpstreamYield()
         if interactive and (wait := cooldown_remaining()) > INTERACTIVE_MAX_WAIT:
             raise UpstreamCooldown(math.ceil(wait))
-        if interactive:
-            with _waiters_lock:
-                global _interactive_waiters
-                _interactive_waiters += 1
-        try:
+        with _interactive_request() if interactive else nullcontext():
             return super().send(request, **kwargs)
-        finally:
-            if interactive:
-                with _waiters_lock:
-                    _interactive_waiters -= 1
 
 
 def dump_cookies(session: requests.Session) -> list[dict]:

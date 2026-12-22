@@ -1,0 +1,26 @@
+[Unit]
+Description=NUFE school node
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=kebiao-node
+Group=kebiao-node
+WorkingDirectory=/opt/nufe-kebiao-node
+ExecStart=/opt/nufe-kebiao-node/.venv/bin/python -B -m app.node_server
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/opt/nufe-kebiao-node/data
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+MemoryMax=600M
+
+[Install]
+WantedBy=multi-user.target

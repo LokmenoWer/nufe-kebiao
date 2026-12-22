@@ -223,6 +223,38 @@ CREATE TABLE IF NOT EXISTS selection_events (
     created_at   REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_selection_events_plan ON selection_events(plan_id, id);
+-- 主站出站队列。先提交所有权再发任务，未收到回执时仍由同一个 job_id 独占。
+CREATE TABLE IF NOT EXISTS node_dispatch (
+    job_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN ('selection','refresh')),
+    user_id INTEGER NOT NULL,
+    plan_id INTEGER UNIQUE,
+    execute_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    fingerprint TEXT NOT NULL,
+    enc_payload BLOB,
+    sent INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_dispatch_refresh ON node_dispatch(user_id) WHERE kind='refresh';
+-- 回收结果的事务提交后才能通知节点销毁，崩溃后仍可补发确认。
+CREATE TABLE IF NOT EXISTS node_acks(job_id TEXT PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS node_dispatch_ack AFTER DELETE ON node_dispatch WHEN OLD.sent=1
+BEGIN
+    INSERT OR IGNORE INTO node_acks(job_id) VALUES(OLD.job_id);
+END;
+-- 只在独立节点使用。完成、撤销后保留无内容的任务号防止延迟重放。
+CREATE TABLE IF NOT EXISTS node_jobs (
+    job_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    execute_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    enc_payload BLOB,
+    state TEXT NOT NULL,
+    enc_result BLOB,
+    local_id INTEGER UNIQUE,
+    finished_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_due ON node_jobs(state,kind,execute_at);
 -- 学习助手：按用户、模块和查询键隔离的规范化数据，内容使用 AES-GCM 加密
 CREATE TABLE IF NOT EXISTS academic_cache (
     user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

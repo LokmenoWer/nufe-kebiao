@@ -167,6 +167,7 @@ def _candidate_rows(conn: sqlite3.Connection, now: float) -> list[sqlite3.Row]:
         f"""SELECT id, status, next_refresh_at, next_class_checked_at, next_class_slots, current_semester_id,
                    {WIDGET_COLS}, {SIGNAL_COLS}
             FROM users WHERE cred_mode<>'device'
+              AND NOT EXISTS (SELECT 1 FROM node_dispatch WHERE kind='refresh' AND user_id=users.id)
               AND (status='ok' OR (status='error' AND next_refresh_at IS NOT NULL AND next_refresh_at <= ?))""",  # noqa: S608
         (now,),
     ).fetchall()
@@ -253,7 +254,8 @@ def still_due(uid: int, now: float | None = None) -> bool:
     conn = db.connect()
     row = conn.execute(
         f"""SELECT id, status, next_refresh_at, next_class_slots, current_semester_id, {WIDGET_COLS}, {SIGNAL_COLS}
-            FROM users WHERE id=? AND cred_mode<>'device'""",  # noqa: S608
+            FROM users WHERE id=? AND cred_mode<>'device'
+              AND NOT EXISTS (SELECT 1 FROM node_dispatch WHERE kind='refresh' AND user_id=users.id)""",  # noqa: S608
         (uid,),
     ).fetchone()
     if not row:

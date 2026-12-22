@@ -12,8 +12,9 @@ import logging
 import random
 import threading
 import time
+from collections.abc import Iterator
 
-from . import polite, service
+from . import config, node_client, node_refresh, polite, service
 from .config import REFRESH_BUDGET_RPS, SCHEDULER_TICK
 from .core.state import preserve
 from .polite import UpstreamYield, background_upstream
@@ -62,20 +63,31 @@ if _prev_budget is not None:
 last_tick: dict | None = globals().get("last_tick")   # 最近一个 tick 的概要，管理员页展示用
 
 
+def _jobs(due: list[tuple[float, int]]) -> Iterator[tuple[int, float | None]]:
+    for _score, uid in due:
+        yield uid, None
+    if config.SCHOOL_NODE_PLANS:
+        yield from node_refresh.upcoming()
+
+
 def run_once(budget: Budget | None = None) -> int:
-    """一个 tick：调整预算，从最逾期的人开始刷。返回刷了几个人。"""
+    """先处理逾期用户，剩余预算用来提前发计划和保活。返回主站尝试和新委派的总数。"""
     budget = budget or _budget
     before = budget.rate
     budget.adjust(*polite.health())
     budget.refill()
     due = service.candidates(limit=1_000_000)
-    done = 0
-    for _score, uid in due:
+    done = planned = 0
+    for uid, when in _jobs(due):
         if _stop.is_set() or budget.tokens < 1:
             break
-        if not service.still_due(uid):
-            continue
         try:
+            if config.SCHOOL_NODE_PLANS and node_refresh.reserve(uid, when):
+                budget.tokens -= 1
+                planned += 1
+                continue  # 节点按计划计时、限速，主站下发时无需等待
+            if when is not None or not service.still_due(uid):
+                continue
             with background_upstream():
                 r = service.refresh_user(uid, "scheduled")
             log.info("scheduled refresh user=%s ok=%s", uid, r.get("ok"))
@@ -95,14 +107,14 @@ def run_once(budget: Budget | None = None) -> int:
             break
     kept = keepalive_once(budget)
     global last_tick
-    last_tick = {"at": time.time(), "due": len(due), "refreshed": done, "kept_alive": kept,
+    last_tick = {"at": time.time(), "due": len(due), "refreshed": done, "planned": planned, "kept_alive": kept,
                  "budget_rps": round(budget.rate, 3)}
     # 有人到期、刷了人、或预算变了才记一行：平时安静，需要时能看出调度器在干什么
-    if due or done or kept or budget.rate != before:
-        log.info("tick: due=%d refreshed=%d kept_alive=%d budget=%.2f/s (max %.2f)%s",
-                 len(due), done, kept, budget.rate, budget.max_rate,
+    if due or done or planned or kept or budget.rate != before:
+        log.info("tick: due=%d refreshed=%d planned=%d kept_alive=%d budget=%.2f/s (max %.2f)%s",
+                 len(due), done, planned, kept, budget.rate, budget.max_rate,
                  "" if budget.rate >= before else " ↓ 学校报错或要求暂停，预算减半")
-    return done
+    return done + planned
 
 
 def keepalive_once(budget: Budget) -> int:
@@ -165,6 +177,7 @@ def _qr_loop() -> None:
 def start(refresh: bool = True) -> None:
     """扫码轮询与抢课调度总是启动；refresh=False 时不跑课表定时刷新。"""
     from . import course_selection  # noqa: PLC0415 - avoids circular import
+    node_client.start()
     course_selection.start()
     global _refresh_wanted
     with _thread_lock:
@@ -193,6 +206,7 @@ def stop() -> None:
     from . import course_selection  # noqa: PLC0415 - avoids circular import
     course_selection.stop()
     _stop.set()
+    node_client.stop()
     with _thread_lock:
         threads = list(_threads)
         _threads.clear()

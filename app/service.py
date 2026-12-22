@@ -21,7 +21,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
-from . import cas, crypto, db, jwxt, notify, refresh_policy, vpn
+from . import cas, crypto, db, jwxt, node_client, notify, refresh_policy, vpn
 from .config import (
     MANUAL_REFRESH_FRESH_SECONDS,
     MANUAL_REFRESH_MIN_GAP,
@@ -630,14 +630,14 @@ def accept_device_push(uid: int, body: dict, now: float | None = None) -> dict:
 
 def forget_session_from_app(uid: int) -> None:
     """App 里关掉“服务器托管”但仍当数据源：删掉本站存的学校登录态，设备保留。网站上存的密码不动。"""
-    with db.tx() as c:
+    with node_client.revoke(uid) as c:
         c.execute("UPDATE users SET enc_cookies=NULL, cred_mode='device' WHERE id=? AND cred_mode<>'password'", (uid,))
         c.execute("UPDATE users SET enc_cookies=NULL WHERE id=? AND cred_mode='password'", (uid,))
 
 
 def leave_from_app(uid: int, device_id: str) -> None:
     """App 里取消托管：撤掉这台设备，删掉本站存的学校登录态（网站上另存的密码不动，需在网站设置里删）。"""
-    with db.tx() as c:
+    with node_client.revoke(uid) as c:
         c.execute("DELETE FROM mobile_devices WHERE id=? AND user_id=?", (device_id, uid))
         c.execute("""UPDATE users SET enc_cookies=NULL, status='needs_rebind',
                      last_error='已在安卓 App 中取消托管，本站不再自动刷新' WHERE id=? AND cred_mode<>'password'""", (uid,))
@@ -679,7 +679,7 @@ def delete_user(uid: int) -> None:
         except crypto.CryptoError:
             device_id = None
     with _pending_lock:
-        with db.tx() as c:
+        with node_client.revoke(uid) as c:
             c.execute("DELETE FROM users WHERE id=?", (uid,))  # 级联删除会话/课表/日志
             if student_id:
                 c.execute("DELETE FROM users WHERE student_id=?", (student_id,))
@@ -940,9 +940,9 @@ def _save_success(
     （首次抓取或无变化时为 None）。added / removed 是给人看的行，old / new 是改动前后的排课本身。
     """
     now = db.now()
-    # 设备可能离线一段时间才上传，刷新策略应按手机实际取得数据的时刻计算。
+    # 设备或节点可能离线一段时间才上传；新鲜度、同班检查点都应按实际取得数据的时刻计算。
     success_at = now if source_updated_at is None else source_updated_at
-    changes = timetable_store.save_timetable(c, uid, data, now)
+    changes = timetable_store.save_timetable(c, uid, data, success_at)
     if trigger != "widget":
         # 别的设备或服务器已完成本轮刷新，迟到的小组件上传不能覆盖它。
         c.execute("DELETE FROM widget_tasks WHERE user_id=?", (uid,))
@@ -991,6 +991,7 @@ def keepalive_candidates(now: float | None = None) -> list[int]:
     rows = db.connect().execute(
         """SELECT id FROM users
            WHERE status IN ('ok', 'error') AND enc_cookies IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM node_dispatch WHERE kind='refresh' AND user_id=users.id)
              AND COALESCE(keepalive_at, 0) <= ? AND COALESCE(last_seen_at, last_success_at, 0) > ?
            ORDER BY (sso_session_only=1 AND cred_mode<>'password') DESC, COALESCE(keepalive_at, 0)""",
         (now - KEEPALIVE_EVERY, now - KEEPALIVE_IDLE)).fetchall()
@@ -1066,32 +1067,42 @@ def sso_short(cred_mode: str | None, session_only) -> bool:
     return bool(session_only) and cred_mode != "password"
 
 
-def _save_failure(uid: int, trigger: str, status: str, message: str) -> dict:
+def _record_failure(
+    c: sqlite3.Connection, uid: int, trigger: str, status: str, message: str,
+) -> tuple[dict, bool]:
+    """记录退避状态，调用者在事务提交后按返回值发送通知。"""
     now = db.now()
-    with db.tx() as c:
-        row = c.execute("SELECT fail_count, status FROM users WHERE id=?", (uid,)).fetchone()
-        if row is None:
-            return {"ok": False, "status": "deleted", "message": "账号已删除，请重新登录"}
-        prev_status = row["status"]
-        fails = (row["fail_count"] or 0) + 1
-        if status == "error":
-            # 指数退避：30min, 1h, 2h ... 上限 24h；连续失败达到阈值后在界面提示用户
-            nxt = now + min(1800 * 2 ** (fails - 1), 86400) * random.uniform(0.9, 1.2)
-            if fails >= REFRESH_MAX_FAILS:
-                message = f"已连续失败 {fails} 次。{message}"
-        else:
-            nxt = None  # 验证码 / 需重新绑定：停止自动重试
-        # 失败后由退避控制重试，清掉待刷新请求，避免反复抢队首
-        c.execute("""UPDATE users SET status=?, fail_count=?, last_error=?, last_refresh_at=?, next_refresh_at=?,
-                     refresh_requested_at=NULL, refresh_request_reason=NULL WHERE id=?""",
-                  (status, fails, message, now, nxt, uid))
-        c.execute("INSERT INTO refresh_log(user_id, at, trigger, ok, message) VALUES(?,?,?,0,?)",
-                  (uid, now, trigger, message))
+    row = c.execute("SELECT fail_count, status FROM users WHERE id=?", (uid,)).fetchone()
+    if row is None:
+        return {"ok": False, "status": "deleted", "message": "账号已删除，请重新登录"}, False
+    prev_status = row["status"]
+    fails = (row["fail_count"] or 0) + 1
+    if status == "error":
+        # 指数退避：30min, 1h, 2h ... 上限 24h；连续失败达到阈值后在界面提示用户
+        nxt = now + min(1800 * 2 ** (fails - 1), 86400) * random.uniform(0.9, 1.2)
+        if fails >= REFRESH_MAX_FAILS:
+            message = f"已连续失败 {fails} 次。{message}"
+    else:
+        nxt = None  # 验证码 / 需重新绑定：停止自动重试
+    # 失败后由退避控制重试，清掉待刷新请求，避免反复抢队首
+    c.execute("""UPDATE users SET status=?, fail_count=?, last_error=?, last_refresh_at=?, next_refresh_at=?,
+                 refresh_requested_at=NULL, refresh_request_reason=NULL WHERE id=?""",
+              (status, fails, message, now, nxt, uid))
+    c.execute("INSERT INTO refresh_log(user_id, at, trigger, ok, message) VALUES(?,?,?,0,?)",
+              (uid, now, trigger, message))
     # 只提醒后台刷新里的“状态变化”：暂停那一刻发一次；连续失败恰好达到阈值时发一次
-    if trigger in ("scheduled", "assist") and ((status != "error" and prev_status != status)
-                                   or (status == "error" and fails == REFRESH_MAX_FAILS)):
-        _notify_safely(notify.refresh_paused, uid, status, message)
-    return {"ok": False, "status": status, "message": message}
+    paused = trigger in ("scheduled", "assist") and (
+        (status != "error" and prev_status != status) or (status == "error" and fails == REFRESH_MAX_FAILS)
+    )
+    return {"ok": False, "status": status, "message": message}, paused
+
+
+def _save_failure(uid: int, trigger: str, status: str, message: str) -> dict:
+    with db.tx() as c:
+        result, paused = _record_failure(c, uid, trigger, status, message)
+    if paused:
+        _notify_safely(notify.refresh_paused, uid, status, result["message"])
+    return result
 
 
 # ---------- 学期 / 校历 ----------

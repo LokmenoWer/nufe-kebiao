@@ -29,6 +29,7 @@ from . import (
     crypto,
     db,
     mobile_devices,
+    node_client,
     polite,
     presence,
     refresh_policy,
@@ -240,7 +241,7 @@ def _scheduler_state() -> dict:
         "enabled": SCHEDULER_ENABLED, "alive": scheduler.alive(), "tick_seconds": SCHEDULER_TICK,
         "budget_rps": round(b.rate, 3), "max_rps": b.max_rate, "tokens": round(b.tokens, 2),
         "upstream_penalty": round(penalty, 2), "upstream_cooldown": round(cooldown, 1),
-        "last_tick": scheduler.last_tick,
+        "last_tick": scheduler.last_tick, "node": node_client.status(),
     }
 
 

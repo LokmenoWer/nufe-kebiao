@@ -78,6 +78,7 @@ def _issue_task(uid: int, row: sqlite3.Row, now: float, *, can_fetch: bool) -> W
         # feed 中的 pending 是快照。准备请求头期间也可能已有其他设备完成了刷新。
         if not c.execute(
             """SELECT 1 FROM users WHERE id=? AND status='ok' AND widget_fetch=1
+               AND NOT EXISTS (SELECT 1 FROM node_dispatch WHERE kind='refresh' AND user_id=users.id)
                AND refresh_requested_at > COALESCE(last_success_at, 0)
                AND current_semester_id=? AND enc_cookies IS ?""",
             (uid, sid, row["enc_cookies"]),
