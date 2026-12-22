@@ -147,26 +147,48 @@ internal fun CourseSelectionScreen(
     val repo = remember { Repository(context) }
     val epoch = remember { repo.accountEpoch }
     val initialOverview = remember { CourseSelectionClient.cachedOverview?.takeIf { it.hosted == hosted } }
-    var overviewReady by remember { mutableStateOf(false) }
-    var serverOverview by remember(hosted) { mutableStateOf(false) }
+    val initialFresh = remember(initialOverview) {
+        initialOverview != null && CourseSelectionClient.isOverviewFresh()
+    }
+    val initialMatchTurn = remember(initialFresh, initialOverview, initialTurnId) {
+        if (initialFresh && initialTurnId != null) {
+            initialOverview?.turns?.firstOrNull { it.id == initialTurnId }
+        } else null
+    }
+    val initialCanPlan = hosted && (initialFresh && initialOverview?.hosted == true)
+    val initialExistingPlan = remember(initialMatchTurn, initialOverview, initialCanPlan) {
+        initialMatchTurn?.let { turn ->
+            initialOverview?.plans?.firstOrNull {
+                initialCanPlan && it.turnId == turn.id && (it.studentId == null || it.studentId == turn.studentId) && it.status != "cancelled"
+            }
+        }
+    }
+    var overviewReady by remember { mutableStateOf(initialFresh) }
+    var serverOverview by remember(hosted) { mutableStateOf(initialFresh && initialOverview?.hosted == true) }
     val canPlan = hosted && serverOverview
     var nowSec by remember { mutableStateOf(System.currentTimeMillis() / 1000.0) }
     var turns by remember { mutableStateOf(initialOverview?.turns.orEmpty()) }
     var plans by remember { mutableStateOf(initialOverview?.plans.orEmpty()) }
     var hasLoaded by remember { mutableStateOf(initialOverview != null) }
-    var selectedTurn by remember { mutableStateOf<SelectionTurn?>(null) }
+    var selectedTurn by remember { mutableStateOf(initialMatchTurn) }
     var catalog by remember { mutableStateOf<SelectionCatalog?>(null) }
     var activeScope by remember { mutableStateOf<String?>(null) }
-    var knownLessons by remember { mutableStateOf<Map<Int, SelectionLesson>>(emptyMap()) }
-    var mode by remember { mutableStateOf("single") }
-    var chosen by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var knownLessons by remember { mutableStateOf(initialExistingPlan?.lessons?.associateBy { it.id }.orEmpty()) }
+    var mode by remember {
+        mutableStateOf(
+            initialMatchTurn?.let { t ->
+                if (t.limitCount <= 1) "single" else (initialExistingPlan?.mode ?: "multiple")
+            } ?: "single",
+        )
+    }
+    var chosen by remember { mutableStateOf(initialExistingPlan?.lessons?.map { it.id }.orEmpty()) }
     var showPrioritySheet by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var selectedFilterKey by remember(selectedTurn?.id, activeScope) { mutableStateOf("all") }
     var showFilterMenu by remember { mutableStateOf(false) }
     var overviewLoading by remember { mutableStateOf(false) }
     var catalogJob by remember { mutableStateOf<Job?>(null) }
-    var catalogLoading by remember { mutableStateOf(false) }
+    var catalogLoading by remember { mutableStateOf(initialMatchTurn != null) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshPulse by remember { mutableIntStateOf(0) }
@@ -177,8 +199,8 @@ internal fun CourseSelectionScreen(
     var detailLesson by remember { mutableStateOf<SelectionLesson?>(null) }
     var vpn by remember(hosted) { mutableStateOf<VpnClient.Status?>(null) }
     // 「选课 / 计划编辑」是二级页面：进入时可通过返回回到批次与计划总览。
-    var creating by remember { mutableStateOf(false) }
-    var editingPlan by remember { mutableStateOf<SelectionPlan?>(null) }
+    var creating by remember { mutableStateOf(initialMatchTurn != null) }
+    var editingPlan by remember { mutableStateOf(initialExistingPlan) }
     var lessonPage by remember { mutableIntStateOf(0) }
     var pageDir by remember { mutableIntStateOf(1) }
 
@@ -302,6 +324,12 @@ internal fun CourseSelectionScreen(
         loadCatalog(turn, scopeKey = null)
     }
 
+    LaunchedEffect(initialMatchTurn) {
+        val turn = initialMatchTurn ?: return@LaunchedEffect
+        onInitialTurnConsumed()
+        loadCatalog(turn, scopeKey = null)
+    }
+
     LaunchedEffect(initialTurnId, hasLoaded, turns, overviewReady) {
         val targetId = initialTurnId ?: return@LaunchedEffect
         if (!hasLoaded || !overviewReady) return@LaunchedEffect
@@ -373,7 +401,9 @@ internal fun CourseSelectionScreen(
                 hasLoaded = true
             }
         }
-        loadOverview()
+        if (refreshPulse > 0 || !initialFresh) {
+            loadOverview()
+        }
     }
     LaunchedEffect(canPlan, saving, overviewLoading) {
         while (true) {
