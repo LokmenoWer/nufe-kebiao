@@ -436,4 +436,34 @@ class CourseSelectionModelsTest {
         assertEquals(listOf(31), result.lessons.map { it.id })
         assertEquals(1, result.total)
     }
+
+    @Test fun extractsDynamicWeekdayAndOnlineFilters() {
+        val mon = SelectionLesson(
+            id = 1, code = "A1", name = "篮球", courseName = "体育",
+            teachers = listOf("王老师"), time = "星期一 3~4节", campus = "仙林校区", limitCount = 40, selected = false,
+        )
+        val wed = SelectionLesson(
+            id = 2, code = "A2", name = "瑜伽", courseName = "体育",
+            teachers = listOf("李老师"), time = "星期三 5~6节; 星期一 1~2节", campus = "仙林校区", limitCount = 40, selected = false,
+        )
+        val online = SelectionLesson(
+            id = 3, code = "A3", name = "党史", courseName = "党史",
+            teachers = listOf("网络通识课1"), time = "", campus = "仙林校区", limitCount = 500, selected = false,
+        )
+
+        assertTrue(online.isOnlineCourse)
+        assertTrue(!mon.isOnlineCourse)
+        assertEquals(listOf(1, 3), wed.weekdays)
+
+        val filters = extractSelectionFilters(listOf(mon, wed, online))
+        assertEquals(listOf("all", "day:1", "day:3", "online"), filters.map { it.key })
+        assertEquals(listOf("全部", "星期一", "星期三", "网课"), filters.map { it.label })
+
+        assertTrue(wed.matchesQuickFilter("day:3"))
+        assertTrue(!mon.matchesQuickFilter("day:3"))
+        assertTrue(online.matchesQuickFilter("online"))
+        assertTrue(mon.matchesQuickFilter("all"))
+
+        assertTrue(extractSelectionFilters(listOf(online)).isEmpty())
+    }
 }
