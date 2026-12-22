@@ -9,6 +9,7 @@
   --sky: #a4defd;
   --brand: #113b69;
   min-height: 100svh;
+  overflow-x: clip;
   isolation: isolate;
   position: relative;
   display: grid;

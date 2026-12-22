@@ -67,6 +67,9 @@ async def versioned_asset(version: str, path: str, request: Request) -> Response
         resp.headers["Cache-Control"] = (
             "public, max-age=31536000, immutable" if version == asset_version() else "no-cache"
         )
+        # The CSP permits external scripts only. Keep the pre-paint theme script out of inline optimizers.
+        if path in ("dist/theme-init.js", "js/theme-init.js"):
+            resp.headers["Cache-Control"] += ", no-transform"
     return resp
 
 

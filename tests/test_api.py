@@ -1192,6 +1192,19 @@ def test_housekeeping_reclaims_locks_and_pending(up):
     assert uid not in service._locks
 
 
+@pytest.mark.parametrize("page", ["/", "/admin"])
+def test_theme_bootstrap_stays_external_behind_proxy(up, page):
+    from bs4 import BeautifulSoup
+
+    client = TestClient(app)
+    document = BeautifulSoup(client.get(page).text, "html.parser")
+    script = document.select_one('script[src$="/theme-init.js"]')
+    assert script is not None and script.has_attr("data-pagespeed-no-transform")
+    response = client.get(script["src"])
+    assert response.status_code == 200
+    assert "no-transform" in response.headers["cache-control"]
+
+
 def test_frontend_module_graph_and_security_hygiene(up):
     """React 源码不使用 HTML 字符串注入；构建后的全部入口资源可访问并正确缓存。"""
     import re
