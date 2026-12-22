@@ -16,7 +16,7 @@ import requests
 from . import config, crypto, db, jwxt, node_alerts, node_client, node_selection, polite, service, vpn
 from .core.state import preserve, preserve_value
 from .polite import PoliteSession, dump_cookies, load_cookies
-from .selection import race, store
+from .selection import clock, race, store
 from .selection.models import (
     API_BASE,
     ASSISTANT_ONLINE_SECONDS,
@@ -138,6 +138,7 @@ __all__ = [
 
 
 def entry_token(session: PoliteSession) -> str:
+    sent = db.now()
     r = jwxt._check(session.get(ENTRY_URL))
     match = re.search(
         r"(?:https://jwxt\.nufe\.edu\.cn|https://vpn\.nufe\.edu\.cn/web/1/https/0/jwxt\.nufe\.edu\.cn)"
@@ -149,6 +150,7 @@ def entry_token(session: PoliteSession) -> str:
     token = parse_qs(urlparse(match.group(0)).query).get("token", [""])[0]
     if not 100 <= len(token) <= 4096 or len(token.split(".")) != 3:
         raise SelectionError("选课令牌格式异常，请稍后再试", 502)
+    clock.observe(r, sent)
     return token
 
 
@@ -161,6 +163,7 @@ def _api(
     payload: Any = None,
     params: Any = None,
 ) -> Any:
+    sent = db.now()
     r = session.request(
         method,
         API_BASE + path,
@@ -186,6 +189,8 @@ def _api(
         raise SelectionError("学校选课接口格式异常", 502, retryable=True)
     if body.get("result") not in (0, False, None, "0"):
         raise SelectionError(_short_message(_upstream_message(body), "学校选课系统拒绝了请求"))
+    if method == "GET":
+        clock.observe(r, sent)
     return body.get("data")
 
 
@@ -724,7 +729,7 @@ def _upsert_plan(uid: int, student_id: int, turn_id: int, semester_id: int, turn
                VALUES(?,?,?,?,?,?,?,'scheduled',0,NULL,NULL,NULL,?,?,NULL,NULL)
                ON CONFLICT(user_id,turn_id) DO UPDATE SET
                    student_assoc=excluded.student_assoc,semester_id=excluded.semester_id,
-                   start_at=excluded.start_at,end_at=excluded.end_at,payload_json=excluded.payload_json,
+                   start_at=excluded.start_at,trigger_at=NULL,end_at=excluded.end_at,payload_json=excluded.payload_json,
                    status='scheduled',executor=NULL,direct_backup=0,attempts=0,selected_lesson_id=NULL,selected_lesson_ids='[]',
                    result_text=NULL,last_error=NULL,updated_at=excluded.updated_at,started_at=NULL,
                    finished_at=NULL,next_attempt_at=NULL,pending_lesson_id=NULL,pending_request_id=NULL,
@@ -772,7 +777,10 @@ def _claim(plan_id: int, uid: int | None, manual: bool, assistant: bool = False,
             return None
         backup = bool(not assistant and not row["webvpn_enabled"] and (config.SCHOOL_NODE_HOST or config.SCHOOL_NODE_PLANS)
                       and (row["direct_backup"] or not node_client.connected()))
-        owner = "assistant" if assistant else ("preparing" if now < row["start_at"] else "server")
+        # 首次领取可能略晚于公布时间，此时学校的时钟仍可能尚未到点。
+        late_first = not manual and row["attempts"] == 0 and 0 <= now - row["start_at"] < clock.MAX_OFFSET
+        preparing = now < (row["trigger_at"] or row["start_at"]) or late_first
+        owner = "assistant" if assistant else ("preparing" if preparing else "server")
         c.execute(
             """UPDATE selection_plans SET status='running',attempts=attempts+1,started_at=?,updated_at=?,
                       finished_at=NULL,next_attempt_at=NULL,executor=?,direct_backup=?
@@ -1433,6 +1441,7 @@ class _RaceRound:
     def __init__(self, row: sqlite3.Row, token: str, payload: dict[str, Any]) -> None:
         self.row = row
         self.plan_id = row["id"]
+        self.start_at = row["trigger_at"] or row["start_at"]
         self.token = token
         self.lessons = payload["lessons"]
         self.limit = payload.get("limit_count")
@@ -1450,7 +1459,8 @@ class _RaceRound:
 
     def read_selected(self, session: PoliteSession, resume: bool) -> set[int] | None:
         """预热只读。已选记录和事件等执行权最终确认后再写。"""
-        lead = self.row["start_at"] - db.now()
+        # 首个时间样本可能被预热的第二个样本否定，核对不能挤占原定开放时间。
+        lead = min(self.start_at, self.row["start_at"]) - db.now()
         if not resume and lead < 1:
             return None
         timeout = getattr(session, "request_timeout", None)
@@ -1502,7 +1512,7 @@ class _RaceRound:
             race.Choice(item, pending.get(item["id"]), resumed=item["id"] in pending)
             for item in self.lessons if item["id"] not in self.known
         ]
-        race.run_window(session, choices, self.can_submit, self.attempt, self.row["start_at"])
+        race.run_window(session, choices, self.can_submit, self.attempt, self.start_at)
         errors = [f"{item.lesson['name']}：{item.error}" for item in choices if item.error]
         uncertain = any(item.missing_ack for item in choices)
         if uncertain and self.limit != 1:
@@ -1567,7 +1577,7 @@ class _HandedOff(Exception):
     """预热被本地助手或主站接管，旧线程不再写入或提交。"""
 
 
-def _seal_execution(row: sqlite3.Row) -> None:
+def _seal_execution(row: sqlite3.Row, trigger_at: float | None = None) -> None:
     """与撤回抢同一个写事务。只有获胜者可以进入选课、回写和错误处理。"""
     if row["executor"] != "preparing":
         return
@@ -1583,29 +1593,49 @@ def _seal_execution(row: sqlite3.Row) -> None:
             changed = 0
         else:
             changed = c.execute(
-                """UPDATE selection_plans SET executor='server' WHERE id=? AND status='running'
+                """UPDATE selection_plans SET executor='server',trigger_at=COALESCE(?,trigger_at) WHERE id=? AND status='running'
                    AND executor='preparing' AND payload_json=? AND attempts=? AND started_at=?""",
-                (row["id"], row["payload_json"], row["attempts"], row["started_at"]),
+                (trigger_at, row["id"], row["payload_json"], row["attempts"], row["started_at"]),
             ).rowcount
     if not changed:
         raise _HandedOff()
 
 
+def _apply_trigger(session: PoliteSession, runner: _RaceRound | None, trigger_at: float) -> None:
+    if isinstance(session, PoliteSession):
+        session.selection_start_at = trigger_at
+        session.enable_selection_burst()
+    if runner:
+        runner.start_at = trigger_at
+
+
+def _warmup(row: sqlite3.Row, payload: dict, opening: clock.OpeningClock) -> tuple[PoliteSession, str, _RaceRound | None]:
+    session = _session(row["user_id"])
+    if not payload.get("lessons"):
+        raise SelectionError("抢课计划没有目标课程", 409)
+    getattr(session, "enable_selection_burst", lambda: None)()
+    session, token = _token(row["user_id"], session)
+    runner = _RaceRound(row, token, payload) if _mode(payload) == "race" else None
+    _apply_trigger(session, runner, opening.trigger_at)
+    if runner:
+        runner.prepare(session)
+        # 已选核对提供第二个样本。实际提交与并发窗口必须使用同一时刻。
+        if runner.start_at != opening.trigger_at:
+            _apply_trigger(session, runner, opening.trigger_at)
+    return session, token, runner
+
+
 def _prepare_execution(row: sqlite3.Row, payload: dict) -> tuple[PoliteSession, str, _RaceRound | None]:
-    uid = row["user_id"]
+    start_at = row["trigger_at"] or row["start_at"]
     try:
-        session = _session(uid)
-        if not payload.get("lessons"):
-            raise SelectionError("抢课计划没有目标课程", 409)
-        getattr(session, "enable_selection_burst", lambda: None)()
-        session, token = _token(uid, session)
-        if isinstance(session, PoliteSession):
-            session.selection_start_at = row["start_at"]
-            session.enable_selection_burst()
-        runner = _RaceRound(row, token, payload) if _mode(payload) == "race" else None
-        if runner:
-            runner.prepare(session)
-        while (remaining := row["start_at"] - db.now()) > 0:
+        # 预热失败后的重试仍可校时；一旦获得执行权，重试沿用原触发点。
+        calibrate = row["executor"] == "preparing" and row["trigger_at"] is None
+        with clock.warmup(start_at, row["end_at"], calibrate=calibrate) as opening:
+            session, token, runner = _warmup(row, payload, opening)
+        trigger_at = opening.trigger_at
+        if trigger_at != start_at:
+            log.info("selection plan=%s school clock offset=%+.3fs", row["id"], start_at - trigger_at)
+        while (remaining := trigger_at - db.now()) > 0:
             time.sleep(min(remaining, 0.25))
             if row["executor"] == "preparing" and not db.connect().execute(
                 "SELECT 1 FROM selection_plans WHERE id=? AND executor='preparing' AND status='running'",
@@ -1617,7 +1647,7 @@ def _prepare_execution(row: sqlite3.Row, payload: dict) -> tuple[PoliteSession, 
     except Exception:
         _seal_execution(row)
         raise
-    _seal_execution(row)
+    _seal_execution(row, trigger_at)
     return session, token, runner
 
 

@@ -257,6 +257,28 @@ def test_school_cooldown_alert_does_not_change_route(sites, monkeypatch):
     assert _dispatch()["job_id"] == job["job_id"] and not _plan()["direct_backup"]
 
 
+def test_node_keeps_calibrated_opening_on_retry_and_result(sites, monkeypatch):
+    now, worker = sites
+    now[0] = START - 2
+    db.connect().execute("UPDATE selection_plans SET trigger_at=?,attempts=1", (START - 3,))
+    node_client.sync_once()
+    submitted = []
+
+    def submit(session, *args):
+        submitted.append((db.now(), session.selection_start_at))
+        return "reg-1"
+
+    monkeypatch.setattr(cs, "_submit", submit)
+    monkeypatch.setattr(cs, "_wait_result", lambda *args: {"success": True})
+    monkeypatch.setattr(cs.time, "sleep", lambda delay: pytest.fail("节点重试不应等到未校正的时间"))
+    with worker():
+        assert cs.run_due() == 1
+        assert submitted == [(START - 2, START - 3)]
+        node_server.harvest()
+    node_client.sync_once()
+    assert _plan()["trigger_at"] == START - 3 and _plan()["start_at"] == START
+
+
 @pytest.mark.parametrize("new_login", [True, False])
 def test_offline_execution_and_idempotent_result(sites, monkeypatch, new_login):
     now, worker = sites

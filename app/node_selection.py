@@ -23,7 +23,7 @@ LEAD_SECONDS = 300
 # 先持锁再打开写事务。撤回的 RPC 期间不能持有 SQLite 写锁。
 dispatch_lock = preserve(globals(), "dispatch_lock", threading.RLock)
 _PLAN_FIELDS = (
-    "student_assoc", "turn_id", "semester_id", "start_at", "end_at", "attempts",
+    "student_assoc", "turn_id", "semester_id", "start_at", "trigger_at", "end_at", "attempts",
     "selected_lesson_id", "selected_lesson_ids", "result_text", "last_error", "next_attempt_at",
     "pending_lesson_id", "pending_request_id", "pending_operation", "monitor_started",
     "recovery_lesson_id", "race_uncertain",
@@ -270,15 +270,15 @@ def install(c: sqlite3.Connection, job_id: str, payload: dict) -> None:
               (crypto.encrypt_json(payload["cookies"], "cookies", uid), uid))
     plan_id = c.execute(
         """INSERT INTO selection_plans(
-               user_id,student_assoc,turn_id,semester_id,start_at,end_at,payload_json,attempts,
+               user_id,student_assoc,turn_id,semester_id,start_at,trigger_at,end_at,payload_json,attempts,
                selected_lesson_id,selected_lesson_ids,result_text,last_error,created_at,updated_at,
                next_attempt_at,pending_lesson_id,pending_request_id,pending_operation,monitor_started,
                recovery_lesson_id,race_uncertain)
-           VALUES(:uid,:student_assoc,:turn_id,:semester_id,:start_at,:end_at,:encrypted,:attempts,
+           VALUES(:uid,:student_assoc,:turn_id,:semester_id,:start_at,:trigger_at,:end_at,:encrypted,:attempts,
                :selected_lesson_id,:selected_lesson_ids,:result_text,:last_error,:now,:now,
                :next_attempt_at,:pending_lesson_id,:pending_request_id,:pending_operation,:monitor_started,
                :recovery_lesson_id,:race_uncertain)""",
-        {**payload["fields"], "uid": uid, "now": now,
+        {"trigger_at": None, **payload["fields"], "uid": uid, "now": now,
          "encrypted": crypto.encrypt_json(payload["plan"], "selection_plan", uid)},
     ).lastrowid
     if plan_id is None:
@@ -427,7 +427,7 @@ def apply(job: sqlite3.Row, result: dict) -> bool:
                 )
             elif fields.get("status") in _TERMINAL:
                 c.execute(
-                    """UPDATE selection_plans SET status=:status,executor='node',attempts=:attempts,
+                    """UPDATE selection_plans SET status=:status,executor='node',attempts=:attempts,trigger_at=:trigger_at,
                            selected_lesson_id=:selected_lesson_id,selected_lesson_ids=:selected_lesson_ids,
                            result_text=:result_text,last_error=:last_error,started_at=:started_at,
                            finished_at=:finished_at,updated_at=:updated_at,next_attempt_at=:next_attempt_at,
@@ -435,7 +435,7 @@ def apply(job: sqlite3.Row, result: dict) -> bool:
                            pending_operation=:pending_operation,monitor_started=:monitor_started,
                            recovery_lesson_id=:recovery_lesson_id,race_uncertain=:race_uncertain
                        WHERE id=:id""",
-                    {**fields, "id": job["plan_id"]},
+                    {"trigger_at": None, **fields, "id": job["plan_id"]},
                 )
                 if fields["status"] == "failed":
                     node_alerts.report(key, "节点抢课未成功，请查看计划详情并核对教务系统")

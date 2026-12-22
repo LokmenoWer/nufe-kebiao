@@ -182,6 +182,7 @@ CREATE TABLE IF NOT EXISTS selection_plans (
     turn_id      INTEGER NOT NULL,
     semester_id  INTEGER NOT NULL,
     start_at     REAL NOT NULL,
+    trigger_at   REAL,                 -- 执行方校时后的触发时刻，重试沿用，公布的 start_at 不变
     end_at       REAL NOT NULL,
     payload_json BLOB NOT NULL,        -- AES-GCM(志愿与最终提交参数)
     status       TEXT NOT NULL DEFAULT 'scheduled', -- scheduled | running | monitoring | success | failed | cancelled
@@ -391,6 +392,7 @@ _USER_COLUMN_MIGRATIONS: tuple[tuple[str, str], ...] = (
     ("person_id", "INTEGER"),
 )
 _SELECTION_COLUMN_MIGRATIONS: tuple[tuple[str, str], ...] = (
+    ("trigger_at", "REAL"),
     ("executor", "TEXT"), ("direct_backup", "INTEGER NOT NULL DEFAULT 0"),
     ("next_attempt_at", "REAL"), ("pending_lesson_id", "INTEGER"),
     ("pending_request_id", "TEXT"), ("selected_lesson_ids", "TEXT NOT NULL DEFAULT '[]'"),

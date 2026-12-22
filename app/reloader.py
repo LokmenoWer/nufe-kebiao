@@ -80,6 +80,7 @@ _RELOAD_ORDER = (
     "app.services.widget_tasks",
     "app.service",
     "app.selection.models",
+    "app.selection.clock",
     "app.selection.parser",
     "app.selection.race",
     "app.selection.store",

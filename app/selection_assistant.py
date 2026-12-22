@@ -250,7 +250,7 @@ def claim(uid: int, features: list[str] | None = None) -> dict:
     return {
         "plan": {
             "id": row["id"], "student_id": row["student_assoc"], "turn_id": row["turn_id"],
-            "semester_id": row["semester_id"], "start_at": row["start_at"], "end_at": row["end_at"],
+            "semester_id": row["semester_id"], "start_at": row["trigger_at"] or row["start_at"], "end_at": row["end_at"],
             "attempts": row["attempts"], "pending_lesson_id": row["pending_lesson_id"],
             "pending_request_id": row["pending_request_id"], "pending_operation": row["pending_operation"],
             "pending_requests": store.race_pending(row["id"]) if cs._mode(payload) == "race" else {},

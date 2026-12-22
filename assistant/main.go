@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-const version = "1.6.2"
+const version = "1.6.3"
 const resultPolls = 8
 
 var assistantFeatures = []string{"multiple", "preference_limit", "monitor_first", "auto_drop", "seat_swap", "active_sync", "race", "parallel_first", "turn_limit_scope"}
@@ -58,6 +58,7 @@ type Lesson struct {
 }
 
 type Plan struct {
+	publishedAt       float64        // original opening before claim clock alignment
 	ID                int            `json:"id"`
 	StudentID         int            `json:"student_id"`
 	TurnID            int            `json:"turn_id"`
@@ -120,6 +121,7 @@ type Worker struct {
 	activeHTTP    int
 	released      chan struct{}
 	cooldownUntil time.Time
+	openings      map[openingKey]float64 // protected by rateMu
 	refreshCh     chan struct{}
 	syncSeq       atomic.Int64
 	summaryMu     sync.Mutex
@@ -135,6 +137,7 @@ type School struct {
 	authToken  string
 	lastBeat   time.Time
 	activeHTTP int // protected by worker.rateMu
+	warmup     *openingClock
 }
 
 type schoolError struct {
@@ -554,6 +557,10 @@ func (s *School) sendReserved(req *http.Request) (int, []byte, error) {
 		one.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		client = &one
 	}
+	var sent time.Time
+	if s.warmup != nil {
+		sent = time.Now()
+	}
 	response, err := client.Do(req)
 	if err != nil {
 		return 0, nil, err
@@ -561,6 +568,9 @@ func (s *School) sendReserved(req *http.Request) (int, []byte, error) {
 	defer response.Body.Close()
 	s.worker.observeResponse(response)
 	body, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+	if c := s.warmup; c != nil && err == nil {
+		c.response, c.sent, c.received = response, sent, time.Now()
+	}
 	return response.StatusCode, body, err
 }
 
@@ -611,6 +621,7 @@ func (s *School) token(ctx context.Context) (string, error) {
 		return "", errors.New("学校选课令牌格式异常")
 	}
 	s.authToken = token
+	s.acceptWarmupSample()
 	return token, nil
 }
 
@@ -1019,8 +1030,10 @@ func (s *School) pollResult(requestID, operation string, send schoolSender) (map
 func (s *School) heartbeat() bool {
 	// A lease lasts several minutes. Keep a slow server round-trip off
 	// the opening path for sequential plans, too.
-	if delay := timeUntil(s.plan.StartAt); s.plan.Mode != "race" && delay <= time.Second && delay > -5*time.Second {
-		return true
+	if s.plan.Mode != "race" {
+		if delay := timeUntil(s.plan.StartAt); delay <= time.Second && delay > -5*time.Second {
+			return true
+		}
 	}
 	if time.Since(s.lastBeat) < 5*time.Second {
 		return true
@@ -1255,6 +1268,7 @@ func (s *School) submitAndPoll(ctx context.Context, lesson *Lesson, initial bool
 
 func (s *School) run(ctx context.Context) {
 	plan := s.plan
+	s.prepareOpening()
 	if plan.Mode == "race" {
 		s.runRace(ctx)
 		return
@@ -1280,6 +1294,7 @@ func (s *School) run(ctx context.Context) {
 				continue
 			}
 		}
+		s.finishWarmup()
 		if delay := timeUntil(plan.StartAt); delay > 0 {
 			if !s.heartbeat() {
 				return

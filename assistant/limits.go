@@ -22,6 +22,7 @@ func (p *Plan) alignSchedule(serverTime float64, sent, received time.Time) {
 		return
 	}
 	offset := received.Sub(sample).Seconds()
+	p.publishedAt = p.StartAt
 	p.StartAt += offset
 	p.EndAt += offset
 }

@@ -58,10 +58,11 @@ func (s *School) runRace(parent context.Context) {
 	defer cancel()
 	// Keep the lease alive even during a long Retry-After. No heartbeat
 	// round-trip should delay the opening submission.
+	earlyBeat := timeUntil(plan.StartAt) > time.Second
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
-		if timeUntil(plan.StartAt) > time.Second && !s.heartbeat() {
+		if earlyBeat && !s.heartbeat() {
 			cancel()
 			return
 		}
@@ -133,7 +134,7 @@ func (s *School) raceRound(ctx context.Context) (message string, turnFull, uncer
 		}
 	}
 	resume := plan.Attempts > 1 || len(plan.PendingRequests) > 0 || len(known) > 0
-	if delay := timeUntil(plan.StartAt); resume || delay > 300*time.Millisecond {
+	if delay := min(timeUntil(plan.StartAt), timeUntil(s.adjustedOpening())); resume || delay > 300*time.Millisecond {
 		// A fresh plan already checked enrollment at save time. Preflight
 		// opportunistically, without letting a slow read block the opening.
 		checkCtx := ctx
@@ -143,13 +144,16 @@ func (s *School) raceRound(ctx context.Context) (message string, turnFull, uncer
 			defer cancel()
 		}
 		selected, err := s.selectedWith(s.readDuring(checkCtx))
-		if err != nil && (resume || errors.Is(err, errAuthentication)) {
+		if err == nil {
+			s.acceptWarmupSample()
+		} else if resume || errors.Is(err, errAuthentication) {
 			stopAdding()
 			message = "核对已选课程失败：" + err.Error()
 		}
 		reconcile(selected)
 	}
 
+	s.finishWarmup()
 	if delay := timeUntil(plan.StartAt); delay > 0 {
 		select {
 		case <-ctx.Done():
