@@ -922,18 +922,6 @@ internal fun AcademicScreen(
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .navigationBarsPadding()
-                        .padding(end = 24.dp, bottom = if (enteredFromOverview) 28.dp else 92.dp),
-                ) {
-                    AcademicModulePicker(
-                        selected = module,
-                        onSelect = { activeModule = it },
-                        buttonLabel = "切换",
-                    )
-                }
             }
         }
     }
