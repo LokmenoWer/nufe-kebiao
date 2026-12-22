@@ -1838,12 +1838,11 @@ private fun SelectionLessonRow(
     val onlineAccent = if (dark) Color(0xFF38BDF8) else Color(0xFF0EA5E9)
     val full = lesson.selectedCount != null && lesson.limitCount != null && lesson.selectedCount >= lesson.limitCount
     val accentBarColor = when {
-        lesson.selected -> SuccessGreen
-        rank != null -> indigoAccent
-        full -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-        lesson.isOnlineCourse -> onlineAccent
+        lesson.isOnlineCourse -> if (full && !lesson.selected && rank == null) onlineAccent.copy(alpha = 0.45f) else onlineAccent
+        full && !lesson.selected && rank == null -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
         else -> SuccessGreen
     }
+    val selectedTint = if (lesson.isOnlineCourse) onlineAccent else SuccessGreen
     val teacherText = lesson.teachers.joinToString("、").ifEmpty { "教师待定" }
     val timeText = lesson.time.ifEmpty { if (lesson.isOnlineCourse) "网络授课" else "时间待定" }
 
@@ -1854,11 +1853,18 @@ private fun SelectionLessonRow(
             .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
-        color = if (rank != null) indigoAccent.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surface,
+        color = when {
+            rank != null -> indigoAccent.copy(alpha = 0.06f)
+            lesson.selected -> selectedTint.copy(alpha = 0.06f)
+            else -> MaterialTheme.colorScheme.surface
+        },
         border = androidx.compose.foundation.BorderStroke(
             1.dp,
-            if (rank != null) indigoAccent.copy(alpha = 0.55f)
-            else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+            when {
+                rank != null -> indigoAccent.copy(alpha = 0.55f)
+                lesson.selected -> selectedTint.copy(alpha = 0.45f)
+                else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+            },
         ),
     ) {
         Row(
@@ -1941,7 +1947,7 @@ private fun SelectionLessonRow(
             }
             Spacer(Modifier.width(8.dp))
             when {
-                lesson.selected -> Tag("已选", SuccessGreen)
+                lesson.selected -> Tag("已选", if (lesson.isOnlineCourse) onlineAccent else SuccessGreen)
                 rank != null -> Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
