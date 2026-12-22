@@ -1155,16 +1155,21 @@ function renderList(widget, C, plan, family, payload) {
   const base = siteUrl();
   const cancelled = plan.cancelled || [];
   if (plan.lessons.length) {
-    // 中号放不下时停课挤掉最后一节课的位置：停课比“还有一节”更要紧
-    const shown = cancelled.length && !large && plan.lessons.length >= max ? max - 1 : max;
-    widget.addSpacer(8);
-    plan.lessons.slice(0, shown).forEach((lesson, i) => {
+    // 只有中号需要给停课让出第三行。小号保留两节课，停课单独放在底部。
+    const limit = family === "medium" && cancelled.length ? max - 1 : max;
+    const shown = plan.lessons.slice(0, limit);
+    const rest = plan.lessons.length - shown.length;
+    // 两节课加停课提示约需 143pt，再加“还有 N 节”约需 157pt。小屏放不下时收紧留白。
+    const tight = small && cancelled.length && shown.length === 2 && widgetSize(family).h < (rest > 0 ? 158 : 144);
+    if (tight) widget.setPadding(8, 14, 8, 14);
+    widget.addSpacer(tight ? 3 : 8);
+    shown.forEach((lesson, i) => {
       if (i) widget.addSpacer(compact ? 5 : 8);
       lessonRow(widget, C, lesson, { compact, showTeacher: !compact, showState: !small, day: plan.day, url: siteLink(base, payload, plan.day) });
     });
-    widget.addSpacer();
+    if (tight && rest > 0) widget.addSpacer(3);
+    else widget.addSpacer();
     if (cancelled.length) addText(widget, cancelledText(cancelled), { size: 10, weight: "medium", color: C.warn });
-    const rest = plan.lessons.length - shown;
     if (rest > 0) addText(widget, `还有 ${rest} 节`, { size: 10, color: C.faint });
     return;
   }

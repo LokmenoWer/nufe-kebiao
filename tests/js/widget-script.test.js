@@ -266,6 +266,29 @@ test("小号 list 参数切换为预览同款课程卡片列表", async () => {
   assert.ok(t.includes("还有 1 节"));
 });
 
+test("小号 list 的停课提示不占课程名额，只有第三节起才计入余量", async () => {
+  const morning = L("概率论", "10:00", "12:15");
+  const evening = L("形势与政策", "18:30", "20:00", "JC105");
+  const cancelled = [L("体育", "15:10", "16:35")];
+  const render = async (lessons) => {
+    const payload = { ...PAYLOAD, today: { ...PAYLOAD.today, lessons, cancelled } };
+    const { widget } = await runWidgetScript({
+      payload, family: "small", parameter: "today list", url: URL_OK,
+      nowMs: Date.UTC(2026, 9, 26, 0, 59), screen: { width: 320, height: 568 },
+    });
+    return widget.texts();
+  };
+
+  const two = await render([morning, evening]);
+  assert.ok(two.includes("概率论") && two.includes("形势与政策"), two.join("|"));
+  assert.ok(two.includes("18:30–20:00 · JC105") && two.includes("停课：体育 15:10"));
+  assert.ok(!two.some((text) => text.startsWith("还有 ")));
+
+  const three = await render([morning, L("大学英语", "13:30", "14:55"), evening]);
+  assert.ok(three.includes("大学英语") && !three.includes("形势与政策"));
+  assert.ok(three.includes("停课：体育 15:10") && three.includes("还有 1 节"));
+});
+
 test("明天小号也能使用课程卡片列表", async () => {
   const { widget } = await runWidgetScript({ payload: PAYLOAD, family: "small", parameter: "tomorrow list", url: URL_OK, nowMs: NOW });
   assert.ok(widget.texts().includes("明天") && widget.texts().includes("宏观经济学"));
