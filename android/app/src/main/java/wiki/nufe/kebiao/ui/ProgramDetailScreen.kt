@@ -160,7 +160,11 @@ internal fun ProgramDetailContent(
                     g.title.contains(q, ignoreCase = true)
                 statusOk && searchOk
             }
-            if (filtered.isEmpty()) null else g to filtered
+            when {
+                filtered.isNotEmpty() -> g to filtered
+                statusFilter == "all" && g.items.isEmpty() && (q.isEmpty() || g.title.contains(q, ignoreCase = true)) -> g to emptyList()
+                else -> null
+            }
         }
     }
     val forceExpand = q.isNotEmpty() || statusFilter != "all"
@@ -448,6 +452,16 @@ private fun ProgramStatChip(label: String, count: Int, tint: Color, modifier: Mo
 
 private val MODULE_CREDIT_RE = Regex("已修\\s*([0-9.]+)\\s*/\\s*([0-9.]+)\\s*学分")
 private val MODULE_TAKING_RE = Regex("在修\\s*([0-9.]+)\\s*学分")
+private val CODE_LIKE_RE = Regex("^[A-Za-z0-9._-]+$")
+
+private fun subModuleNameOf(entry: AcademicEntry, moduleTitle: String): String {
+    val parts = entry.subtitle.split("·").map { it.stripNullLiteral() }.filter(String::isNotEmpty)
+    return when {
+        parts.size >= 3 -> parts[1]
+        parts.size == 2 && parts[0] == moduleTitle && !CODE_LIKE_RE.matches(parts[1]) -> parts[1]
+        else -> ""
+    }
+}
 
 @Composable
 private fun ProgramModuleCard(
@@ -460,12 +474,12 @@ private fun ProgramModuleCard(
     val passed = group.items.count { entryStatusCategory(it) == "passed" }
     val taking = group.items.count { entryStatusCategory(it) == "taking" }
     val creditMatch = MODULE_CREDIT_RE.find(group.subtitle)
-    val modEarned = creditMatch?.groupValues?.get(1)?.toFloatOrNull()
-    val modRequired = creditMatch?.groupValues?.get(2)?.toFloatOrNull()?.takeIf { it > 0f }
+    val earned = creditMatch?.groupValues?.get(1)?.toFloatOrNull()
+    val required = creditMatch?.groupValues?.get(2)?.toFloatOrNull()?.takeIf { it > 0f }
     val modTaking = MODULE_TAKING_RE.find(group.subtitle)?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
-    val hasCreditTarget = modEarned != null && modRequired != null
-    val passedFrac = if (hasCreditTarget) (modEarned!! / modRequired!!).coerceIn(0f, 1f) else 0f
-    val takingFrac = if (hasCreditTarget) (modTaking / modRequired!!).coerceIn(0f, (1f - passedFrac).coerceAtLeast(0f)) else 0f
+    val hasCreditTarget = earned != null && required != null
+    val passedFrac = if (earned != null && required != null) (earned / required).coerceIn(0f, 1f) else 0f
+    val takingFrac = if (earned != null && required != null) (modTaking / required).coerceIn(0f, (1f - passedFrac).coerceAtLeast(0f)) else 0f
     val chevronRot by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
         animationSpec = tween(180),
@@ -501,16 +515,16 @@ private fun ProgramModuleCard(
                 )
                 Spacer(Modifier.width(8.dp))
                 Tag(
-                    if (hasCreditTarget) {
-                        "${formatProgramCredit(modEarned!!.toDouble())}/${formatProgramCredit(modRequired!!.toDouble())} 学分"
+                    if (earned != null && required != null) {
+                        "${formatProgramCredit(earned.toDouble())}/${formatProgramCredit(required.toDouble())} 学分"
                     } else if (taking > 0) {
                         "在修 $taking 门"
                     } else {
                         "已过 $passed 门"
                     },
                     when {
-                        hasCreditTarget && modEarned!! >= modRequired!! -> SuccessGreen
-                        taking > 0 -> TakingIndigo
+                        earned != null && required != null && earned >= required -> SuccessGreen
+                        taking > 0 || modTaking > 0f -> TakingIndigo
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
                 )
@@ -574,8 +588,57 @@ private fun ProgramModuleCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                shownItems.forEach { entry ->
-                    ProgramCourseRow(entry = entry, onClick = { onClickCourse(entry) })
+                if (shownItems.isEmpty()) {
+                    Text(
+                        "暂无课程明细，以教务学分认定或实践学分为准",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                    )
+                } else {
+                    val subGroups = shownItems.groupBy { subModuleNameOf(it, group.title) }
+                    val hasSubModules = subGroups.keys.any { it.isNotEmpty() }
+                    if (hasSubModules) {
+                        subGroups.forEach { (subName, subItems) ->
+                            if (subName.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(TakingIndigo.copy(alpha = 0.8f)),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        subName,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        "${subItems.size} 门",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                    )
+                                }
+                            }
+                            subItems.forEach { entry ->
+                                ProgramCourseRow(entry = entry, onClick = { onClickCourse(entry) })
+                            }
+                        }
+                    } else {
+                        shownItems.forEach { entry ->
+                            ProgramCourseRow(entry = entry, onClick = { onClickCourse(entry) })
+                        }
+                    }
                 }
             }
         }
@@ -655,7 +718,8 @@ private fun ProgramCourseDetailDialog(
 ) {
     val subParts = entry.subtitle.split("·").map { it.stripNullLiteral() }.filter(String::isNotEmpty)
     val moduleName = subParts.getOrNull(0).orEmpty()
-    val courseCode = subParts.getOrNull(1).orEmpty()
+    val subModule = if (subParts.size >= 3) subParts[1] else ""
+    val courseCode = if (subParts.size >= 3) subParts[2] else subParts.getOrNull(1).orEmpty()
     val detailParts = entry.detail.split("·").map { it.stripNullLiteral() }.filter(String::isNotEmpty)
     val credits = detailParts.firstOrNull { it.endsWith("学分") }.orEmpty()
     val grade = detailParts.firstOrNull { it.startsWith("成绩：") }?.removePrefix("成绩：").orEmpty()
@@ -673,6 +737,7 @@ private fun ProgramCourseDetailDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (moduleName.isNotEmpty()) DialogInfoRow("所属模块", moduleName)
+                if (subModule.isNotEmpty()) DialogInfoRow("子模块", subModule)
                 if (courseCode.isNotEmpty()) DialogInfoRow("课程代码", courseCode)
                 if (credits.isNotEmpty()) DialogInfoRow("学分", credits)
                 DialogInfoRow("修读状态", entry.badge.stripNullLiteral().ifBlank { "状态待确认" })

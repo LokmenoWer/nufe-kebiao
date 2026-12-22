@@ -254,6 +254,57 @@ class AcademicClientHttpTest {
     }
 
     @Test
+    fun programRecursivelyParsesSubModulesAndRetainsCreditOnlyModules() {
+        MockWebServer().use { server ->
+            server.start()
+            val client = AcademicClient(SchoolCookieJar(), "emulator-test", server.url("/"), allowed = { true })
+            server.enqueue(MockResponse().setBody("""
+                <script>var model = {
+                  "completionSummary": {"passedCredits": 8, "inCredits": 0, "failedCredits": 10},
+                  "moduleList": [
+                    {
+                      "nameZh": "通识教育选修课",
+                      "requireCredits": 12,
+                      "passedCredits": 8,
+                      "failedCredits": 4,
+                      "allCourseList": [],
+                      "childrenModuleList": [
+                        {
+                          "nameZh": "文明对话与国际视野",
+                          "allCourseList": [
+                            {"id": 101, "nameZh": "世界文明史", "code": "GE101", "credits": 2.0, "gradeStr": "88", "finalResultType": {"${'$'}name": "PASSED"}}
+                          ]
+                        },
+                        {
+                          "nameZh": "人工智能与科技文明",
+                          "allCourseList": [
+                            {"id": 102, "nameZh": "人工智能导论", "code": "GE102", "credits": 2.0, "gradeStr": "92", "finalResultType": {"${'$'}name": "PASSED"}}
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "nameZh": "第二课堂活动",
+                      "requireCredits": 6,
+                      "passedCredits": 0,
+                      "failedCredits": 6,
+                      "allCourseList": []
+                    }
+                  ]
+                };</script>
+            """.trimIndent()))
+            val res = client.program()
+            assertEquals(listOf("通识教育选修课", "第二课堂活动"), res.groups.map { it.title })
+            assertTrue(res.groups[0].subtitle.contains("已修 8/12 学分"))
+            assertEquals(2, res.groups[0].items.size)
+            assertEquals("通识教育选修课 · 文明对话与国际视野 · GE101", res.groups[0].items[0].subtitle)
+            assertEquals("通识教育选修课 · 人工智能与科技文明 · GE102", res.groups[0].items[1].subtitle)
+            assertTrue(res.groups[1].subtitle.contains("已修 0/6 学分"))
+            assertTrue(res.groups[1].items.isEmpty())
+        }
+    }
+
+    @Test
     fun latestGradesFallsBackToMostRecentSemesterWithPublishedGrades() {
         val server = MockWebServer()
         server.start()
