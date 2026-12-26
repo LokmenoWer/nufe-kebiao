@@ -1,0 +1,429 @@
+import Foundation
+import Observation
+import WidgetKit
+
+enum SectionTab: String, CaseIterable, Identifiable {
+    case schedule = "课表", study = "学业", account = "我的"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .schedule: "calendar"
+        case .study: "graduationcap.fill"
+        case .account: "person.crop.circle.fill"
+        }
+    }
+}
+
+enum ScheduleMode: String, CaseIterable { case day = "日", week = "周" }
+
+enum Modal: Identifiable, Hashable {
+    case meeting(Meeting), course(Course?), assignment(Assignment?), exam(Exam?), search, dates, semester
+    case changes, connect, exams, tasks, reminders, shareWeek
+    var id: Self { self }
+}
+
+@Observable @MainActor
+final class AppModel {
+    private(set) var notebook: Notebook?
+    private(set) var agenda: Agenda?
+    private(set) var web: ServiceClient?
+    private(set) var school: SchoolClient?
+    private(set) var loading = false
+    private(set) var restored = false
+    private(set) var restoreError: String?
+    var selectedDay = Campus.day(.now)
+    var mode: ScheduleMode = .day
+    var tab: SectionTab = .schedule
+    var modal: Modal?
+    var alert: String?
+    var syncMessage: String?
+    var requiresLogin = false
+    var widgetWarning = false
+    var scheduledCount = 0
+    var reminderError: String?
+
+    @ObservationIgnored private let vault = LocalStore()
+    @ObservationIgnored let reminders = ReminderService()
+    @ObservationIgnored private var planUpdate: Task<Void, Never>?
+    @ObservationIgnored private var pendingLink: URL?
+    @ObservationIgnored private var operation = UUID()
+    @ObservationIgnored private var lastPlan = Date.distantPast
+    @ObservationIgnored private var lastAttempt = Date.distantPast
+    @ObservationIgnored private var preview = false
+
+    init() {
+        reminders.onOpen = { [weak self] url in self?.open(url) }
+    }
+
+    var prefs: Preferences { notebook?.preferences ?? Preferences() }
+    var kind: SourceKind? { notebook?.kind }
+    var canSync: Bool { kind?.syncs == true }
+    var demo: Bool { kind == .demo }
+    var hasGroup: Bool { WidgetFile.location != nil }
+
+    func restore() {
+        guard !restored else { return }
+        restoreError = nil
+        do {
+            #if DEBUG
+            let args = ProcessInfo.processInfo.arguments
+            if args.contains("-UITestContainer") && args.contains("-ResetUITestContainer") { try vault.erase() }
+            if args.contains("-OfflinePreview") || args.contains("-WelcomePreview") {
+                preview = true
+                if args.contains("-OfflinePreview") {
+                    var book = Sample.notebook()
+                    book.preferences.weekFirst = args.contains("-Week")
+                    if args.contains("-Dark") { book.preferences.appearance = "深色" }
+                    try install(book)
+                    if args.contains("-ShareWeek") { modal = .shareWeek }
+                    if args.contains("-Study") { tab = .study }
+                    if args.contains("-Account") { tab = .account }
+                    if args.contains("-Course") { modal = agenda?.on(selectedDay).first.map(Modal.meeting) }
+                }
+                restored = true
+                return
+            }
+            #endif
+            if let book = try vault.restore() { try install(book, saving: false) }
+            restored = true
+            if let url = pendingLink { pendingLink = nil; open(url) }
+        } catch { restoreError = error.localizedDescription }
+    }
+
+    func install(
+        _ book: Notebook, saving: Bool = true, client: ServiceClient? = nil,
+        schoolClient: SchoolClient? = nil
+    ) throws {
+        if saving && !preview { try vault.save(book) }
+        operation = UUID()
+        loading = false
+        web = nil
+        school = nil
+        switch book.connection {
+        case .web(let credentials): web = client ?? ServiceClient(credentials: credentials)
+        case .school(let credentials): school = schoolClient ?? SchoolClient(credentials)
+        default: break
+        }
+        syncMessage = nil
+        requiresLogin = ["needs_rebind", "captcha", "expired"].contains(book.status)
+        selectedDay = book.current.term.closestDay(to: .now)
+        tab = .schedule
+        mode = book.preferences.weekFirst ? .week : .day
+        modal = nil
+        apply(book)
+    }
+
+    func useDemo() {
+        do { try install(Sample.notebook()) } catch { alert = error.localizedDescription }
+    }
+
+    func open(_ url: URL) {
+        guard url.scheme == "nufetimetable", let host = url.host else { return }
+        if !restored { pendingLink = url; return }
+        guard let book = notebook else { return }
+        guard ["day", "week", "tasks", "exams", "changes", "study"].contains(host) else { return }
+        if book.primaryID != book.selectedID { selectCached(book.primaryID) }
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        let date = query?.first { $0.name == "date" }?.value.flatMap(Campus.date)
+        let now = Date()
+        let upcoming = book.primary.agenda.next(after: now)
+        let target = date ?? (host == "week" ? upcoming?.day : nil) ?? now
+        selectedDay = book.primary.term.closestDay(to: target)
+        mode = host == "week" ? .week : .day
+        tab = host == "study" ? .study : .schedule
+        switch host {
+        case "exams": modal = .exams
+        case "tasks": modal = .tasks
+        case "changes": modal = .changes
+        default: modal = nil
+        }
+    }
+
+    @discardableResult
+    func change(_ body: (inout Notebook) -> Void, schedule: Bool = true) -> Bool {
+        do {
+            guard var book = notebook else { return false }
+            body(&book)
+            try commit(book, schedule: schedule)
+            return true
+        } catch {
+            alert = error.localizedDescription
+            return false
+        }
+    }
+
+    private func commit(_ book: Notebook, schedule: Bool = true) throws {
+        if !preview { try vault.save(book) }
+        apply(book, schedule: schedule)
+    }
+
+    private func apply(_ book: Notebook, schedule: Bool = true) {
+        notebook = book
+        agenda = book.current.agenda
+        guard !preview, schedule else { return }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-UITestContainer") { return }
+        #endif
+        if hasGroup {
+            do {
+                let snapshot =
+                    book.preferences.widget
+                    ? WidgetSnapshot(agenda: book.primary.agenda, exams: book.exams, expired: requiresLogin) : nil
+                try WidgetFile.write(snapshot)
+                widgetWarning = false
+            } catch { widgetWarning = true }
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+        updateReminders(book)
+    }
+
+    private func updateReminders(_ book: Notebook) {
+        lastPlan = .now
+        planUpdate?.cancel()
+        planUpdate = Task {
+            guard !Task.isCancelled else { return }
+            await LiveLessons.clear(unlessIn: book.primary.agenda)
+            guard !Task.isCancelled else { return }
+            do {
+                let count = try await reminders.schedule(book.reminderPlan)
+                try Task.checkCancellation()
+                scheduledCount = count
+                reminderError = nil
+            } catch is CancellationError { return } catch { reminderError = "系统未能更新提醒，请检查通知权限。" }
+        }
+    }
+
+    func selectCached(_ id: Int) {
+        guard let book = notebook?.books[id] else { return }
+        if change({ $0.selectedID = id }, schedule: false) {
+            selectedDay = book.term.closestDay(to: .now)
+        }
+    }
+
+    func erase() {
+        do {
+            if !preview { try vault.erase() }
+            operation = UUID()
+            loading = false
+            planUpdate?.cancel()
+            if !preview {
+                reminders.clear()
+                if hasGroup { try? WidgetFile.write(nil); WidgetCenter.shared.reloadAllTimelines() }
+                Task { await LiveLessons.clear() }
+            }
+            web = nil
+            school = nil
+            modal = nil
+            tab = .schedule
+            notebook = nil
+            agenda = nil
+            syncMessage = nil
+            requiresLogin = false
+            restored = true
+            restoreError = nil
+            scheduledCount = 0
+            reminderError = nil
+            lastAttempt = .distantPast
+        } catch { alert = error.localizedDescription }
+    }
+}
+
+extension AppModel {
+    func refreshIfNeeded(background: Bool = false) async {
+        guard let book = notebook, !preview else { return }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-UITestContainer") { return }
+        #endif
+        if Date().timeIntervalSince(lastPlan) > 300 { updateReminders(book) }
+        guard canSync, !requiresLogin, book.preferences.background, !loading,
+            Date().timeIntervalSince(lastAttempt) > 5 * 60
+        else { return }
+        if Date().timeIntervalSince(book.lastCheck) > 30 * 60 {
+            await refresh(manual: false)
+        }
+        if !Task.isCancelled && !requiresLogin {
+            await updateSummaries(background: background)
+        }
+    }
+
+    func refresh(manual: Bool = true, semester: Int? = nil) async {
+        guard let original = notebook, canSync, !loading else { return }
+        let ticket = operation
+        let selected = semester ?? (manual ? original.selectedID : original.primaryID)
+        let isPrimary = selected == original.primaryID
+        let id: Int? = isPrimary ? nil : selected
+        let previous = original.books[selected]?.term
+        loading = true
+        lastAttempt = .now
+        defer { if operation == ticket { loading = false } }
+        do {
+            var imported: ImportedTerm
+            var status = "ok"
+            var feed: FeedImport?
+            let connection: Connection
+            if let web {
+                let me = try await web.call("/api/me")
+                guard me["student_id"].text == original.student.code else { throw CampusError.expired }
+                let requestedRefresh = manual && semester == nil
+                imported = try await web.loadTerm(id: id, refresh: requestedRefresh, previous: previous)
+                imported.semesters = TimetableImport.semesterList(me["semesters"])
+                status = requestedRefresh ? "ok" : me["status"].text
+                connection = .web(await web.credentials)
+            } else if let school {
+                imported = try await school.loadTerm(id: id, previous: previous)
+                connection = .school(await school.credentials)
+            } else if case .feed(let url) = original.connection {
+                let result = try await ServiceClient.feed(url)
+                feed = result
+                imported = ImportedTerm(term: result.term, student: Student(), semesters: [result.term.semester])
+                status = result.status
+                connection = original.connection
+            } else {
+                return
+            }
+            try Task.checkCancellation()
+            guard var book = notebook, ticket == operation else { return }
+            var changes = try book.merge(imported, primary: isPrimary, now: .now)
+            if semester != nil { book.selectedID = imported.term.id }
+            book.connection = connection
+            book.status = status
+            if let feed {
+                book.exams = book.exams.filter(\.custom) + feed.exams
+                changes = book.books[feed.term.id]?.importChanges(feed.changes, now: .now) ?? []
+            }
+            requiresLogin = ["needs_rebind", "captcha", "expired"].contains(status)
+            try commit(book)
+            if book.selectedID != original.selectedID || !book.current.termBounds.contains(selectedDay) {
+                selectedDay = book.current.term.closestDay(to: .now)
+            }
+            syncMessage = status == "error" ? "学校同步暂时失败，正在显示最近一次课表。" : nil
+            if !changes.isEmpty && book.preferences.reminders.changes {
+                await reminders.announce(title: "课表有变化", body: "有 \(changes.count) 项安排发生变化，点按查看。", target: "changes")
+            }
+        } catch is CancellationError { return } catch {
+            guard ticket == operation else { return }
+            syncMessage = error.localizedDescription
+            if (error as? CampusError)?.requiresLogin == true { markExpired() }
+        }
+    }
+
+    private func markExpired() {
+        guard !requiresLogin else { return }
+        requiresLogin = true
+        change { $0.status = "expired" }
+    }
+
+    func updateSummaries(background: Bool = false, force: Bool = false) async {
+        guard let original = notebook else { return }
+        let requests: [AcademicRequest] = [
+            .exams, .grades(force ? original.selectedID : original.primaryID), .notices, .program,
+        ]
+        var failure: String?
+        for request in requests where original.supports(request) && original.kind.syncs {
+            guard !Task.isCancelled, notebook?.id == original.id, !requiresLogin else { return }
+            if background && !original.preferences.reminders.academics && request != .exams { continue }
+            let age: TimeInterval = request == .program ? 86_400 : 3_600
+            if !force, let key = request.cacheKey, let cached = notebook?.cache[key],
+                Date().timeIntervalSince(cached.date) < age
+            {
+                continue
+            }
+            do { _ = try await academic(request, force: force) } catch {
+                if Task.isCancelled || notebook?.id != original.id { return }
+                failure = failure ?? error.localizedDescription
+                if (error as? CampusError)?.requiresLogin == true { break }
+            }
+        }
+        if force, let failure, !Task.isCancelled, notebook?.id == original.id {
+            alert = "部分学业记录未能更新。" + failure
+        }
+    }
+
+    func accountProfile() async throws -> JSON {
+        guard let web, let book = notebook else { throw CampusError.expired }
+        let ticket = operation
+        do {
+            let response = try await web.call("/api/me")
+            let credentials = await web.credentials
+            try Task.checkCancellation()
+            guard ticket == operation else { throw CancellationError() }
+            guard response["student_id"].text == book.student.code else { throw CampusError.expired }
+            if case .web(let prior) = book.connection,
+                prior.csrf != credentials.csrf || prior.cookies != credentials.cookies
+            {
+                change({ $0.connection = .web(credentials) }, schedule: false)
+            }
+            var data = response.fields
+            data.removeValue(forKey: "csrf")
+            return .object(data)
+        } catch {
+            if ticket == operation && (error as? CampusError)?.requiresLogin == true { markExpired() }
+            throw error
+        }
+    }
+
+    func cached(_ request: AcademicRequest) -> AcademicCache? {
+        request.cacheKey.flatMap { notebook?.cache[$0] }
+    }
+
+    func academic(_ request: AcademicRequest, force: Bool = false) async throws -> JSON {
+        guard let original = notebook else { throw CampusError.expired }
+        if let cached = cached(request), demo || (!force && Date().timeIntervalSince(cached.date) < 300) {
+            return cached.value
+        }
+        let ticket = operation
+        do {
+            let value: JSON
+            let connection: Connection
+            if let web {
+                value = try await web.academic(request, refresh: force)
+                connection = .web(await web.credentials)
+            } else if let school {
+                var term = original.current.term
+                term.courses.append(contentsOf: original.current.additions)
+                value = try await school.academic(request, term: term, student: original.student.code)
+                connection = .school(await school.credentials)
+            } else {
+                throw CampusError.invalid("该功能需要登录。")
+            }
+            try Task.checkCancellation()
+            guard var book = notebook, ticket == operation else { throw CancellationError() }
+            if request.cacheKey != nil {
+                let before = cached(request)?.value
+                try book.store(value, for: request)
+                book.connection = connection
+                try commit(book, schedule: request == .exams)
+                if let before, book.preferences.reminders.academics,
+                    let text = AcademicUpdate.message(for: request, before: before, after: value)
+                {
+                    await reminders.announce(title: "学业动态", body: text, target: request == .exams ? "exams" : "study")
+                }
+            }
+            return value
+        } catch {
+            if ticket == operation && (error as? CampusError)?.requiresLogin == true { markExpired() }
+            throw error
+        }
+    }
+
+    /// 重登同一用户保留本机备注、任务和提醒。不同账号需要先明确退出。
+    func finishLogin(
+        _ imported: ImportedTerm, connection: Connection, client: ServiceClient? = nil,
+        schoolClient: SchoolClient? = nil, status: String = "ok"
+    ) throws {
+        var result = Notebook(imported, connection: connection)
+        if var old = notebook, !demo {
+            guard !old.student.code.isEmpty, old.student.code == imported.student.code else {
+                throw CampusError.invalid("为避免覆盖现有安排，请先退出当前课表再切换账号。")
+            }
+            _ = try old.merge(imported, primary: true, now: .now)
+            old.connection = connection
+            old.selectedID = imported.term.id
+            old.id = UUID()
+            result = old
+        }
+        result.status = status
+        try install(result, client: client, schoolClient: schoolClient)
+        Task { await updateSummaries() }
+    }
+}

@@ -1,0 +1,87 @@
+import SwiftUI
+import UserNotifications
+
+struct ReminderSettings: View {
+    @Environment(AppModel.self) var model
+    @Environment(\.scenePhase) private var phase
+    @State private var issue = ""
+    @State private var permission: UNAuthorizationStatus = .notDetermined
+    var body: some View {
+        Form {
+            Section {
+                Toggle("上课提醒", isOn: toggle(\.classes))
+                if model.prefs.reminders.classes {
+                    Stepper(
+                        "提前 \(model.prefs.reminders.classLead) 分钟",
+                        value: model.setting(\.reminders.classLead, schedule: true), in: 1...120)
+                }
+                if model.canSync { Toggle("课表变动提醒", isOn: toggle(\.changes)) }
+            } header: {
+                Text("课程")
+            } footer: {
+                Text("按当前学期已知的北京时间排期。若已使用日历或 Scriptable 提醒，建议只保留一个渠道。")
+            }
+            Section("考试与学业") {
+                Toggle("考前提醒", isOn: toggle(\.exams))
+                if model.prefs.reminders.exams {
+                    Stepper(
+                        "提前 \(model.prefs.reminders.examLead) 分钟",
+                        value: model.setting(\.reminders.examLead, schedule: true), in: 1...120)
+                    Toggle("前一天 20:00 汇总次日考试", isOn: model.setting(\.reminders.evening, schedule: true))
+                }
+                if model.kind == .web || model.kind == .school {
+                    Toggle("新成绩、考试变动和教务通知", isOn: toggle(\.academics))
+                }
+            }
+            Section {
+                Toggle("隐藏提醒详情", isOn: model.setting(\.reminders.privateText, schedule: true))
+                LabeledContent("系统通知权限", value: permissionText)
+                LabeledContent("已安排本机提醒", value: "\(model.scheduledCount) 条")
+                if permission == .denied {
+                    #if os(iOS)
+                    if let url = URL(string: UIApplication.openSettingsURLString) { Link("打开系统设置", destination: url) }
+                    #else
+                    Text("请在系统设置的「通知」中允许南财课表发送通知。").foregroundStyle(.secondary)
+                    #endif
+                }
+                if let error = model.reminderError { NoteBox(message: error, color: .orange) }
+                if !issue.isEmpty { NoteBox(message: issue, color: .orange) }
+            } header: {
+                Text("本机与隐私")
+            } footer: {
+                Text("优先安排最近 60 条课程、考试和待办提醒。打开应用或刷新后会补排。出分通知不展示分数，变动通知在同步完成后发送。")
+            }
+        }
+        .formStyle(.grouped).navigationTitle("通知与提醒").compactTitle()
+        .task(id: phase) { await check() }
+    }
+
+    private var permissionText: String {
+        switch permission {
+        case .notDetermined: "尚未请求"
+        case .denied: "已关闭"
+        default: "已允许"
+        }
+    }
+
+    private func check() async {
+        permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
+    private func toggle(_ key: WritableKeyPath<Reminders, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { model.prefs.reminders[keyPath: key] },
+            set: { value in
+                Task {
+                    issue = ""
+                    if value {
+                        do { try await model.reminders.request() } catch {
+                            issue = error.localizedDescription; await check(); return
+                        }
+                    }
+                    model.change { $0.preferences.reminders[keyPath: key] = value }
+                    await check()
+                }
+            })
+    }
+}

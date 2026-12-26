@@ -1,0 +1,173 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct MineView: View {
+    @Environment(AppModel.self) var model
+    let book: Notebook
+    #if os(macOS)
+    @AppStorage("showMenuBar") private var showMenuBar = true
+    #endif
+    @State private var exporting = false
+    @State private var exportFile = ExportFile(data: Data())
+    @State private var exit = false
+    @State private var confirmLocal = false
+    @State private var error = ""
+    @State private var performing = false
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: 16) {
+                    Circle().fill(Color.inkBlue.gradient).frame(width: 58, height: 58)
+                        .overlay { Image(systemName: "graduationcap.fill").font(.system(size: 24)).foregroundStyle(.white) }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(book.student.name.or(book.kind.rawValue)).font(.title2.bold())
+                        Text(
+                            [book.kind.rawValue, book.student.code.isEmpty ? "" : "尾号 " + book.student.code.suffix(4)]
+                                .joinedNonempty()
+                        )
+                        .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if model.loading || performing { ProgressView().controlSize(.small) }
+                }.padding(.vertical, 6).privacySensitive()
+                LabeledContent("当前学期", value: book.primary.term.name)
+                if model.canSync {
+                    LabeledContent("上次更新", value: Campus.stamp(book.primary.term.updated))
+                    if let message = model.syncMessage { NoteBox(message: message, color: .orange) }
+                    if model.kind != .feed {
+                        Button(model.requiresLogin ? "重新登录" : "更新登录会话", systemImage: "person.badge.key") {
+                            model.modal = .connect
+                        }
+                    } else {
+                        Button("更换订阅地址") { model.modal = .connect }
+                    }
+                    Button("刷新课表", systemImage: "arrow.clockwise") { Task { await model.refresh() } }.disabled(
+                        model.loading)
+                    Toggle("自动刷新", isOn: model.setting(\.background))
+                } else if model.demo {
+                    Button("连接自己的课表", systemImage: "person.crop.circle.badge.plus") { model.modal = .connect }
+                }
+            } footer: {
+                if model.canSync {
+                    Text("打开应用时检查更新。系统允许后台刷新时也会尝试同步，实际时间由系统决定。")
+                }
+            }
+
+            if case .web(let credentials) = book.connection {
+                Section("账号服务") {
+                    NavigationLink {
+                        CloudAccount(address: credentials.address)
+                    } label: {
+                        Label("同步、订阅与账号管理", systemImage: "person.badge.key")
+                    }
+                    NavigationLink {
+                        RefreshHistory()
+                    } label: {
+                        Label("刷新记录", systemImage: "clock.arrow.circlepath")
+                    }
+                }
+            }
+            Section("课表与显示") {
+                if book.localTerms {
+                    NavigationLink {
+                        LocalTermsView()
+                    } label: {
+                        Label("本机学期", systemImage: "calendar.badge.clock")
+                    }
+                }
+                NavigationLink {
+                    ReminderSettings()
+                } label: {
+                    Label("通知与提醒", systemImage: "bell.badge")
+                }
+                Picker("外观", selection: model.setting(\.appearance)) {
+                    ForEach(["系统", "浅色", "深色"], id: \.self) { Text($0) }
+                }
+                #if os(iOS)
+                Toggle("默认打开周课表", isOn: model.setting(\.weekFirst))
+                #else
+                Toggle("在菜单栏显示课表", isOn: $showMenuBar)
+                #endif
+                Toggle("日课表显示教师", isOn: model.setting(\.showTeachers))
+                Toggle("周末无课时隐藏周末", isOn: model.setting(\.hideWeekend))
+                Toggle("默认隐藏成绩", isOn: model.setting(\.redactScores))
+            }
+            Section {
+                if model.hasGroup {
+                    Toggle("允许桌面小组件读取安排", isOn: model.setting(\.widget, schedule: true))
+                    if model.widgetWarning { NoteBox(message: "小组件数据写入失败，请检查 App Group 配置。", color: .orange) }
+                }
+                NavigationLink {
+                    BackupCenter()
+                } label: {
+                    Label("备份与恢复", systemImage: "lock.doc")
+                }
+                Button("导出日历文件", systemImage: "calendar.badge.plus") {
+                    exportFile = ExportFile(data: ScheduleExport.calendar(agenda: book.current.agenda, exams: book.exams))
+                    exporting = true
+                }
+            } header: {
+                Text("桌面与日历")
+            } footer: {
+                if model.hasGroup {
+                    Text("在系统小组件图库搜索「南财课表」，添加下一节课或一周课表。导出包含所选学期已定时间的课程及未来考试。")
+                } else {
+                    Text("此构建未启用共享容器。日历文件包含所选学期已定时间的课程及未来考试。")
+                }
+            }
+            Section {
+                NavigationLink {
+                    PrivacyInfo()
+                } label: {
+                    Label("使用说明与隐私", systemImage: "hand.raised")
+                }
+                LabeledContent(
+                    "南财课表 · 非官方",
+                    value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
+                if !error.isEmpty { NoteBox(message: error, color: .orange) }
+                Button(model.demo ? "退出示例" : "退出并清除本机数据", role: .destructive) { exit = true }
+                    .disabled(performing).accessibilityIdentifier("account.exit")
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("我的")
+        .fileExporter(
+            isPresented: $exporting,
+            document: exportFile,
+            contentType: .calendarEvent, defaultFilename: "南财课表-\(book.current.term.name).ics"
+        ) { result in
+            if case .failure(let problem) = result { error = problem.localizedDescription }
+        }
+        .confirmationDialog("清除本机课表、待办、会话和提醒？", isPresented: $exit, titleVisibility: .visible) {
+            Button("退出并清除", role: .destructive) { Task { await logout() } }
+        } message: {
+            Text("本机自建的安排和备注将无法恢复。其他设备和学校记录不受影响。")
+        }
+        .confirmationDialog("暂时无法注销网站会话。仍要清除此设备？", isPresented: $confirmLocal, titleVisibility: .visible) {
+            Button("只清除本机", role: .destructive) { model.erase() }
+        }
+    }
+
+    private func logout() async {
+        performing = true
+        defer { performing = false }
+        if let web = model.web {
+            do { _ = try await web.call("/api/logout", body: [:]) } catch CampusError.server(401, _) {} catch {
+                confirmLocal = true; return
+            }
+        }
+        model.erase()
+    }
+}
+
+struct ExportFile: FileDocument {
+    static var readableContentTypes: [UTType] { [.calendarEvent, .commaSeparatedText, .json, .png] }
+    var data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let value = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        data = value
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
+}

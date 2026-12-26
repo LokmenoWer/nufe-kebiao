@@ -1,0 +1,476 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		AC0000000000000000000018 /* ../web/src/assets/xianlin.webp in Resources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000015 /* ../web/src/assets/xianlin.webp */; };
+		AC0000000000000000000019 /* ../web/src/assets/xianlin-night.webp in Resources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000016 /* ../web/src/assets/xianlin-night.webp */; };
+		AC000000000000000000001A /* ../semesters.json in Resources */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000017 /* ../semesters.json */; };
+		AC000000000000000000001B /* KebiaoWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000029 /* KebiaoWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		AC0000000000000000000025 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AC0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AC0000000000000000000028;
+			remoteInfo = KebiaoWidgets;
+		};
+		AC0000000000000000000039 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AC0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AC000000000000000000001E;
+			remoteInfo = Kebiao;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		AC0000000000000000000023 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				AC000000000000000000001B /* KebiaoWidgets.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		AC0000000000000000000015 /* ../web/src/assets/xianlin.webp */ = {isa = PBXFileReference; lastKnownFileType = image.webp; path = ../web/src/assets/xianlin.webp; sourceTree = "<group>"; };
+		AC0000000000000000000016 /* ../web/src/assets/xianlin-night.webp */ = {isa = PBXFileReference; lastKnownFileType = image.webp; path = "../web/src/assets/xianlin-night.webp"; sourceTree = "<group>"; };
+		AC0000000000000000000017 /* ../semesters.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = ../semesters.json; sourceTree = "<group>"; };
+		AC000000000000000000001F /* Kebiao.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Kebiao.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AC0000000000000000000029 /* KebiaoWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = KebiaoWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		AC0000000000000000000033 /* KebiaoUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KebiaoUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		AC000000000000000000003C /* App.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App.xcconfig; sourceTree = "<group>"; };
+		AC000000000000000000003D /* Widgets.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Widgets.xcconfig; sourceTree = "<group>"; };
+		AC000000000000000000003E /* UITests.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = UITests.xcconfig; sourceTree = "<group>"; };
+		AC000000000000000000003F /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
+		AC0000000000000000000040 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AC0000000000000000000041 /* WidgetInfo.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = WidgetInfo.plist; sourceTree = "<group>"; };
+		AC0000000000000000000042 /* iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = iOS.entitlements; sourceTree = "<group>"; };
+		AC0000000000000000000043 /* Mac.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Mac.entitlements; sourceTree = "<group>"; };
+		AC0000000000000000000044 /* MacWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MacWidget.entitlements; sourceTree = "<group>"; };
+		AC0000000000000000000055 /* iOSLocal.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = iOSLocal.entitlements; sourceTree = "<group>"; };
+		AC0000000000000000000056 /* MacLocal.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MacLocal.entitlements; sourceTree = "<group>"; };
+		AC0000000000000000000057 /* MacWidgetLocal.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MacWidgetLocal.entitlements; sourceTree = "<group>"; };
+		AC0000000000000000000058 /* Local.xcconfig.example */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Local.xcconfig.example; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		AC0000000000000000000005 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		AC0000000000000000000006 /* Import */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Import;
+			sourceTree = "<group>";
+		};
+		AC0000000000000000000007 /* Network */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Network;
+			sourceTree = "<group>";
+		};
+		AC0000000000000000000008 /* Academic */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Academic;
+			sourceTree = "<group>";
+		};
+		AC0000000000000000000009 /* Kebiao */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Kebiao;
+			sourceTree = "<group>";
+		};
+		AC000000000000000000000A /* Widgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Widgets;
+			sourceTree = "<group>";
+		};
+		AC000000000000000000000B /* UITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = UITests;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		AC0000000000000000000021 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AC000000000000000000002B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AC0000000000000000000035 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		AC0000000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				AC0000000000000000000004 /* Core */,
+				AC0000000000000000000009 /* Kebiao */,
+				AC000000000000000000000A /* Widgets */,
+				AC000000000000000000000B /* UITests */,
+				AC000000000000000000000C /* Config */,
+				AC0000000000000000000015 /* ../web/src/assets/xianlin.webp */,
+				AC0000000000000000000016 /* ../web/src/assets/xianlin-night.webp */,
+				AC0000000000000000000017 /* ../semesters.json */,
+				AC0000000000000000000003,
+			);
+			sourceTree = "<group>";
+		};
+		AC0000000000000000000003 = {
+			isa = PBXGroup;
+			children = (
+				AC000000000000000000001F /* Kebiao.app */,
+				AC0000000000000000000029 /* KebiaoWidgets.appex */,
+				AC0000000000000000000033 /* KebiaoUITests.xctest */,
+			);
+			sourceTree = "<group>";
+		};
+		AC0000000000000000000004 /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				AC0000000000000000000005 /* Shared */,
+				AC0000000000000000000006 /* Import */,
+				AC0000000000000000000007 /* Network */,
+				AC0000000000000000000008 /* Academic */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		AC000000000000000000000C /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				AC000000000000000000003C /* App.xcconfig */,
+				AC000000000000000000003D /* Widgets.xcconfig */,
+				AC000000000000000000003E /* UITests.xcconfig */,
+				AC000000000000000000003F /* Base.xcconfig */,
+				AC0000000000000000000040 /* Info.plist */,
+				AC0000000000000000000041 /* WidgetInfo.plist */,
+				AC0000000000000000000042 /* iOS.entitlements */,
+				AC0000000000000000000043 /* Mac.entitlements */,
+				AC0000000000000000000044 /* MacWidget.entitlements */,
+				AC0000000000000000000055 /* iOSLocal.entitlements */,
+				AC0000000000000000000056 /* MacLocal.entitlements */,
+				AC0000000000000000000057 /* MacWidgetLocal.entitlements */,
+				AC0000000000000000000058 /* Local.xcconfig.example */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		AC000000000000000000001E /* Kebiao */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC0000000000000000000082 /* Build configuration list for PBXNativeTarget "Kebiao" */;
+			buildPhases = (
+				AC0000000000000000000020 /* Sources */,
+				AC0000000000000000000021 /* Frameworks */,
+				AC0000000000000000000022 /* Resources */,
+				AC0000000000000000000023 /* Embed App Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AC0000000000000000000024 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				AC0000000000000000000005 /* Shared */,
+				AC0000000000000000000006 /* Import */,
+				AC0000000000000000000007 /* Network */,
+				AC0000000000000000000008 /* Academic */,
+				AC0000000000000000000009 /* Kebiao */,
+			);
+			name = Kebiao;
+			packageProductDependencies = (
+			);
+			productName = Kebiao;
+			productReference = AC000000000000000000001F /* Kebiao.app */;
+			productType = "com.apple.product-type.application";
+		};
+		AC0000000000000000000028 /* KebiaoWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC000000000000000000008C /* Build configuration list for PBXNativeTarget "KebiaoWidgets" */;
+			buildPhases = (
+				AC000000000000000000002A /* Sources */,
+				AC000000000000000000002B /* Frameworks */,
+				AC000000000000000000002C /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				AC0000000000000000000005 /* Shared */,
+				AC000000000000000000000A /* Widgets */,
+			);
+			name = KebiaoWidgets;
+			packageProductDependencies = (
+			);
+			productName = KebiaoWidgets;
+			productReference = AC0000000000000000000029 /* KebiaoWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		AC0000000000000000000032 /* KebiaoUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC0000000000000000000096 /* Build configuration list for PBXNativeTarget "KebiaoUITests" */;
+			buildPhases = (
+				AC0000000000000000000034 /* Sources */,
+				AC0000000000000000000035 /* Frameworks */,
+				AC0000000000000000000036 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AC0000000000000000000038 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				AC000000000000000000000B /* UITests */,
+			);
+			name = KebiaoUITests;
+			packageProductDependencies = (
+			);
+			productName = KebiaoUITests;
+			productReference = AC0000000000000000000033 /* KebiaoUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		AC0000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					AC0000000000000000000032 = {
+						CreatedOnToolsVersion = 26.0;
+						TestTargetID = AC000000000000000000001E;
+					};
+				};
+			};
+			buildConfigurationList = AC0000000000000000000046 /* Build configuration list for PBXProject "Kebiao" */;
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				"zh-Hans",
+				en,
+				Base,
+			);
+			mainGroup = AC0000000000000000000002;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = AC0000000000000000000003;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AC000000000000000000001E /* Kebiao */,
+				AC0000000000000000000028 /* KebiaoWidgets */,
+				AC0000000000000000000032 /* KebiaoUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		AC0000000000000000000022 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AC0000000000000000000018 /* ../web/src/assets/xianlin.webp in Resources */,
+				AC0000000000000000000019 /* ../web/src/assets/xianlin-night.webp in Resources */,
+				AC000000000000000000001A /* ../semesters.json in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AC000000000000000000002C /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AC0000000000000000000036 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		AC0000000000000000000020 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AC000000000000000000002A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AC0000000000000000000034 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		AC0000000000000000000024 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AC0000000000000000000028 /* KebiaoWidgets */;
+			targetProxy = AC0000000000000000000025 /* PBXContainerItemProxy */;
+		};
+		AC0000000000000000000038 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AC000000000000000000001E /* Kebiao */;
+			targetProxy = AC0000000000000000000039 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		AC0000000000000000000047 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		AC0000000000000000000048 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		AC0000000000000000000083 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = AC000000000000000000003C /* App.xcconfig */;
+			buildSettings = {
+			};
+			name = Debug;
+		};
+		AC0000000000000000000084 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = AC000000000000000000003C /* App.xcconfig */;
+			buildSettings = {
+			};
+			name = Release;
+		};
+		AC000000000000000000008D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = AC000000000000000000003D /* Widgets.xcconfig */;
+			buildSettings = {
+			};
+			name = Debug;
+		};
+		AC000000000000000000008E /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = AC000000000000000000003D /* Widgets.xcconfig */;
+			buildSettings = {
+			};
+			name = Release;
+		};
+		AC0000000000000000000097 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = AC000000000000000000003E /* UITests.xcconfig */;
+			buildSettings = {
+			};
+			name = Debug;
+		};
+		AC0000000000000000000098 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = AC000000000000000000003E /* UITests.xcconfig */;
+			buildSettings = {
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		AC0000000000000000000046 /* Build configuration list for PBXProject "Kebiao" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC0000000000000000000047 /* Debug */,
+				AC0000000000000000000048 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AC0000000000000000000082 /* Build configuration list for PBXNativeTarget "Kebiao" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC0000000000000000000083 /* Debug */,
+				AC0000000000000000000084 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AC000000000000000000008C /* Build configuration list for PBXNativeTarget "KebiaoWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC000000000000000000008D /* Debug */,
+				AC000000000000000000008E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AC0000000000000000000096 /* Build configuration list for PBXNativeTarget "KebiaoUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC0000000000000000000097 /* Debug */,
+				AC0000000000000000000098 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = AC0000000000000000000001 /* Project object */;
+}

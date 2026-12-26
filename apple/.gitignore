@@ -1,0 +1,10 @@
+.build/
+DerivedData/
+build/
+.swiftpm/
+xcuserdata/
+*.xcuserstate
+*.xcresult
+*.xcarchive
+*.ipa
+Local.xcconfig

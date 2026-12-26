@@ -1,0 +1,188 @@
+import Foundation
+
+enum CourseColors {
+    // 和 app/widget.py、网页按课程名分配相同的首选色。
+    static let palette: [UInt32] = [
+        0x4b63e0, 0x0f8b8d, 0x2f9e44, 0xe8590c, 0xae3ec9, 0x1971c2, 0xc2255c,
+        0x5c940d, 0xe67700, 0x6741d9, 0x0b7285, 0xd9480f, 0x087f5b, 0xa61e4d,
+        0x3b5bdb, 0x1098ad, 0x74b816, 0xf08c00, 0x9c36b5, 0x495057,
+    ]
+
+    static func map(_ names: [String]) -> [String: UInt32] {
+        var result: [String: UInt32] = [:]
+        var taken = Set<Int>()
+        for name in Set(names).sorted() {
+            let hash = name.unicodeScalars.reduce(UInt32(2166136261)) { ($0 ^ $1.value) &* 16777619 }
+            var index = Int(hash) % palette.count
+            if taken.count < palette.count {
+                while taken.contains(index) { index = (index + 1) % palette.count }
+            }
+            result[name] = palette[index]
+            taken.insert(index)
+        }
+        return result
+    }
+}
+
+struct Semester: Identifiable, Codable, Hashable, Sendable {
+    let id: Int
+    let name: String
+}
+
+struct Course: Identifiable, Codable, Hashable, Sendable {
+    var id = UUID()
+    var name: String
+    var teachers = ""
+    var room = ""
+    var campus = ""
+    var weekday: Int
+    var weeks: [Int]
+    var startUnit: Int
+    var endUnit: Int
+    var startMinute: Int?
+    var endMinute: Int?
+    var lessonID: Int?
+    var code = ""
+    var studentCount: Int?
+    var credits = ""
+    var remark = ""
+    var custom = false
+    var tint: UInt32?
+
+    var units: String {
+        guard startUnit > 0 else { return "" }
+        return startUnit == endUnit ? "第 \(startUnit) 节" : "第 \(startUnit)–\(endUnit) 节"
+    }
+    var clock: String {
+        guard let startMinute, let endMinute, endMinute > startMinute else { return "" }
+        return "\(Campus.clock(startMinute))–\(Campus.clock(endMinute))"
+    }
+    var identity: String {
+        if custom { return "local-\(id)" }
+        if let lessonID { return "lesson-\(lessonID)" }
+        return [name, code].joinedNonempty()
+    }
+    var summary: String { [room, teachers].joinedNonempty() }
+    var location: String { [campus, room].joinedNonempty(" ") }
+
+    static func weekText(_ weeks: [Int]) -> String {
+        let values = Set(weeks).sorted()
+        var ranges: [String] = []
+        var start = 0
+        while start < values.count {
+            var end = start
+            while end + 1 < values.count, values[end + 1] == values[end] + 1 { end += 1 }
+            ranges.append(start == end ? "\(values[start])" : "\(values[start])–\(values[end])")
+            start = end + 1
+        }
+        return ranges.joined(separator: "、")
+    }
+}
+
+struct Term: Codable, Hashable, Sendable, Identifiable {
+    var semester: Semester
+    var firstMonday: Date
+    var weeks: Int
+    var courses: [Course]
+    var updated: Date
+    var range: ClosedRange<Date>?  // 两周订阅只在服务器明确返回的日期内显示
+    var id: Int { semester.id }
+    var name: String { semester.name }
+    var lastDay: Date { Campus.adding(weeks * 7 - 1, to: firstMonday) }
+    func week(_ day: Date) -> Int { Campus.week(day, since: firstMonday) }
+    func monday(_ week: Int) -> Date { Campus.adding((week - 1) * 7, to: firstMonday) }
+
+    func label(for date: Date) -> String {
+        let n = week(date)
+        if n < 1 { return "开学前" }
+        if n > weeks { return "学期结束" }
+        return "第 \(n) 周"
+    }
+
+    func closestDay(to date: Date) -> Date {
+        let bounds = range ?? firstMonday...lastDay
+        return min(max(Campus.day(date), bounds.lowerBound), bounds.upperBound)
+    }
+}
+
+struct Meeting: Identifiable, Hashable, Sendable {
+    var course: Course
+    var day: Date
+    var color: UInt32
+    var start: Date? { course.startMinute.map { Campus.at($0, on: day) } }
+    var end: Date? { course.endMinute.map { Campus.at($0, on: day) } }
+    var hasTime: Bool { !course.clock.isEmpty }
+    var id: String { "\(course.id)-\(Int(day.timeIntervalSince1970))" }
+
+    func isCurrent(_ date: Date) -> Bool {
+        guard let start, let end else { return false }
+        return start <= date && date < end
+    }
+    func overlaps(_ other: Meeting) -> Bool {
+        guard day == other.day, id != other.id else { return false }
+        if let start, let end, let b = other.start, let e = other.end { return start < e && b < end }
+        return course.startUnit > 0 && other.course.startUnit > 0 && course.startUnit <= other.course.endUnit
+            && other.course.startUnit <= course.endUnit
+    }
+}
+
+struct Exam: Codable, Identifiable, Hashable, Sendable {
+    var id: String
+    var name: String
+    var start: Date
+    var end: Date
+    var room = ""
+    var seat = ""
+    var kind = "考试"
+    var custom = false
+
+    var detail: String { [room, seat.isEmpty ? "" : "\(seat) 号座"].joinedNonempty() }
+}
+
+struct Assignment: Codable, Identifiable, Hashable, Sendable {
+    var id = UUID()
+    var title: String
+    var due: Date
+    var note = ""
+    var done = false
+    var remind = false
+}
+
+struct Agenda: Sendable {
+    let term: Term
+    let meetings: [Meeting]
+    let byDay: [Date: [Meeting]]
+    let colors: [String: UInt32]
+
+    init(_ term: Term, additions: [Course] = [], tints: [String: UInt32] = [:]) {
+        self.term = term
+        let all = term.courses + additions
+        let colors = CourseColors.map(all.map(\.name))
+        self.colors = colors
+        var rows: [Meeting] = []
+        for course in all {
+            let tint = tints[course.identity] ?? course.tint ?? colors[course.name] ?? CourseColors.palette[0]
+            for week in course.weeks {
+                let date = Campus.adding((week - 1) * 7 + course.weekday - 1, to: term.firstMonday)
+                let row = Meeting(course: course, day: date, color: tint)
+                rows.append(row)
+            }
+        }
+        meetings = rows.sorted { a, b in
+            if a.day != b.day { return a.day < b.day }
+            if let m = a.course.startMinute, let n = b.course.startMinute, m != n { return m < n }
+            if a.course.startUnit != b.course.startUnit { return a.course.startUnit < b.course.startUnit }
+            return a.course.name < b.course.name
+        }
+        byDay = Dictionary(grouping: meetings, by: \.day)
+    }
+
+    func on(_ date: Date) -> [Meeting] { byDay[Campus.day(date)] ?? [] }
+    func week(of date: Date) -> [Meeting] { Campus.days(of: date).flatMap(on) }
+    func next(after date: Date) -> Meeting? {
+        let today = Campus.day(date)
+        return meetings.first { $0.day >= today && $0.hasTime && ($0.end ?? .distantPast) > date }
+    }
+    func conflicts(with row: Meeting) -> [Meeting] { on(row.day).filter(row.overlaps) }
+    var names: [String] { colors.keys.sorted() }
+}

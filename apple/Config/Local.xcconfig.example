@@ -1,0 +1,12 @@
+// 复制为 Local.xcconfig。将以下占位符换成自己的开发团队和唯一的反向域名。
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+BUNDLE_PREFIX = org.example.nufekebiao
+
+// iPhone 和 iPad 默认使用 group.$(BUNDLE_PREFIX)，主应用和扩展均需配置该组。
+// 如果只想运行主应用且签名团队没有 App Groups 能力，取消以下两行注释。
+// IOS_CONFIG[sdk=iphoneos*] = Local
+// APP_GROUP[sdk=iphoneos*] =
+
+// 已签名的 Mac 应用需要和扩展启用同一 App Group，之后再取消以下两行注释。
+// MAC_CONFIG =
+// MAC_APP_GROUP = group.$(BUNDLE_PREFIX)

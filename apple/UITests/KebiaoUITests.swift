@@ -1,0 +1,250 @@
+import XCTest
+#if os(iOS)
+@MainActor
+final class KebiaoUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() async throws {
+        continueAfterFailure = false
+        app = XCUIApplication()
+    }
+
+    private func launch(_ arguments: [String]) {
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"] + arguments
+        app.launch()
+    }
+
+    private func open(_ item: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        guard item.waitForExistence(timeout: 8) else {
+            add(XCTAttachment(screenshot: app.screenshot()))
+            XCTFail("找不到 \(item)", file: file, line: line)
+            return
+        }
+        item.tap()
+    }
+
+    private func navigate(to name: String) {
+        let tab = app.tabBars.buttons[name]
+        if tab.exists { open(tab) } else { open(app.cells.containing(.staticText, identifier: name).firstMatch) }
+    }
+
+    private func newSchedule() {
+        launch(["-UITestContainer", "-ResetUITestContainer"])
+        open(app.buttons["setup.manual"])
+        open(app.buttons["setup.confirm"])
+        XCTAssertTrue(app.buttons["setup.confirm"].waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["schedule.date"].waitForExistence(timeout: 6))
+    }
+
+    func testWelcomeDemoNavigationAndCourse() {
+        launch(["-WelcomePreview"])
+        open(app.buttons["setup.demo"])
+        open(app.buttons["schedule.next"])
+        XCTAssertTrue(app.buttons["schedule.date"].label.contains("第 9 周"))
+        open(app.buttons["schedule.prev"])
+        open(app.buttons.matching(identifier: "agenda.course").firstMatch)
+        XCTAssertTrue(app.staticTexts["上课地点"].waitForExistence(timeout: 4))
+        open(app.buttons["完成"])
+        open(app.buttons["周课表"])
+        XCTAssertTrue(app.staticTexts["节次"].waitForExistence(timeout: 4))
+        open(app.buttons["日课表"])
+        open(app.buttons["schedule.search"])
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
+    }
+
+    func testShareWeekPreview() {
+        launch(["-OfflinePreview"])
+        open(app.buttons["schedule.add"])
+        open(app.buttons["schedule.share"])
+        XCTAssertTrue(app.buttons["share.save"].waitForExistence(timeout: 8))
+        let privacy = app.switches["share.rooms"].firstMatch
+        XCTAssertTrue(privacy.waitForExistence(timeout: 5))
+        XCTAssertEqual(privacy.value as? String, "0")
+        privacy.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.50)).tap()
+        XCTAssertEqual(privacy.value as? String, "1")
+        XCTAssertTrue(app.buttons["share.send"].exists)
+        open(app.buttons["完成"])
+    }
+
+    func testCreateCoursePersistsAfterRelaunch() {
+        newSchedule()
+        open(app.buttons["加课"])
+        let name = app.textFields["course.name"]
+        open(name)
+        name.typeText("SwiftUI\n")
+        let room = app.textFields["course.room"]
+        room.typeText("Z3-201\n")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        open(app.buttons["course.save"])
+        let course = app.buttons.matching(identifier: "agenda.course").firstMatch
+        if !course.waitForExistence(timeout: 6) {
+            add(XCTAttachment(screenshot: app.screenshot()))
+            XCTFail("保存后没有呈现课程")
+        }
+        XCTAssertTrue(course.label.contains("SwiftUI"))
+        app.terminate()
+        launch(["-UITestContainer"])
+        XCTAssertTrue(course.waitForExistence(timeout: 8))
+        XCTAssertTrue(course.label.contains("Z3-201"))
+        open(course)
+        XCTAssertTrue(app.staticTexts["上课地点"].waitForExistence(timeout: 5))
+        let delete = app.buttons["删除这门课"]
+        if !delete.exists || !delete.isHittable { app.swipeUp() }
+        open(delete)
+        open(app.buttons["删除课程"])
+        XCTAssertTrue(app.staticTexts["当天没有排课"].waitForExistence(timeout: 5))
+    }
+
+    func testCreateAndSelectLocalTerm() {
+        newSchedule()
+        navigate(to: "我的")
+        open(app.cells.containing(.staticText, identifier: "本机学期").firstMatch)
+        open(app.buttons["term.add"])
+        let name = app.textFields["term.name"]
+        open(name)
+        name.typeText("2027-2028")
+        open(app.buttons["term.save"])
+        XCTAssertTrue(app.staticTexts["2027-2028"].firstMatch.waitForExistence(timeout: 6))
+        app.terminate()
+        launch(["-UITestContainer"])
+        XCTAssertTrue(app.buttons["schedule.date"].waitForExistence(timeout: 6))
+        navigate(to: "我的")
+        open(app.cells.containing(.staticText, identifier: "本机学期").firstMatch)
+        XCTAssertTrue(app.staticTexts["2027-2028"].firstMatch.waitForExistence(timeout: 6))
+    }
+
+    func testGradesArePrivateByDefault() {
+        launch(["-OfflinePreview", "-Study"])
+        open(app.cells.containing(.staticText, identifier: "成绩中心").firstMatch)
+        XCTAssertTrue(app.staticTexts["高等数学"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.staticTexts["93"].exists)
+        open(app.buttons["显示成绩"])
+        XCTAssertTrue(app.staticTexts["93"].waitForExistence(timeout: 4))
+    }
+
+    func testDegreeProgress() {
+        launch(["-OfflinePreview", "-Study"])
+        open(app.cells.containing(.staticText, identifier: "毕业进度").firstMatch)
+        XCTAssertTrue(app.staticTexts["尚差 6 学分"].waitForExistence(timeout: 4))
+    }
+
+    #if NUFE_WIDGET_TESTS
+    // 只在专用测试 bundle 和共享容器中走一次真实的保存流程。
+    func testWidgetWrite() throws {
+        try XCTSkipUnless(Bundle(for: Self.self).bundleIdentifier == "wiki.nufe.kebiao.qa.uitests")
+        launch([])
+        open(app.buttons["setup.demo"])
+        XCTAssertTrue(app.buttons["schedule.date"].waitForExistence(timeout: 6))
+        app.terminate()
+        launch([])
+        XCTAssertTrue(app.buttons["schedule.date"].waitForExistence(timeout: 6))
+    }
+
+    func testWidgetErase() throws {
+        try XCTSkipUnless(Bundle(for: Self.self).bundleIdentifier == "wiki.nufe.kebiao.qa.uitests")
+        launch([])
+        open(app.tabBars.buttons["我的"])
+        app.swipeUp()
+        open(app.buttons["account.exit"])
+        open(app.buttons["退出并清除"])
+        XCTAssertTrue(app.buttons["setup.demo"].waitForExistence(timeout: 6))
+    }
+    #endif
+
+    #if NUFE_DEMO_TESTS
+    private func enterDemoService() throws {
+        launch(["-WelcomePreview", "-LocalDemoService"])
+        open(app.buttons["setup.service"])
+        let user = app.textFields["service.username"]
+        open(user)
+        user.typeText("2099105003\n")
+        let password = app.secureTextFields["service.password"]
+        password.typeText("demo\n")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        confirmServer()
+        XCTAssertTrue(app.buttons["schedule.date"].waitForExistence(timeout: 12))
+        navigate(to: "学业")
+    }
+
+    private func confirmServer() {
+        let terms = app.switches["service.terms"]
+        XCTAssertTrue(terms.waitForExistence(timeout: 5))
+        terms.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.50)).tap()
+        XCTAssertTrue(app.buttons["service.login"].isEnabled)
+        open(app.buttons["service.login"])
+    }
+
+    func testServiceQRLogin() {
+        launch(["-WelcomePreview", "-LocalDemoService"])
+        open(app.buttons["setup.service"])
+        open(app.buttons["扫码登录"])
+        confirmServer()
+        XCTAssertTrue(app.buttons["刷新二维码"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["schedule.date"].waitForExistence(timeout: 25))
+    }
+
+    func testServiceSelectionPreview() throws {
+        try enterDemoService()
+        app.swipeUp()
+        open(app.cells.containing(.staticText, identifier: "选课批次与志愿").firstMatch)
+        let turns = app.cells.containing(.staticText, identifier: "2026-2027-2 体育2选课（演示）")
+        open(turns.firstMatch)
+        let choice = app.buttons["selection.course.118785"]
+        if !choice.exists || !choice.isHittable { app.swipeUp() }
+        open(choice)
+        app.swipeDown()
+        open(app.buttons["selection.review"])
+        XCTAssertTrue(app.buttons["确认提交计划"].waitForExistence(timeout: 4))
+        open(app.buttons["返回检查"])
+    }
+
+    func testServiceClassTable() throws {
+        try enterDemoService()
+        app.swipeUp()
+        open(app.cells.containing(.staticText, identifier: "班级课表").firstMatch)
+        open(app.cells.containing(.staticText, identifier: "经济学一班").firstMatch)
+        XCTAssertTrue(app.staticTexts["节次"].waitForExistence(timeout: 6))
+    }
+
+    func testServiceLoginAndRooms() throws {
+        try enterDemoService()
+        app.swipeUp()
+        open(app.cells.containing(.staticText, identifier: "教室查询").firstMatch)
+        open(app.buttons["room.unit.1"])
+        open(app.cells.containing(.staticText, identifier: "查询空教室").firstMatch)
+        XCTAssertTrue(app.staticTexts["Z3-106"].waitForExistence(timeout: 6))
+    }
+
+    #endif
+
+    func testAddTask() {
+        launch(["-OfflinePreview", "-Study"])
+        open(app.cells.containing(.staticText, identifier: "待办事项").firstMatch)
+        open(app.buttons["新建待办"])
+        let title = app.textFields["task.title"]
+        open(title)
+        title.typeText("Finish SwiftUI\n")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        open(app.buttons["保存"])
+        XCTAssertTrue(title.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["Finish SwiftUI"].waitForExistence(timeout: 5))
+    }
+
+    func testSchoolLoginPrivacyIntro() {
+        launch(["-WelcomePreview"])
+        open(app.buttons["setup.school"])
+        XCTAssertTrue(app.staticTexts["在学校官网登录"].waitForExistence(timeout: 4))
+        XCTAssertEqual(app.webViews.count, 0)
+        open(app.buttons["取消"])
+        XCTAssertTrue(app.buttons["setup.demo"].waitForExistence(timeout: 4))
+    }
+
+    func testAcademicNavigation() {
+        launch(["-OfflinePreview", "-Study"])
+        open(app.cells.containing(.staticText, identifier: "考试安排").firstMatch)
+        XCTAssertTrue(app.staticTexts["线性代数"].waitForExistence(timeout: 4))
+        open(app.buttons["添加考试"])
+        XCTAssertTrue(app.textFields["考试科目"].waitForExistence(timeout: 4))
+    }
+}
+#endif

@@ -1,0 +1,217 @@
+import SwiftUI
+
+struct CourseDetail: View {
+    @Environment(AppModel.self) var model
+    @Environment(\.dismiss) private var dismiss
+    let meeting: Meeting
+    let agenda: Agenda
+    var nested = false
+    @State private var note = ""
+    @State private var beganEditing = false
+    @State private var original = ""
+    @State private var editing = false
+    @State private var addingTask = false
+    @State private var problem = ""
+    @State private var confirm = false
+    @State private var active = false
+    private var c: Course { meeting.course }
+
+    var body: some View {
+        let color = model.notebook?.current.colors[c.identity] ?? meeting.color
+        Form {
+            Section {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack {
+                        Capsule().fill(Color(rgb: color)).frame(width: 5, height: 24)
+                        Text(c.name).font(.title2.bold()).textSelection(.enabled)
+                    }
+                    Text([Campus.short(meeting.day), Campus.weekdayText(meeting.day), c.clock, c.units].joinedNonempty())
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }.padding(.vertical, 5)
+                if !c.location.isEmpty { detail("上课地点", c.location) }
+                if !c.teachers.isEmpty { detail("授课教师", c.teachers) }
+                if !c.code.isEmpty { detail("教学班号", c.code) }
+                if let count = c.studentCount { detail("选课人数", "\(count) 人") }
+                if !c.credits.isEmpty { detail("学分", c.credits) }
+                detail("教学周", Course.weekText(c.weeks))
+                if !c.remark.isEmpty { detail("排课备注", c.remark) }
+                if !meeting.hasTime {
+                    NoteBox(message: "学校未提供完整时间。此课次按节次显示，不安排定时提醒。", symbol: "clock.badge.questionmark")
+                }
+                if let id = c.lessonID, model.web != nil || model.school != nil {
+                    NavigationLink("查看同班同学") { ClassmatesView(semester: agenda.term.id, lesson: id) }
+                }
+                let conflicts = agenda.conflicts(with: meeting)
+                if !conflicts.isEmpty {
+                    NoteBox(
+                        message: "时间冲突 · " + conflicts.map(\.course.name).joinedNonempty("、"),
+                        symbol: "exclamationmark.triangle", color: .orange)
+                }
+            }
+            Section("个人记录") {
+                TextField("添加课程备注", text: $note, axis: .vertical).lineLimit(2...5)
+                if note.trimmed != (model.notebook?.current.notes[c.identity] ?? "") {
+                    Button("保存备注") { saveNote() }
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(CourseColors.palette, id: \.self) { tint in
+                            Button {
+                                model.change { $0.current.colors[c.identity] = tint }
+                            } label: {
+                                Circle().fill(Color(rgb: tint)).frame(width: 29, height: 29)
+                                    .overlay {
+                                        if color == tint { Image(systemName: "checkmark").foregroundStyle(.white).bold() }
+                                    }
+                            }
+                            .buttonStyle(.plain).accessibilityLabel(
+                                "颜色 \(1 + (CourseColors.palette.firstIndex(of: tint) ?? 0))"
+                            )
+                            .accessibilityAddTraits(color == tint ? .isSelected : [])
+                        }
+                    }.padding(.vertical, 4)
+                }
+                Button("添加关联待办", systemImage: "checklist") { addingTask = true }
+            }
+            Section {
+                #if os(iOS)
+                if let start = meeting.start, let end = meeting.end, start.timeIntervalSinceNow <= 3600, end > .now {
+                    Button(active ? "结束实时活动" : "在锁屏显示下课倒计时", systemImage: "timer") {
+                        Task {
+                            do {
+                                if active { await LiveLessons.clear() } else { try await LiveLessons.start(meeting) }
+                                active.toggle()
+                            } catch { problem = error.localizedDescription }
+                        }
+                    }
+                }
+                #endif
+                ShareLink(
+                    item: [c.name, Campus.ymd(meeting.day), c.clock.or(c.units), c.location, c.teachers].joinedNonempty(
+                        "\n")
+                ) {
+                    Label("分享本次安排", systemImage: "square.and.arrow.up")
+                }
+                if c.custom {
+                    Button("编辑这门课", systemImage: "pencil") { editing = true }
+                    Button("删除这门课", role: .destructive) { confirm = true }
+                }
+                if !problem.isEmpty { NoteBox(message: problem, color: .orange) }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("课程详情").compactTitle()
+        .toolbar {
+            if !nested {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        saveNote(); dismiss()
+                    }
+                }
+            }
+        }
+        .onAppear {
+            if !beganEditing {
+                original = model.notebook?.books[agenda.term.id]?.notes[c.identity] ?? ""
+                note = original
+                beganEditing = true
+            }
+            #if os(iOS)
+            active = LiveLessons.isShowing(meeting)
+            #endif
+        }
+        .onDisappear { saveNote() }
+        .confirmationDialog("删除本学期这门自建课程的所有课次？", isPresented: $confirm, titleVisibility: .visible) {
+            Button("删除课程", role: .destructive) {
+                if model.change({ book in
+                    book.current.additions.removeAll { $0.id == c.id }
+                    book.current.notes[c.identity] = nil
+                    book.current.colors[c.identity] = nil
+                }) {
+                    model.modal = nil; dismiss()
+                }
+            }
+        }
+        .sheet(isPresented: $editing) {
+            NavigationStack {
+                CourseEditor(value: c, agenda: agenda) {
+                    model.modal = nil; dismiss()
+                }
+            }.modalSize()
+        }
+        .sheet(isPresented: $addingTask) {
+            NavigationStack { TaskEditor(value: nil, suggestion: c.name + " · ") }.modalSize()
+        }
+    }
+
+    private func detail(_ title: String, _ value: String) -> some View {
+        LabeledContent(title) { Text(value).textSelection(.enabled) }
+    }
+
+    private func saveNote() {
+        let id = agenda.term.id
+        guard beganEditing, note.trimmed != original, let entry = model.notebook?.books[id],
+            !c.custom || entry.additions.contains(where: { $0.id == c.id })
+        else { return }
+        if model.change({ $0.books[id]?.notes[c.identity] = note.trimmed.isEmpty ? nil : note.trimmed }, schedule: false) {
+            original = note.trimmed
+        }
+    }
+}
+
+struct ClassmatesView: View {
+    @Environment(AppModel.self) var model
+    var semester: Int
+    var lesson: Int
+    @State private var filter = ""
+    @State private var students: [JSON]?
+    @State private var error = ""
+    @State private var reload = 0
+
+    var body: some View {
+        Group {
+            if let students {
+                let rows = students.filter { row in
+                    filter.isEmpty
+                        || [row["name"].text, row["student_code"].text, row["adminclass"].text].joinedNonempty()
+                            .localizedCaseInsensitiveContains(filter)
+                }
+                List {
+                    Section("共 \(rows.count) 人 · 名单仅在本页查看") {
+                        ForEach(Array(rows.enumerated()), id: \.offset) { _, student in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(student["name"].text).font(.headline)
+                                    Text(student["adminclass"].text).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text(student["student_code"].text.or("序号 \(student["position"].text)"))
+                                    .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }.searchable(text: $filter, prompt: "姓名、学号或班级")
+            } else if !error.isEmpty {
+                ContentUnavailableView {
+                    Label("未能读取名单", systemImage: "person.2")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("重试") { reload += 1 }
+                }
+            } else {
+                ProgressView("读取教学班…")
+            }
+        }
+        .navigationTitle("同班同学").compactTitle()
+        .task(id: reload) {
+            do { error = ""; students = try await model.academic(.classmates(semester, lesson))["classmates"].list } catch {
+                self.error = error.localizedDescription
+            }
+        }
+        .onDisappear {
+            students = nil; filter = ""
+        }
+        .privacySensitive()
+    }
+}

@@ -1,0 +1,196 @@
+import Foundation
+
+enum SourceKind: String, Codable, Sendable {
+    case school = "学校直连"
+    case web = "南财课表服务"
+    case feed = "小组件订阅"
+    case manual = "本机课表"
+    case file = "文件导入"
+    case demo = "示例课表"
+
+    var syncs: Bool { self == .web || self == .school || self == .feed }
+}
+
+enum Connection: Codable, Sendable {
+    case school(SchoolCredentials)
+    case web(ServiceCredentials)
+    case feed(URL)
+    case manual, file, demo
+
+    var kind: SourceKind {
+        switch self {
+        case .school: .school
+        case .web: .web
+        case .feed: .feed
+        case .manual: .manual
+        case .file: .file
+        case .demo: .demo
+        }
+    }
+}
+
+struct TermBook: Codable, Sendable {
+    var term: Term
+    var additions: [Course] = []
+    var notes: [String: String] = [:]
+    var colors: [String: UInt32] = [:]
+    var changes: [ScheduleChange] = []
+    var changedAt: Date?
+    private(set) var lastSubscriptionChanges: Set<String>?
+    var agenda: Agenda { Agenda(term, additions: additions, tints: colors) }
+
+    /// 订阅会反复返回最近的变动。已读条目保持已读，新条目只提醒一次。
+    @discardableResult
+    mutating func importChanges(_ incoming: [ScheduleChange], now: Date) -> [ScheduleChange] {
+        let unread = Set(changes.map(\.id))
+        let prior = lastSubscriptionChanges ?? unread
+        var seen = Set<String>()
+        let rows = incoming.filter { seen.insert($0.id).inserted }
+        changes = rows.filter { unread.contains($0.id) || !prior.contains($0.id) }
+        lastSubscriptionChanges = seen
+        return rows.filter { $0.day >= Campus.day(now) && !prior.contains($0.id) }
+    }
+
+    mutating func replace(_ incoming: Term, now: Date) throws -> [ScheduleChange] {
+        guard incoming.id == term.id else { throw CampusError.invalid("学期不一致。") }
+        if term.range == nil && !term.courses.isEmpty && incoming.courses.isEmpty {
+            throw CampusError.invalid("教务返回了空课表，已保留原有安排。")
+        }
+        guard term.studentSafeDate(incoming) else {
+            throw CampusError.invalid("本次取得的课表比本机记录更早，已保留原有安排。")
+        }
+        let diff = ScheduleChange.compare(term, incoming, after: now)
+        if !diff.isEmpty {
+            changes = diff
+            changedAt = now
+        } else if let changedAt, now.timeIntervalSince(changedAt) > 7 * 86400 {
+            changes.removeAll()
+            self.changedAt = nil
+        }
+        term = incoming
+        return diff
+    }
+}
+
+private extension Term {
+    func studentSafeDate(_ other: Term) -> Bool {
+        range != nil || other.updated >= updated.addingTimeInterval(-2)
+    }
+}
+
+struct AcademicCache: Codable, Sendable {
+    var value: JSON
+    var date: Date
+}
+
+struct Preferences: Codable, Equatable, Sendable {
+    var appearance = "系统"
+    var weekFirst = false
+    var showTeachers = true
+    var hideWeekend = false
+    var widget = true
+    var redactScores = true
+    var reminders = Reminders()
+    var background = true
+}
+
+struct Notebook: Codable, Sendable {
+    var id = UUID()
+    var connection: Connection
+    var student: Student
+    var primaryID: Int
+    var selectedID: Int
+    var semesters: [Semester]
+    var books: [Int: TermBook]
+    var preferences = Preferences()
+    var status = "ok"
+    var lastCheck = Date()
+    var cache: [String: AcademicCache] = [:]
+    var exams: [Exam] = []
+    var assignments: [Assignment] = []
+    var favorites: [Int: String] = [:]
+    var kind: SourceKind { connection.kind }
+    var current: TermBook {
+        get { books[selectedID]! }
+        set { books[selectedID] = newValue }
+    }
+    var primary: TermBook { books[primaryID]! }
+
+    init(_ imported: ImportedTerm, connection: Connection) {
+        self.connection = connection
+        student = imported.student
+        primaryID = imported.term.id
+        selectedID = primaryID
+        books = [primaryID: TermBook(term: imported.term)]
+        semesters = imported.semesters
+        if !semesters.contains(where: { $0.id == primaryID }) { semesters.insert(imported.term.semester, at: 0) }
+    }
+
+    func validate() throws {
+        guard books[selectedID] != nil, books[primaryID] != nil,
+            books.allSatisfy({
+                $0.key == $0.value.term.id && Campus.weekday($0.value.term.firstMonday) == 1
+                    && (1...61).contains($0.value.term.weeks)
+            })
+        else {
+            throw CampusError.invalid("本机课表校验失败，未覆盖原文件。")
+        }
+    }
+
+    mutating func merge(_ value: ImportedTerm, primary: Bool, now: Date) throws -> [ScheduleChange] {
+        if !student.code.isEmpty && !value.student.code.isEmpty && student.code != value.student.code {
+            throw CampusError.invalid("登录账号与当前课表不一致，请先退出旧账号。")
+        }
+        let id = value.term.id
+        var changes: [ScheduleChange] = []
+        if var book = books[id] {
+            changes = try book.replace(value.term, now: now)
+            books[id] = book
+        } else {
+            books[id] = TermBook(term: value.term)
+        }
+        if !value.semesters.isEmpty { semesters = value.semesters }
+        for book in books.values where !semesters.contains(where: { $0.id == book.term.id }) {
+            semesters.append(book.term.semester)
+        }
+        if primary {
+            if selectedID == primaryID { selectedID = id }
+            primaryID = id
+            lastCheck = now
+        }
+        if !value.student.name.isEmpty { student.name = value.student.name }
+        if !value.student.code.isEmpty { student.code = value.student.code }
+        return changes
+    }
+
+    mutating func store(_ result: JSON, for request: AcademicRequest, now: Date = .now) throws {
+        guard let key = request.cacheKey else { return }
+        if case .exams = request {
+            guard result["exams"].isArray else { throw CampusError.invalid("考试数据格式异常。") }
+            let updated = result["exams"].list.compactMap(Exam.parse)
+            if updated.isEmpty && !result["exams"].list.isEmpty && exams.contains(where: { !$0.custom && $0.end > now }) {
+                throw CampusError.invalid("未能确认新考试时间，暂时保留原提醒。")
+            }
+            exams = (exams.filter(\.custom) + updated).sorted { $0.start < $1.start }
+        }
+        cache[key] = AcademicCache(value: result, date: now)
+    }
+
+    var reminderPlan: [ReminderPlan] {
+        ReminderPlan.build(
+            now: .now, agenda: primary.agenda, exams: exams, tasks: assignments, preferences: preferences.reminders)
+    }
+
+    func supports(_ request: AcademicRequest) -> Bool {
+        switch kind {
+        case .school: request.schoolSupported
+        case .web: true
+        case .demo: request.cacheKey.map { cache[$0] != nil } ?? false
+        default: false
+        }
+    }
+}
+
+extension TermBook {
+    var termBounds: ClosedRange<Date> { term.range ?? (term.firstMonday...term.lastDay) }
+}

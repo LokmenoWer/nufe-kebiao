@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "lineLength": 124,
+  "indentation": { "spaces": 4 },
+  "indentConditionalCompilationBlocks": false,
+  "rules": {
+    "OneVariableDeclarationPerLine": false,
+    "UseSynthesizedInitializer": false
+  }
+}
