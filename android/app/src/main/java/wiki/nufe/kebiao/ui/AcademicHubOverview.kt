@@ -68,7 +68,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.LocalDate
-import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -108,13 +107,6 @@ internal data class RoomQueryPreset(
 )
 
 private val HUB_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
-private val HUB_SLOTS = listOf(
-    listOf(1, 2) to LocalTime.of(10, 0),
-    listOf(3, 4) to LocalTime.of(11, 55),
-    listOf(5, 6) to LocalTime.of(14, 40),
-    listOf(7, 8) to LocalTime.of(16, 35),
-    listOf(10, 11) to LocalTime.of(21, 5),
-)
 
 internal fun resolveRoomPreset(
     preset: RoomQuickPreset,
@@ -123,23 +115,20 @@ internal fun resolveRoomPreset(
     val shanghai = now.withZoneSameInstant(HUB_ZONE)
     val today = shanghai.toLocalDate()
     val time = shanghai.toLocalTime()
-    val activeIdx = HUB_SLOTS.indexOfFirst { (_, end) -> time.isBefore(end) }
-    val (targetDate, targetUnits) = when (preset) {
-        RoomQuickPreset.Now -> if (activeIdx >= 0) today to HUB_SLOTS[activeIdx].first else today.plusDays(1) to listOf(1, 2)
+    val slots = ROOM_DAILY_SLOTS
+    val activeIdx = slots.indexOfFirst { time.isBefore(it.endTime) }
+    val tomorrow = today.plusDays(1)
+    val (targetDate, slot) = when (preset) {
+        RoomQuickPreset.Now -> if (activeIdx >= 0) today to slots[activeIdx] else tomorrow to slots.first()
         RoomQuickPreset.Next -> when {
-            activeIdx < 0 -> today.plusDays(1) to listOf(3, 4)
-            activeIdx + 1 < HUB_SLOTS.size -> today to HUB_SLOTS[activeIdx + 1].first
-            else -> today.plusDays(1) to listOf(1, 2)
+            activeIdx < 0 -> tomorrow to slots[1]
+            activeIdx < slots.lastIndex -> today to slots[activeIdx + 1]
+            else -> tomorrow to slots.first()
         }
-        RoomQuickPreset.Evening -> if (time.isBefore(LocalTime.of(21, 5))) today to listOf(10, 11) else today.plusDays(1) to listOf(10, 11)
+        RoomQuickPreset.Evening -> (if (activeIdx >= 0) today else tomorrow) to slots.last()
     }
     val dayPrefix = if (targetDate == today) "" else "明日 "
-    return RoomQueryPreset(
-        date = targetDate.toString(),
-        units = targetUnits.joinToString(","),
-        unitsList = targetUnits,
-        label = "${dayPrefix}第 ${targetUnits.joinToString("–")} 节",
-    )
+    return RoomQueryPreset(targetDate.toString(), slot.units, slot.numbers.toList(), dayPrefix + slot.label)
 }
 
 internal data class BuildingRoomCount(val building: String, val count: Int)

@@ -92,12 +92,14 @@ import wiki.nufe.kebiao.data.Cancelled
 import wiki.nufe.kebiao.data.Day
 import wiki.nufe.kebiao.data.DayColumn
 import wiki.nufe.kebiao.data.DayPlan
+import wiki.nufe.kebiao.data.SemesterCalendar
 import wiki.nufe.kebiao.data.EmptyKind
 import wiki.nufe.kebiao.data.Lesson
 import wiki.nufe.kebiao.data.Note
 import wiki.nufe.kebiao.data.Now
 import wiki.nufe.kebiao.data.AppUpdate
 import wiki.nufe.kebiao.data.Profile
+import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.data.Slot
 import wiki.nufe.kebiao.data.Snapshot
 import wiki.nufe.kebiao.data.TimetableChange
@@ -115,6 +117,7 @@ import wiki.nufe.kebiao.data.nearestClassWeek
 import wiki.nufe.kebiao.data.shortDate
 import wiki.nufe.kebiao.data.weekColumns
 import wiki.nufe.kebiao.data.weekToShow
+import wiki.nufe.kebiao.data.withMobileAcademic
 import wiki.nufe.kebiao.widget.CHIP_GAP
 import wiki.nufe.kebiao.widget.CHIP_PAD_H
 import wiki.nufe.kebiao.widget.CHIP_PAD_V
@@ -248,6 +251,7 @@ internal fun LoginBanner(busy: Boolean, onLogin: () -> Unit) {
 
 @Composable
 internal fun HomeScreen(
+    repo: Repository,
     snapshot: Snapshot?,
     needsLogin: Boolean,
     busy: Boolean,
@@ -338,7 +342,8 @@ internal fun HomeScreen(
             Spacer(Modifier.height(14.dp))
         }
         EnterUp(delayMillis = 70) {
-            TodayCardView(snapshot, plan, note, now, busy, onRefresh, initialWeek, viewPulse, onViewConsumed, jumpWeek, jumpPulse)
+            TodayCardView(repo, needsLogin, snapshot, plan, note, now, busy, onRefresh, initialWeek, viewPulse,
+                onViewConsumed, jumpWeek, jumpPulse)
         }
         Spacer(Modifier.height(14.dp))
         val week = snapshot?.payload?.week?.week
@@ -509,7 +514,7 @@ private fun SlidingWeekLabel(
     }
 }
 
-private data class SelectedCourse(
+internal data class SelectedCourse(
     val day: Day,
     val slots: List<Slot>,
     val cancelled: Cancelled? = null,
@@ -517,6 +522,8 @@ private data class SelectedCourse(
 
 @Composable
 private fun TodayCardView(
+    repo: Repository,
+    needsLogin: Boolean,
     snapshot: Snapshot?,
     plan: DayPlan?,
     note: Note?,
@@ -539,7 +546,10 @@ private fun TodayCardView(
     }
     var preferWeek by rememberSaveable { mutableStateOf<Int?>(null) }
     var weekDir by remember { mutableStateOf(1) }
-    var selectedCourse by remember { mutableStateOf<SelectedCourse?>(null) }
+    val epoch = repo.accountEpoch
+    val semesterId = snapshot?.payload?.semesterId?.toIntOrNull()?.takeIf { it > 0 }
+    var showSemester by remember(epoch, semesterId, needsLogin) { mutableStateOf(false) }
+    var selectedCourse by remember(epoch, semesterId, needsLogin) { mutableStateOf<SelectedCourse?>(null) }
     val tomorrow = plan?.title == "明天"
     var showAll by rememberSaveable(plan?.day?.date) { mutableStateOf(false) }
     val fullSlots = plan?.day
@@ -548,7 +558,11 @@ private fun TodayCardView(
     val hiddenPast = fullSlots.count { it.state == State.PAST }
 
     val payload = snapshot?.payload
-    val weeks = payload?.weeks.orEmpty()
+    var calendar by remember(epoch, semesterId) { mutableStateOf<SemesterCalendar?>(null) }
+    val weeks = remember(payload?.weeks, calendar) {
+        val existing = payload?.weeks.orEmpty()
+        calendar?.completeWeeks(existing) ?: existing
+    }
     val currentWeekNo = payload?.week?.week
     val defaultWeekNo = payload?.let { weekToShow(it, now).second?.week ?: it.week?.week ?: 1 } ?: 1
     val viewWeekNo = if (weeks.isEmpty()) defaultWeekNo else (preferWeek ?: defaultWeekNo).coerceIn(1, weeks.size)
@@ -871,7 +885,8 @@ private fun TodayCardView(
                 }
             }
         }
-        if (syncText != null || (mode == CardMode.DAY && hiddenPast > 0)) {
+        val canOpenSemester = !needsLogin && semesterId != null
+        if (canOpenSemester || syncText != null || (mode == CardMode.DAY && hiddenPast > 0)) {
             HorizontalDivider(
                 modifier = Modifier.padding(top = 14.dp),
                 color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
@@ -880,12 +895,20 @@ private fun TodayCardView(
                 if (syncText != null) {
                     Text(
                         syncText,
+                        modifier = Modifier.weight(1f),
                         fontSize = 11.sp,
-                        color = if (snapshot?.offline == true) WarmOrange
+                        color = if (snapshot.offline) WarmOrange
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                } else {
+                    Spacer(Modifier.weight(1f))
                 }
-                Spacer(Modifier.weight(1f))
+                if (canOpenSemester) {
+                    TextButton(
+                        onClick = { showSemester = true },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                    ) { Text("学期总览", fontSize = 12.sp) }
+                }
                 if (mode == CardMode.DAY && hiddenPast > 0) {
                     TextButton(
                         onClick = {
@@ -912,8 +935,38 @@ private fun TodayCardView(
         }
     }
 
+    if (showSemester && semesterId != null && !needsLogin) {
+        SemesterDialog(
+            semester = payload.semester.orEmpty(),
+            loadCourses = { repo.withMobileAcademic(epoch) { client, code -> client.studentCourses(code, semesterId) } },
+            loadCalendar = {
+                repo.withMobileAcademic(epoch) { client, code -> client.schoolCalendar(code, semesterId) }
+                    .also { calendar = it }
+            },
+            loadTodos = { repo.withMobileAcademic(epoch) { client, code -> client.studentTodos(code) } },
+            loadClassmates = { id -> repo.withMobileAcademic(epoch) { client, code -> client.classmates(code, semesterId, id) } },
+            onWeek = { target ->
+                weekDir = if (target >= viewWeekNo) 1 else -1
+                mode = CardMode.WEEK
+                preferWeek = target
+                showSemester = false
+            },
+            onDismiss = { showSemester = false },
+        )
+    }
     selectedCourse?.let { detail ->
-        CourseDetailDialog(detail = detail, onDismiss = { selectedCourse = null })
+        CourseDetailDialog(
+            detail = detail,
+            onDismiss = { selectedCourse = null },
+            showClassmates = if (needsLogin || semesterId == null) null else { name, lessonId, onBack ->
+                ClassmatesDialog(
+                    course = name,
+                    load = { repo.withMobileAcademic(epoch) { client, code -> client.classmates(code, semesterId, lessonId) } },
+                    onBack = onBack,
+                    onDismiss = { selectedCourse = null },
+                )
+            },
+        )
     }
 }
 
@@ -1497,8 +1550,37 @@ private fun WeekCellCard(
 }
 
 @Composable
-private fun CourseDetailDialog(detail: SelectedCourse, onDismiss: () -> Unit) {
+internal fun CourseDetailDialog(
+    detail: SelectedCourse,
+    onDismiss: () -> Unit,
+    showClassmates: (@Composable (String, Int, () -> Unit) -> Unit)?,
+) {
+    var selected by remember(detail, showClassmates != null) { mutableStateOf<Lesson?>(null) }
+    val lesson = selected
+    if (lesson?.lessonId != null && showClassmates != null) {
+        val title = lesson.lessonCode?.let { "${lesson.name} · 教学班 $it" } ?: lesson.name
+        showClassmates(title, lesson.lessonId) { selected = null }
+        return
+    }
     PopupCard(onDismissRequest = onDismiss) {
+        CourseDetailLines(
+            detail,
+            modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            onClassmates = if (showClassmates != null) { item -> selected = item } else null,
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(
+                onClick = onDismiss,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+            ) { Text("知道了") }
+        }
+    }
+}
+
+@Composable
+private fun CourseDetailLines(detail: SelectedCourse, modifier: Modifier, onClassmates: ((Lesson) -> Unit)?) {
+    Column(modifier) {
         val dateText = "周${WEEKDAY[detail.day.weekday]} ${shortDate(detail.day.date)}" +
             (detail.day.week?.let { " · 第 $it 周" } ?: "")
         Text(dateText, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1537,8 +1619,20 @@ private fun CourseDetailDialog(detail: SelectedCourse, onDismiss: () -> Unit) {
             if (lesson.teachers.isNotEmpty()) {
                 DetailLine("教师", lesson.teachers)
             }
+            lesson.lessonCode?.let { DetailLine("教学班", it) }
+            lesson.studentCount?.let { DetailLine("选课人数", "$it 人") }
             if (lesson.remark.isNotBlank()) {
                 DetailLine("排课备注", lesson.remark)
+            }
+            if (onClassmates != null && lesson.lessonId != null) {
+                TextButton(
+                    onClick = { onClassmates(lesson) },
+                    contentPadding = PaddingValues(horizontal = 0.dp),
+                ) {
+                    Text("查看同班同学")
+                    Spacer(Modifier.width(4.dp))
+                    Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(14.dp))
+                }
             }
             if (idx != detail.slots.lastIndex) {
                 HorizontalDivider(
@@ -1561,13 +1655,6 @@ private fun CourseDetailDialog(detail: SelectedCourse, onDismiss: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             DetailLine("时间", "${c.start}–${c.end}")
             if (c.room.isNotEmpty()) DetailLine("原教室", c.room)
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(
-                onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
-            ) { Text("知道了") }
         }
     }
 }

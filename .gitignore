@@ -26,7 +26,8 @@ android_key/
 *.jks
 *.keystore
 *signing*.zip
-/docs/
+/docs/*
+!/docs/jwapp-mobile-academic-api.md
 .agents/
 /PROJECT.md
 /assistant/dist/

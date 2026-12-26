@@ -45,6 +45,99 @@ class TimetableParserTest {
     private fun weeks(t: JSONObject): List<Int> = t.getJSONArray("activities").getJSONObject(0)
         .getJSONArray("weekIndexes").let { a -> (0 until a.length()).map { a.getInt(it) } }
 
+    @Test fun lessonIdFollowsEachOccurrenceWithoutChangingScheduleDiffs() {
+        val first = activity().put("lessonId", 101)
+        val second = activity(day = 2).put("lesson_id", 102)
+        val updated = parse(first, second, previous = parse(activity(), activity(day = 2)))
+        val payload = projected(updated)
+        assertNull(payload.changedAt)
+        assertEquals(101, payload.today!!.lessons.single().lessonId)
+        assertEquals(102, payload.upcoming!!.lessons.single().lessonId)
+        assertEquals(102, payload.weeks[1].days[1].lessons.single().lessonId)
+
+        val moved = parse(first.put("room", "B202"), second, previous = updated)
+        val lesson = projected(moved).today!!.lessons.single()
+        assertEquals(101, lesson.lessonId)
+        assertEquals("原 A101", lesson.was)
+    }
+
+    @Test fun enrollmentFollowsOnlyTheMatchingLessonWithoutCreatingScheduleChanges() {
+        val monday = activity().put("lessonId", 101).put("lessonCode", " 01E100.01 ")
+        val tuesday = activity(day = 2).put("lessonId", 102)
+        val data = JSONObject(print(monday, tuesday))
+        val tables = data.getJSONArray("studentTableVms")
+        val first = JSONObject().put("id", "101").put("stdCount", "52").put("extra", "drop")
+        tables.getJSONObject(0).put("lessonSearchVms", JSONArray().put(first)
+            .put(JSONObject().put("id", 102).put("stdCount", 43)))
+        tables.put(JSONObject().put("lessonSearchVms", JSONArray().put(JSONObject().put("id", 101).put("stdCount", 999))))
+
+        val timetable = TimetableParser.parse(html, data.toString(), null, parse(monday, tuesday), ms())
+        val stored = timetable.getJSONArray("activities").getJSONObject(0)
+        assertEquals(52, stored.getInt("stdCount"))
+        assertFalse(stored.has("extra"))
+        val payload = projected(timetable)
+        assertNull(payload.changedAt)
+        assertEquals(52, payload.today!!.lessons.single().studentCount)
+        assertEquals("01E100.01", payload.today!!.lessons.single().lessonCode)
+        assertNull(payload.upcoming!!.lessons.single().lessonCode)
+        assertEquals(43, payload.upcoming!!.lessons.single().studentCount)
+        assertEquals(52, projected(TimetableParser.fromServer(timetable, nowMs = ms())).weeks[1].days[0].lessons.single().studentCount)
+
+        first.put("stdCount", 53)
+        val next = projected(TimetableParser.parse(html, data.toString(), null, timetable, ms()))
+        assertNull(next.changedAt)
+        assertEquals(53, next.today!!.lessons.single().studentCount)
+
+        tables.getJSONObject(0).put("arrangedLessonSearchVms", JSONArray()
+            .put(JSONObject().put("id", 101).put("stdCount", 59))
+            .put(JSONObject().put("lessonId", 102).put("stdCount", 45)))
+        val arranged = projected(TimetableParser.parse(html, data.toString(), null, timetable, ms()))
+        assertEquals(59, arranged.today!!.lessons.single().studentCount)
+        assertEquals(45, arranged.upcoming!!.lessons.single().studentCount)
+        assertNull(arranged.changedAt)
+    }
+
+    @Test fun absentMalformedOrAmbiguousEnrollmentNeverChangesOtherLessons() {
+        val monday = activity().put("lessonId", 101)
+        fun count(value: Any, vararg more: JSONObject): Int? {
+            val data = JSONObject(print(monday, *more))
+            data.getJSONArray("studentTableVms").getJSONObject(0).put("lessonSearchVms",
+                JSONArray().put(JSONObject().put("id", 101).put("stdCount", value)))
+            return projected(TimetableParser.parse(html, data.toString(), null)).today!!.lessons.single().studentCount
+        }
+        assertNull(projected(parse(monday)).today!!.lessons.single().studentCount)
+        assertNull(count(-1))
+        assertNull(count(1.5))
+        assertNull(count(JSONObject.NULL))
+        assertNull(count(53, activity().put("lessonId", 102)))
+        assertEquals(0, count(0))
+        assertEquals(57, projected(parse(activity().put("stdCount", 57))).today!!.lessons.single().studentCount)
+        assertNull(projected(parse(activity().put("stdCount", -2))).today!!.lessons.single().studentCount)
+        assertNull(projected(parse(activity().put("stdCount", 1), activity().put("stdCount", 2)))
+            .today!!.lessons.single().studentCount)
+    }
+
+    @Test fun missingOrAmbiguousLessonIdDoesNotEnableRosterLookup() {
+        val first = activity().put("lessonId", 101)
+        val other = activity().put("lessonId", 102)
+        assertEquals(101, projected(parse(first, first)).today!!.lessons.single().lessonId)
+        assertNull(projected(parse(first, other, first)).today!!.lessons.single().lessonId)
+        assertNull(projected(parse(activity())).today!!.lessons.single().lessonId)
+        assertNull(projected(parse(activity().put("lessonId", -1))).today!!.lessons.single().lessonId)
+    }
+
+    @Test fun rosterMembershipUsesOnlyTheSamePersonalTableAsTheSchedule() {
+        val data = JSONObject(print(activity().put("lessonId", 101)))
+        data.getJSONArray("studentTableVms").put(
+            JSONObject().put("activities", JSONArray().put(activity().put("lessonId", 102))),
+        )
+        assertTrue(TimetableParser.hasOwnLesson(data.toString(), "SYNTHETIC-002", 101))
+        assertFalse(TimetableParser.hasOwnLesson(data.toString(), "SYNTHETIC-001", 101))
+        assertFalse(TimetableParser.hasOwnLesson(data.toString(), "SYNTHETIC-002", 102))
+        assertFalse(TimetableParser.hasOwnLesson(print(activity(day = 0).put("lessonId", 101)), "SYNTHETIC-002", 101))
+        assertInvalid { TimetableParser.hasOwnLesson(data.put("success", false).toString(), "SYNTHETIC-002", 101) }
+    }
+
     @Test fun fillsRemarkFromScheduleDetailBeforeDiff() {
         val source = activity().put("lessonId", 101)
         source.remove("remark")

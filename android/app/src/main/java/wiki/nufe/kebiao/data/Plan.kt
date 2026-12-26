@@ -156,7 +156,6 @@ data class DayPlan(
     val empty: String,
     val tomorrowHint: String? = null,
     val preview: Preview? = null,
-    val showPreviewTitle: Boolean = true,
     val emptyKind: EmptyKind = EmptyKind.NONE,
     val statusSummary: String = "今日无事",
     val emptySubtitle: String? = null,
@@ -260,7 +259,6 @@ fun buildTodayPlan(payload: Payload, now: Now): DayPlan {
             base.copy(
                 tomorrowHint = "明天还有 ${tomorrow.lessons.size} 节课",
                 preview = previewOf(tomorrow, now),
-                showPreviewTitle = false,
             )
         // 上课日且明天没课：今天上完课才补一句"明天没课"；同时向整学期扫描下次上课。
         normalDay ->

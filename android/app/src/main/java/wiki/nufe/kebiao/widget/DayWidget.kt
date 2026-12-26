@@ -16,6 +16,7 @@ import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.cornerRadius
+import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.layout.Alignment
@@ -29,25 +30,25 @@ import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.width
+import kotlin.math.ceil
 import wiki.nufe.kebiao.data.Cancelled
 import wiki.nufe.kebiao.data.DayPlan
 import wiki.nufe.kebiao.data.EmptyKind
 import wiki.nufe.kebiao.data.Exam
 import wiki.nufe.kebiao.data.Now
 import wiki.nufe.kebiao.data.Note
-import wiki.nufe.kebiao.data.Tone
-import wiki.nufe.kebiao.data.Payload
-import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.data.Slot
 import wiki.nufe.kebiao.data.State
+import wiki.nufe.kebiao.data.Tone
 import wiki.nufe.kebiao.data.WEEKDAY
+import wiki.nufe.kebiao.data.WidgetListStyle
 import wiki.nufe.kebiao.data.buildTodayPlan
 import wiki.nufe.kebiao.data.headerNote
 import wiki.nufe.kebiao.data.isRestMessage
 import wiki.nufe.kebiao.data.lessonMs
 import wiki.nufe.kebiao.data.shortDate
 
-/** 今天：正在上的课倒计时到下课，下一节 1 小时内倒计时到上课；今天全部上完后直接显示明天的完整课表。 */
+/** 今天还有课时显示剩余课程，没有时预告下一个有课日。 */
 class TodayWidget : DayWidget()
 
 class TodayReceiver : GlanceAppWidgetReceiver() {
@@ -59,7 +60,9 @@ class TodayReceiver : GlanceAppWidgetReceiver() {
     }
 }
 
-private const val ROW_H = 44      // 列表一行（课名 + 时间教室）的高度，含间距；汉字行高约 1.4 倍字号
+private const val CARD_H = 40
+private const val CARD_GAP = 4
+private const val ROW_H = CARD_H + CARD_GAP
 private const val HEADER_H = 26
 
 open class DayWidget : GlanceAppWidget() {
@@ -73,7 +76,7 @@ open class DayWidget : GlanceAppWidget() {
             val data = rememberWidgetData(context)
             GlanceTheme(colors = WidgetColors) {
                 val message = placeholderMessage(data)
-                if (message != null) Placeholder(context, message) else DayContent(context, data)
+                if (message != null) Placeholder(context, message) else DayContent(context, data, Now.current())
             }
         }
     }
@@ -113,25 +116,49 @@ private fun PreviewLesson(name: String, meta: String, color: String) {
 }
 
 @Composable
-private fun DayContent(context: Context, data: WidgetData) {
+internal fun DayContent(context: Context, data: WidgetData, now: Now) {
     val snapshot = data.snapshot!!
-    val now = Now.current()
     val plan = buildTodayPlan(snapshot.payload, now)
     val size = LocalSize.current
     val tablet = context.resources.configuration.smallestScreenWidthDp >= 600
     // 平板只把 1×1 当小号；1×2 / 2×2 用列表。手机沿用原来的宽度判断，避免改坏手机上正常的版面。
     val small = if (tablet) size.width < 220.dp && size.height < 220.dp else size.width < 200.dp
-    val smallList = small && Repository(context).widgetSmallList
-    val tomorrowList = if (smallList && plan.slots.isEmpty() && !plan.showPreviewTitle &&
-        plan.emptyKind != EmptyKind.ALL_CANCELLED && plan.cancelled.isEmpty()
-    ) plan.preview else null
-    val changed = plan.slots.any { it.lesson.changed } || plan.cancelled.isNotEmpty()
+    val style = if (small) data.smallListStyle else null
+    // 普通无课日和课后都列出下一个有课日。今日停课、开学倒计时等状态仍优先展示。
+    val listPreview = if (style != null && plan.cancelled.isEmpty()) {
+        when (plan.emptyKind) {
+            EmptyKind.FINISHED, EmptyKind.REST_WEEKDAY, EmptyKind.REST_WEEKEND -> plan.preview
+            else -> null
+        }
+    } else null
+    val day = listPreview?.day ?: plan.day
+    val slots = listPreview?.slots ?: plan.slots
+    val cancelled = listPreview?.cancelled ?: plan.cancelled
+    val changed = slots.any { it.lesson.changed } || cancelled.isNotEmpty()
     val note = if (data.needsLogin) {
         Note(if (small) "App 内登录" else "在 App 重新登录", Tone.WARN)
-    } else headerNote(snapshot, plan.day, now, compact = small, changed = changed)
-    val dateText = (tomorrowList?.day ?: plan.day)?.let { "周${WEEKDAY[it.weekday]} ${shortDate(it.date)}" }.orEmpty()
-    val count = tomorrowList?.slots?.size ?: plan.slots.size
+    } else headerNote(snapshot, day, now, compact = small, changed = changed)
+    val dateText = day?.let {
+        if (small && (size.width < 134.dp || data.needsLogin)) shortDate(it.date)
+        else "周${WEEKDAY[it.weekday]} ${shortDate(it.date)}"
+    }.orEmpty()
+    val laterPreview = listPreview != null && listPreview.daysAway > 1
+    val title = when {
+        laterPreview -> dateText
+        listPreview != null -> "明天"
+        else -> plan.title
+    }
+    val count = slots.size
+    val exam = if (laterPreview) snapshot.payload.nextExam else null
+    val compact = style == WidgetListStyle.COMPACT && count > 0
+    val padding = if (compact || (style != null && count > 0 && size.height < 110.dp)) 8.dp else PADDING
+    val listHeight = size.height.value - padding.value * 2 - HEADER_H -
+        (if (exam != null) MORE_H else 0f) - (if (cancelled.isNotEmpty()) MORE_H else 0f)
+    val capacity = cardCapacity(listHeight)
+    val scroll = style == WidgetListStyle.SCROLL && count > capacity && count > 1 && listHeight >= MORE_H
     val subtitle = when {
+        scroll -> "$count 门 ↕"
+        laterPreview -> "共 $count 门"
         small && count > 0 -> "还有 $count 门"
         small -> plan.statusSummary
         count > 0 && dateText.isNotEmpty() -> "$dateText · 还有 $count 门"
@@ -139,17 +166,24 @@ private fun DayContent(context: Context, data: WidgetData) {
         dateText.isNotEmpty() -> "$dateText · ${plan.statusSummary}"
         else -> plan.statusSummary
     }
-    WidgetRoot(onClick = openApp(context, "day")) {
+    WidgetRoot(onClick = openApp(context, "day"), verticalPadding = padding) {
         Column(modifier = GlanceModifier.fillMaxSize()) {
-            Header(if (tomorrowList != null) "明天" else plan.title, if (data.needsLogin) "" else subtitle, if (small && !data.needsLogin) null else note, compact = small)
+            Header(title, if (data.needsLogin) "" else subtitle, if (small && !data.needsLogin) null else note, compact = small)
             Spacer(GlanceModifier.height(4.dp))
             when {
-                tomorrowList != null -> LessonList(context, tomorrowList.slots, tomorrowList.cancelled, null, size.height.value - PADDING.value * 2 - HEADER_H)
-                plan.slots.isEmpty() && small -> SmallEmptyFocus(plan, snapshot.payload.nextExam)
-                plan.slots.isEmpty() -> EmptyState(context, plan, snapshot.payload.nextExam)
-                smallList -> LessonList(context, plan.slots, plan.cancelled, null, size.height.value - PADDING.value * 2 - HEADER_H)
-                small -> Focus(context, plan)
-                else -> LessonList(context, plan.slots, plan.cancelled, plan.day?.date, size.height.value - PADDING.value * 2 - HEADER_H)
+                slots.isEmpty() && small -> SmallEmptyFocus(plan, snapshot.payload.nextExam)
+                slots.isEmpty() -> EmptyState(context, plan, snapshot.payload.nextExam)
+                small && style == null -> Focus(context, plan)
+                else -> {
+                    // 通知和日期固定在列表上方，滑动时也能看见。
+                    if (exam != null) Label("考试 · ${exam.course}", size = 10.sp, bold = true, color = solid(WARN))
+                    if (cancelled.isNotEmpty()) Label(cancelledText(cancelled), size = 10.sp, color = solid(WARN))
+                    when {
+                        scroll -> ScrollingLessonList(context, slots, compact = capacity == 0)
+                        compact || capacity == 0 -> CompactLessonList(context, slots, listHeight)
+                        else -> LessonList(context, slots, if (small) null else day?.date, listHeight)
+                    }
+                }
             }
         }
     }
@@ -234,27 +268,77 @@ internal fun fitRoom(room: String, width: Float, measure: (String) -> Float): St
 
 fun cancelledText(list: List<Cancelled>) = "停课：" + list.joinToString("、") { "${it.name} ${it.start}" }
 
-/**
- * 中 / 大号：按高度能放几行就放几行，放不下的合成“还有 N 节”；有停课时停课比“还有 N 节”更要紧，挤掉最后一节。
- * 大号（拉高拉宽）再写上教师。
- */
+/** 卡片之间才留间距。每行包含自己的间距，避免 5、6 门课时超过 Glance 的 10 个直接子项上限。 */
+internal fun cardCapacity(height: Float) = ((height + CARD_GAP) / ROW_H).toInt().coerceIn(0, 10)
+
 @Composable
-private fun ColumnScope.LessonList(context: Context, slots: List<Slot>, cancelled: List<Cancelled>, date: String?, height: Float) {
+private fun LessonList(context: Context, slots: List<Slot>, date: String?, height: Float) {
     val size = LocalSize.current
     val showTeacher = size.width.value >= 250 && size.height.value >= 250
-    val fitAll = ((height + 4) / ROW_H).toInt()
-    val reserve = (if (cancelled.isNotEmpty()) MORE_H else 0f)
-    val shown = if (slots.size <= ((height - reserve + 4) / ROW_H).toInt()) slots
-    else slots.take(maxOf(1, ((height - reserve - MORE_H + 4) / ROW_H).toInt()))
-    for (slot in shown) {
-        LessonRow(context, slot, date, showTeacher)
-        Spacer(GlanceModifier.height(4.dp))
+    val shown = slots.take(cardCapacity(height))
+    Column(GlanceModifier.fillMaxWidth()) {
+        shown.forEachIndexed { index, slot ->
+            Column(GlanceModifier.fillMaxWidth().padding(top = if (index == 0) 0.dp else CARD_GAP.dp)) {
+                LessonRow(context, slot, date, showTeacher)
+            }
+        }
     }
-    if (cancelled.isNotEmpty() && fitAll > 0) Label(cancelledText(cancelled), size = 11.sp, color = solid(WARN))
+    // 标题已有总数，不为尾注挤掉一张原本能放下的卡片。
     val hidden = slots.size - shown.size
-    if (hidden > 0) {
+    if (hidden > 0 && height - (shown.size * ROW_H - CARD_GAP) >= MORE_H) {
         val last = slots.last().lesson
         Label("还有 $hidden 节 · 到 ${last.end}", size = 11.sp, color = GlanceTheme.colors.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun ColumnScope.ScrollingLessonList(context: Context, slots: List<Slot>, compact: Boolean) {
+    LazyColumn(GlanceModifier.fillMaxWidth().defaultWeight()) {
+        items(slots.size) { index ->
+            Column(
+                GlanceModifier.fillMaxWidth().clickable(openApp(context, "day"))
+                    .padding(top = if (index == 0) 0.dp else CARD_GAP.dp),
+            ) {
+                if (compact) {
+                    val lesson = slots[index].lesson
+                    Label("${lesson.start} · ${lesson.name}", size = 11.sp, bold = true, color = chipText(lesson.color))
+                } else {
+                    LessonRow(context, slots[index], date = null)
+                }
+            }
+        }
+    }
+}
+
+/** 每门一行。先保留开课时间和课名，能放下完整教室编号时再显示地点。 */
+@Composable
+private fun CompactLessonList(context: Context, slots: List<Slot>, height: Float) {
+    val size = LocalSize.current
+    val m = remember(context.resources.configuration.fontScale, context.resources.displayMetrics.density) {
+        TextMeasure(context)
+    }
+    val width = size.width.value - PADDING.value * 2
+    fun lineHeight(sp: Float) = ceil(m.height("00:00 课程", sp, true, width, 1))
+    val sp = listOf(12f, 11f, 10f).firstOrNull { lineHeight(it) * slots.size <= height } ?: 10f
+    val count = minOf(slots.size, (height / lineHeight(sp)).toInt().coerceIn(0, 10))
+    if (count == 0) return
+    val rowHeight = (height / count).toInt().coerceAtMost(24)
+    val timeWidth = ceil(m.width("00:00", sp, true)) + 6
+    Column(GlanceModifier.fillMaxWidth()) {
+        for (slot in slots.take(count)) {
+            val lesson = slot.lesson
+            val name = if (lesson.changed) "调 · ${lesson.name}" else lesson.name
+            val room = compactRoom(lesson.room)
+            val showRoom = lesson.room.isNotBlank() &&
+                timeWidth + m.width(name, sp, true) + 6 + m.width(room, 10f, false) <= width
+            Row(GlanceModifier.fillMaxWidth().height(rowHeight.dp), verticalAlignment = Alignment.CenterVertically) {
+                Label(lesson.start, size = sp.sp, bold = true, modifier = GlanceModifier.width(timeWidth.dp),
+                    color = if (slot.state == State.LIVE) solid(LIVE) else chipText(lesson.color))
+                Label(name, size = sp.sp, bold = true, modifier = GlanceModifier.defaultWeight(),
+                    color = if (lesson.changed) solid(WARN) else GlanceTheme.colors.onSurface)
+                if (showRoom) Label(room, size = 10.sp, color = GlanceTheme.colors.onSurfaceVariant)
+            }
+        }
     }
 }
 
@@ -270,12 +354,14 @@ private fun LessonRow(context: Context, slot: Slot, date: String?, showTeacher: 
     val metaSp = if (size.width.value < 200) 10f else 11f
     val countdownW = if (date != null && (live || slot.state == State.NEXT)) 64f else 0f
     val metaW = size.width.value - PADDING.value * 2 - 11f - countdownW
-    val time = "${lesson.start}–${lesson.end}"
-    val roomW = metaW - m.width("$time · ", metaSp, false)
+    val range = "${lesson.start}–${lesson.end}"
+    val roomW = metaW - m.width("$range · ", metaSp, false)
     val place = fitRoom(roomText(lesson.room), roomW) { m.width(it, metaSp, false) }
+    // 窄卡片写不下时间段和教室编号时，优先让人看清几点、去哪上课。
+    val time = if (size.width < 200.dp && m.width(place, metaSp, false) > roomW) lesson.start else range
     val meta = listOfNotNull(time, roomText(place, lesson.was),
         lesson.teachers.takeIf { showTeacher && it.isNotEmpty() }).joinToString(" · ")
-    Chip(lesson.color, height = 40.dp) {
+    Chip(lesson.color, height = CARD_H.dp) {
         Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = GlanceModifier.defaultWeight()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

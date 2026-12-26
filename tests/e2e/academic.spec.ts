@@ -105,6 +105,117 @@ test("room searches submit only the active time filters on a narrow screen", asy
   expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 });
 
+test("教室课表仅在提交时查教室，切换周次和学期后只显示对应排课", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 650 });
+  await page.route("**/api/rooms/options", (route) =>
+    route.fulfill({ json: { campuses: [{ id: 2, name: "仙林" }], room_types: [], units: [] } }),
+  );
+  const rooms = [
+    { id: 71, name: "博文楼 101", campus: "仙林", building: "博文楼", seats: 80 },
+    { id: 72, name: "博文楼 102", campus: "仙林", building: "博文楼", seats: null },
+  ];
+  const queries: Record<string, string>[] = [];
+  await page.route("**/api/rooms/search?*", (route) => {
+    const params = Object.fromEntries(new URL(route.request().url()).searchParams);
+    queries.push(params);
+    const room = rooms[Number(params.page) - 1];
+    return route.fulfill({
+      json: { rooms: params.q === "博文楼" ? [room] : [], has_more: params.page === "1" },
+    });
+  });
+  const activity = { weekday: 2, startUnit: 1, endUnit: 2, teachers: ["李老师"] };
+  await page.route("**/api/rooms/71/timetable?semester_id=161", (route) =>
+    route.fulfill({
+      json: {
+        current_week: 4,
+        week_indices: [3, 4],
+        activities: [
+          { ...activity, courseName: "金融数学", weekIndexes: [3] },
+          { ...activity, courseName: "会计学", weekIndexes: [4] },
+        ],
+      },
+    }),
+  );
+  await page.route("**/api/rooms/71/timetable?semester_id=160", (route) =>
+    route.fulfill({ json: { current_week: null, week_indices: [1], activities: [] } }),
+  );
+  let ready = false;
+  await page.route("**/api/rooms/72/timetable?semester_id=160", (route) =>
+    ready
+      ? route.fulfill({ json: { activities: [{ ...activity, courseName: "企业管理", weekIndexes: [6] }] } })
+      : route.fulfill({ status: 503, json: { detail: "暂时无法查询教室课表" } }),
+  );
+  await openAcademic(page);
+  await page.getByRole("button", { name: "找自习教室" }).click();
+  await page.getByRole("button", { name: "教室课表" }).click();
+  const dialog = page.getByRole("dialog", { name: "教室课表" });
+  const search = dialog.getByRole("searchbox", { name: "教室名称" });
+  await search.fill(" 博文楼 ");
+  expect(queries).toEqual([]);
+  const submit = dialog.getByRole("button", { name: "搜索教室" });
+  await submit.click();
+  await dialog.getByRole("button", { name: /博文楼 101/ }).click();
+  await expect(dialog.getByText("会计学")).toBeVisible();
+  const week = dialog.getByRole("combobox", { name: "选择周次" });
+  await expect(week).toHaveValue("4");
+  await week.selectOption("3");
+  await expect(dialog.getByText("会计学")).toBeHidden();
+  await expect(dialog.getByText("金融数学")).toBeVisible();
+  await dialog.getByLabel("选择学期").selectOption("160");
+  await expect(dialog.getByText("金融数学")).toBeHidden();
+  await expect(dialog.getByRole("button", { name: /博文楼 101/ })).toBeHidden();
+  expect(queries).toEqual([{ q: "博文楼", semester_id: "161", page: "1" }]);
+  await submit.click();
+  await dialog.getByRole("button", { name: /博文楼 101/ }).click();
+  await expect(dialog).toContainText("该学期暂无排课记录");
+  await dialog.getByRole("button", { name: "下一页" }).click();
+  await dialog.getByRole("button", { name: /博文楼 102/ }).click();
+  await expect(dialog.getByRole("button", { name: "下一页" })).toBeDisabled();
+  await expect(dialog.getByRole("alert")).toContainText("暂时无法查询教室课表");
+  ready = true;
+  await dialog.getByRole("button", { name: "重试" }).click();
+  await expect(dialog.getByText("企业管理")).toBeVisible();
+  await expect(week).toHaveValue("6");
+  expect(queries.slice(1)).toEqual([
+    { q: "博文楼", semester_id: "160", page: "1" },
+    { q: "博文楼", semester_id: "160", page: "2" },
+  ]);
+  expect(await dialog.locator(".room-timetable").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  await search.fill("未知教室");
+  await search.press("Enter");
+  await expect(dialog.getByText("没有匹配的教室")).toBeVisible();
+  await expect(dialog.getByText("企业管理")).toBeHidden();
+});
+
+test("教室搜索和课表在需要移动教务验证时均可原地恢复", async ({ page }) => {
+  await page.route("**/api/rooms/options", (route) =>
+    route.fulfill({ json: { campuses: [{ id: 2, name: "仙林" }], room_types: [], units: [] } }),
+  );
+  let searches = 0,
+    schedules = 0;
+  const expired = { status: 428, json: { detail: "学校统一认证已过期" } };
+  const room = { id: 87, name: "博远楼 203", campus: "仙林", building: "博远楼", seats: 90 };
+  await page.route("**/api/rooms/search?*", (route) =>
+    route.fulfill(searches++ ? { json: { rooms: [room], has_more: false } } : expired),
+  );
+  await page.route("**/api/rooms/87/timetable?semester_id=161", (route) =>
+    route.fulfill(schedules++ ? { json: { activities: [] } } : expired),
+  );
+  await openAcademic(page);
+  await page.getByRole("button", { name: "找自习教室" }).click();
+  await page.getByRole("button", { name: "教室课表" }).click();
+  const dialog = page.getByRole("dialog", { name: "教室课表" });
+  await dialog.getByRole("searchbox").fill("博远楼");
+  await dialog.getByRole("button", { name: "搜索教室" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("今日校园");
+  await dialog.getByRole("button", { name: "重试" }).click();
+  await dialog.getByRole("button", { name: /博远楼 203/ }).click();
+  await expect(dialog.getByRole("alert")).toContainText("统一认证已过期");
+  await dialog.getByRole("button", { name: "重试" }).click();
+  await expect(dialog).toContainText("该学期暂无排课记录");
+  expect([searches, schedules]).toEqual([2, 2]);
+});
+
 test("reading a notice updates the unread count and leaves other reminders unread", async ({ page }) => {
   await page.route("**/api/notices", (route) =>
     route.fulfill({

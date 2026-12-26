@@ -3,10 +3,10 @@ import { Search, Star, UsersRound, X } from "lucide-react";
 import { api, errorMessage, withQuery } from "../../api";
 import { useFeedback } from "../../components/Feedback";
 import { EmptyState, Spinner, cx } from "../../components/UI";
-import { WEEKDAY_LONG } from "../../lib/time.js";
-import type { Activity, Me } from "../../types";
+import type { Me } from "../../types";
 import { commonFreeSlots } from "./helpers.js";
-import { AcademicPanel, Refresh, ResourceView, SemesterSelect, useResource } from "./resource";
+import { AcademicPanel, SemesterSelect, useResource } from "./resource";
+import { WeeklyTimetable, type ScheduleData } from "./WeeklyTimetable";
 
 interface ClassInfo {
   id: number;
@@ -15,11 +15,8 @@ interface ClassInfo {
   grade: string;
   student_count: number | null;
 }
-interface ClassSchedule {
+interface ClassSchedule extends ScheduleData {
   adminclass: ClassInfo;
-  current_week: number | null;
-  week_indices: number[];
-  activities: Activity[];
   count: number;
 }
 
@@ -111,12 +108,8 @@ function ClassTimetable({
   onFavorite: () => void;
 }) {
   const [semester, setSemester] = useState(me.current_semester_id);
-  const [chosenWeek, setChosenWeek] = useState<number | null>(null);
   const resource = useResource<ClassSchedule>(timetablePath(item.id, semester));
   const { data } = resource;
-  const weeks = (data?.week_indices ?? []).map(Number).filter((week) => Number.isInteger(week) && week > 0);
-  const week = chosenWeek ?? (Number(data?.current_week) || weeks[0] || 1);
-  const activities = data?.activities.filter((x) => x.weekIndexes.includes(week)) ?? [];
 
   return (
     <>
@@ -137,67 +130,9 @@ function ClassTimetable({
           {favorite ? "已收藏" : "收藏"}
         </button>
       </header>
-      <div className="academic-toolbar">
-        <SemesterSelect
-          me={me}
-          value={semester}
-          onChange={(value) => {
-            setSemester(value);
-            setChosenWeek(null);
-          }}
-        />
-        {data && (
-          <select
-            className="select"
-            value={week}
-            onChange={(e) => setChosenWeek(Number(e.target.value))}
-            aria-label="选择周次"
-          >
-            {[...new Set([...weeks, week])]
-              .sort((a, b) => a - b)
-              .map((x) => (
-                <option key={x} value={x}>
-                  第 {x} 周
-                </option>
-              ))}
-          </select>
-        )}
-        <Refresh resource={resource} />
-      </div>
-      <ResourceView resource={resource}>
-        {() => (
-          <div className="class-week-list">
-            {WEEKDAY_LONG.map((day, index) => {
-              const rows = activities
-                .filter((x) => x.weekday === index + 1)
-                .sort((a, b) => a.startUnit - b.startUnit);
-              return (
-                <section key={day}>
-                  <h4>{day}</h4>
-                  {rows.length ? (
-                    rows.map((item, i) => (
-                      <article key={i}>
-                        <span>
-                          第 {item.startUnit}–{item.endUnit} 节
-                          <small>
-                            {item.startTime}–{item.endTime}
-                          </small>
-                        </span>
-                        <strong>{item.courseName}</strong>
-                        <p>
-                          {[item.campus, item.room, item.teachers?.join("、")].filter(Boolean).join(" · ")}
-                        </p>
-                      </article>
-                    ))
-                  ) : (
-                    <p className="muted-text">无课</p>
-                  )}
-                </section>
-              );
-            })}
-          </div>
-        )}
-      </ResourceView>
+      <WeeklyTimetable key={semester} resource={resource}>
+        <SemesterSelect me={me} value={semester} onChange={setSemester} />
+      </WeeklyTimetable>
     </>
   );
 }

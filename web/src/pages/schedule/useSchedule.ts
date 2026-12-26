@@ -16,6 +16,17 @@ type Snapshot = {
 };
 type ScheduleData = { semesterId: number; loading: boolean; timetable?: Timetable; error?: string };
 
+// 只记住校历公布的总周数，以便刷新后仍能跳到期末没有课的周。
+function savedWeekCount(id: number) {
+  try {
+    const weeks = Number(sessionStorage.getItem(`kb_term_weeks_${id}`));
+    if (Number.isInteger(weeks) && weeks > 0 && weeks <= 60) return weeks;
+  } catch {
+    /* Storage is optional. */
+  }
+  return 0;
+}
+
 async function fetchTimetable(semesterId: number, signal: AbortSignal) {
   const response = await api.get<Timetable>(withQuery("api/timetable", { semester_id: semesterId }), {
     signal,
@@ -53,7 +64,19 @@ export function useSchedule(me: Me, onMeChange: (patch: Partial<Me>) => void) {
   const [now, setNow] = useState(() => new Date());
   const { toast } = useFeedback();
   const { timetable, loading, error } = data;
-  const maxWeek = maxWeekOf(timetable);
+  const [calendarWeeks, setCalendarWeeks] = useState<Record<number, number>>({});
+  const rememberWeeks = useCallback(
+    (weeks: number) => {
+      setCalendarWeeks((prev) => (prev[semesterId] === weeks ? prev : { ...prev, [semesterId]: weeks }));
+      try {
+        sessionStorage.setItem(`kb_term_weeks_${semesterId}`, String(weeks));
+      } catch {
+        /* Storage is optional. */
+      }
+    },
+    [semesterId],
+  );
+  const maxWeek = Math.max(maxWeekOf(timetable), calendarWeeks[semesterId] ?? savedWeekCount(semesterId));
   const currentWeek =
     timetable?.week1_monday && semesterId === me.current_semester_id
       ? T.weekOf(now, timetable.week1_monday)
@@ -236,6 +259,7 @@ export function useSchedule(me: Me, onMeChange: (patch: Partial<Me>) => void) {
     semesterId,
     week,
     maxWeek,
+    rememberWeeks,
     day,
     view,
     loading,

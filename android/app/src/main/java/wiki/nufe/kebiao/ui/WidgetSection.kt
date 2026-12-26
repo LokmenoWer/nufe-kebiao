@@ -13,13 +13,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -35,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,6 +48,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import wiki.nufe.kebiao.R
 import wiki.nufe.kebiao.data.Repository
+import wiki.nufe.kebiao.data.WidgetListStyle
 import wiki.nufe.kebiao.remind.Reminders
 import wiki.nufe.kebiao.sync.Sync
 import wiki.nufe.kebiao.widget.TodayReceiver
@@ -141,10 +148,18 @@ internal fun WidgetSection() {
     val repo = remember { Repository(context) }
     var punctual by remember { mutableStateOf(repo.widgetPunctual) }
     var smallList by remember { mutableStateOf(repo.widgetSmallList) }
+    var listStyle by remember { mutableStateOf(repo.widgetListStyle) }
 
     fun setSmallList(value: Boolean) {
         smallList = value
         repo.widgetSmallList = value
+        scope.launch { Sync.redraw(context) }
+    }
+
+    fun setListStyle(value: WidgetListStyle) {
+        if (value == listStyle) return
+        listStyle = value
+        repo.widgetListStyle = value
         scope.launch { Sync.redraw(context) }
     }
 
@@ -157,13 +172,43 @@ internal fun WidgetSection() {
     SectionCard {
         Text("桌面小组件", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(10.dp))
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .toggleable(value = smallList, role = Role.Switch, onValueChange = ::setSmallList)
+                .heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Column(Modifier.weight(1f)) {
                 Text("小号显示课程列表", fontSize = 14.sp)
                 Spacer(Modifier.height(2.dp))
-                Hint("小号“今天”小组件展示多节课程列表，关闭则只显示单节。")
+                Hint("仅适用于小号“今天”小组件，关闭后只显示一节课。")
             }
-            Switch(checked = smallList, onCheckedChange = ::setSmallList)
+            Switch(checked = smallList, onCheckedChange = null)
+        }
+        if (smallList) {
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 8.dp),
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+            )
+            Column(Modifier.selectableGroup()) {
+                for (style in WidgetListStyle.entries) {
+                    val selected = style == listStyle
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .selectable(selected, role = Role.RadioButton, onClick = { setListStyle(style) })
+                            .heightIn(min = 48.dp)
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(style.label, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(2.dp))
+                            Hint(style.desc)
+                        }
+                        RadioButton(selected = selected, onClick = null, modifier = Modifier.padding(horizontal = 14.dp))
+                    }
+                }
+            }
         }
         // 只有普通精确闹钟可能被延后的 ROM 才需要选；其他手机不用为它多显示一个闹钟
         if (Reminders.needsAlarmClock()) {
@@ -194,7 +239,7 @@ private fun WidgetPickerDialog(
         Spacer(Modifier.height(4.dp))
         Hint("选择一种样式添加到桌面。")
         Spacer(Modifier.height(10.dp))
-        WidgetOption("今天", "展示当前或下一节课倒计时，今日课程结束后自动切换为明日课表", TodayReceiver::class.java, onPick)
+        WidgetOption("今天", "查看当前或下一节课，今天没课时预告下次上课。小号可在设置中切换为课程列表。", TodayReceiver::class.java, onPick)
         HorizontalDivider(
             modifier = Modifier.padding(vertical = 4.dp),
             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),

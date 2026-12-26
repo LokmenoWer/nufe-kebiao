@@ -63,6 +63,43 @@ object TimetableParser {
         }.toList()
     }
 
+    private fun personalTable(printData: String): JSONObject? {
+        val root = jsonObject(printData, "课表数据")
+        val error = root.opt("error")
+        require((!root.has("success") || root.opt("success") == true) &&
+            (error == null || error == JSONObject.NULL || error == false || error == "")) { "课表接口返回错误" }
+        val vms = root.optJSONArray("studentTableVms") ?: invalid("课表缺少 studentTableVms 数组")
+        if (vms.length() == 0) return null
+        return vms.optJSONObject(0) ?: invalid("studentTableVms[0] 不是对象")
+    }
+
+    private fun activityLessonId(row: JSONObject): Int? = integer(row.opt("lessonId")) ?: integer(row.opt("lesson_id"))
+
+    /** 人数来自本人的教学班摘要。不同教学班即使课名相同，也不能共用人数。 */
+    private fun studentCounts(student: JSONObject): Map<Int, Int> {
+        val counts = mutableMapOf<Int, Int>()
+        for (key in listOf("lessonSearchVms", "arrangedLessonSearchVms")) {
+            val rows = student.optJSONArray(key) ?: continue
+            for (i in 0 until rows.length()) {
+                val row = rows.optJSONObject(i) ?: continue
+                val id = (integer(row.opt("id")) ?: integer(row.opt("lessonId")))?.takeIf { it > 0 } ?: continue
+                counts[id] = integer(row.opt("stdCount"))?.takeIf { it >= 0 } ?: continue
+            }
+        }
+        return counts
+    }
+
+    /** 仅信任同一账号重新读取的个人教务课表。 */
+    internal fun hasOwnLesson(printData: String, studentCode: String, lessonId: Int): Boolean {
+        val student = personalTable(printData) ?: return false
+        if (studentCode.isBlank() || scalarText(student, "code") != studentCode) return false
+        if (lessonId <= 0) return false
+        val activities = student.optJSONArray("activities") ?: JSONArray()
+        if (readActivities(activities).any { it.lessonId == lessonId }) return true
+        val pending = student.optJSONArray("lessonSearchVms") ?: return false
+        return (0 until pending.length()).any { pending.optJSONObject(it)?.opt("id")?.toString()?.toIntOrNull() == lessonId }
+    }
+
     fun parse(
         courseHtml: String,
         printData: String,
@@ -72,18 +109,13 @@ object TimetableParser {
         scheduleRemarks: Map<Int, String> = emptyMap(),
     ): JSONObject {
         val (sid, name) = coursePage(courseHtml)
-        val root = jsonObject(printData, "课表数据")
-        val error = root.opt("error")
-        require((!root.has("success") || root.opt("success") == true) &&
-            (error == null || error == JSONObject.NULL || error == false || error == "")) { "课表接口返回错误" }
-        val vms = root.optJSONArray("studentTableVms") ?: invalid("课表缺少 studentTableVms 数组")
+        val vm = personalTable(printData)
         val student = JSONObject()
-        val activities = if (vms.length() == 0) emptyList() else {
-            val vm = vms.optJSONObject(0) ?: invalid("studentTableVms[0] 不是对象")
+        val activities = if (vm == null) emptyList() else {
             for (key in listOf("name", "code")) {
                 scalarText(vm, key).takeIf { it.isNotBlank() }?.let { student.put(key, it) }
             }
-            readActivities(vm.optJSONArray("activities") ?: invalid("课表缺少 activities 数组"), scheduleRemarks)
+            readActivities(vm.optJSONArray("activities") ?: invalid("课表缺少 activities 数组"), scheduleRemarks, studentCounts(vm))
         }
         val semesterDetail = detail?.takeIf { it.isNotBlank() }?.let { jsonObject(it, "学期详情") }
         require(semesterDetail == null || semesterDetail.isNull("id") || integer(semesterDetail.opt("id")) == sid) {
@@ -132,8 +164,8 @@ object TimetableParser {
                     normalizeChange(it.at, it.removed, it.added, ignoreRemarks = true)
                 }.toMutableList()
             }
-            val oldRaw = occurrences(readActivities(oldActivitiesArr), oldMonday)
-            val currentRaw = occurrences(activities, monday)
+            val oldRaw = occurrences(readActivities(oldActivitiesArr), oldMonday).keys
+            val currentRaw = occurrences(activities, monday).keys
             val old = if (oldHasRemarkField) oldRaw else oldRaw.map { it.copy(remark = "") }.toSet()
             val current = if (oldHasRemarkField) currentRaw else currentRaw.map { it.copy(remark = "") }.toSet()
             val removed = old - current
@@ -176,7 +208,8 @@ object TimetableParser {
         val activities = readActivities(timetable.optJSONArray("activities") ?: invalid("课表缺少 activities 数组"))
         val now = Instant.ofEpochMilli(nowMs).atZone(zone).withNano(0)
         val today = now.toLocalDate()
-        val all = occurrences(activities, monday)
+        val scheduled = occurrences(activities, monday)
+        val all = scheduled.keys
         val byDate = all.groupBy { it.date }
         val colors = courseColors(activities.map { it.name })
         val changes = recent(timetable.optJSONArray("changes"), sid, Math.floorDiv(nowMs, 1000))
@@ -184,7 +217,11 @@ object TimetableParser {
         fun day(target: LocalDate): JSONObject = days.getOrPut(target) {
             val week = Math.floorDiv(ChronoUnit.DAYS.between(monday, target), 7).toInt() + 1
             val current = byDate[target].orEmpty().filter { it.hasTime }.sortedWith(lessonOrder)
-            val lessons = current.associateWith { it.lesson(colors) }
+            val lessons = current.associateWith {
+                val activity = scheduled[it]
+                it.lesson(colors).put("lesson_id", activity?.lessonId).put("stdCount", activity?.studentCount)
+                    .put("lessonCode", activity?.lessonCode)
+            }
             val cancelled = markChanges(target, lessons, changes, colors)
             JSONObject().put("date", target.toString()).put("weekday", target.dayOfWeek.value)
                 .put("week", if (week >= 1) week else JSONObject.NULL)
@@ -275,18 +312,20 @@ object TimetableParser {
         val name: String, val lessonId: Int?, val teachers: List<String>, val weekday: Int, val startUnit: Int,
         val endUnit: Int, val weeks: List<Int>, val weeksText: String, val room: String,
         val building: String, val campus: String, val start: String, val end: String,
-        val remark: String,
+        val remark: String, val studentCount: Int?, val lessonCode: String?,
     ) {
         fun json() = JSONObject().put("courseName", name).put("lessonId", lessonId ?: JSONObject.NULL).put("teachers", JSONArray(teachers))
             .put("weekday", weekday).put("startUnit", startUnit).put("endUnit", endUnit)
             .put("weekIndexes", JSONArray(weeks)).put("weeksStr", weeksText)
             .put("room", room).put("building", building).put("campus", campus)
-            .put("startTime", start).put("endTime", end).put("remark", remark)
+            .put("startTime", start).put("endTime", end).put("remark", remark).put("stdCount", studentCount)
+            .put("lessonCode", lessonCode)
     }
 
     private fun readActivities(
         array: JSONArray,
         scheduleRemarks: Map<Int, String> = emptyMap(),
+        counts: Map<Int, Int> = emptyMap(),
     ): List<Activity> = (0 until array.length()).mapNotNull { i ->
         val a = array.optJSONObject(i) ?: invalid("第 ${i + 1} 条排课不是对象")
         require(a.has("courseName")) { "第 ${i + 1} 条排课缺少 courseName" }
@@ -331,13 +370,15 @@ object TimetableParser {
             text.substringBefore('(').substringBefore('（').trim().takeIf { it.isNotEmpty() }
         }.distinct().sorted() else emptyList()
         fun clock(key: String): String = scalarText(a, key).let { hm(it) ?: it }
-        val lessonId = integer(a.opt("lessonId")) ?: integer(a.opt("lesson_id"))
+        val lessonId = activityLessonId(a)
+        val lessonCode = (a.opt("lessonCode") as? String)?.trim()?.takeUnless { it.isEmpty() || it.equals("null", true) }
+        val studentCount = integer(a.opt("stdCount"))?.takeIf { it >= 0 } ?: lessonId?.let(counts::get)
         val rawRemark = listOf("remark", "scheduleRemark", "activityRemark")
             .firstNotNullOfOrNull { cleanRemark(a.opt(it)).ifEmpty { null } }.orEmpty()
         val remark = rawRemark.ifEmpty { lessonId?.let(scheduleRemarks::get)?.let(::cleanRemark).orEmpty() }
         Activity(name, lessonId, names, weekday, su, maxOf(eu ?: su, su), weeks, weeksText,
             scalarText(a, "room"), scalarText(a, "building"), scalarText(a, "campus"),
-            clock("startTime"), clock("endTime"), remark)
+            clock("startTime"), clock("endTime"), remark, studentCount, lessonCode)
     }
 
     /** 在调课比较前取得需要补充备注的教学班，避免先 diff、后补字段造成每轮假变动。 */
@@ -349,7 +390,7 @@ object TimetableParser {
             val activities = vms.optJSONObject(i)?.optJSONArray("activities") ?: continue
             for (j in 0 until activities.length()) {
                 val activity = activities.optJSONObject(j) ?: continue
-                val id = integer(activity.opt("lessonId")) ?: integer(activity.opt("lesson_id"))
+                val id = activityLessonId(activity)
                 if (id != null && id > 0) ids += id
             }
         }
@@ -434,7 +475,8 @@ object TimetableParser {
         }
     }
 
-    private fun occurrences(activities: List<Activity>, monday: LocalDate): Set<Occurrence> {
+    // 教学班 ID 和选课人数仅用于课程详情，不参与排课去重、调课差分和历史匹配。
+    private fun occurrences(activities: List<Activity>, monday: LocalDate): Map<Occurrence, Activity?> {
         // Port of ics.unit_times: infer only the observed boundary of a unit, never invent a bell table.
         val starts = mutableMapOf<Int, String>()
         val ends = mutableMapOf<Int, String>()
@@ -442,15 +484,27 @@ object TimetableParser {
             if (a.start.isNotEmpty()) starts.putIfAbsent(a.startUnit, a.start)
             if (a.end.isNotEmpty()) ends.putIfAbsent(a.endUnit, a.end)
         }
-        return activities.flatMap { a ->
+        val result = linkedMapOf<Occurrence, Activity?>()
+        activities.forEach { a ->
             val start = a.start.ifEmpty { starts[a.startUnit].orEmpty() }
             val end = a.end.ifEmpty { ends[a.endUnit].orEmpty() }
-            a.weeks.map { w ->
-                Occurrence(monday.plusWeeks((w - 1).toLong()).plusDays((a.weekday - 1).toLong()),
+            a.weeks.forEach { w ->
+                val occurrence = Occurrence(monday.plusWeeks((w - 1).toLong()).plusDays((a.weekday - 1).toLong()),
                     a.name, hm(start).orEmpty(), hm(end).orEmpty(), a.startUnit, a.endUnit,
                     a.room.ifEmpty { a.building }, a.campus, a.teachers, a.remark)
+                // 多个教学班的排课完全重合时，不能仅凭课名猜测要查询哪一班。
+                val previous = result[occurrence]
+                result[occurrence] = when {
+                    occurrence !in result -> a
+                    previous == null || previous.lessonId != a.lessonId -> null
+                    else -> previous.copy(
+                        studentCount = previous.studentCount?.takeIf { it == a.studentCount },
+                        lessonCode = previous.lessonCode?.takeIf { it == a.lessonCode },
+                    )
+                }
             }
-        }.toSet()
+        }
+        return result
     }
 
     private data class Change(val at: Long, val removed: List<Occurrence>, val added: List<Occurrence>) {

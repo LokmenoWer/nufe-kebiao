@@ -49,6 +49,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import wiki.nufe.kebiao.data.AcademicHubCache
 import wiki.nufe.kebiao.data.AcademicPrefetcher
+import wiki.nufe.kebiao.data.MobileAcademicSession
 import wiki.nufe.kebiao.data.Profile
 import wiki.nufe.kebiao.data.AppUpdater
 import wiki.nufe.kebiao.data.Repository
@@ -81,6 +82,7 @@ internal fun AppRoot(
     var snapshot by remember { mutableStateOf(repo.cached()) }
     var hasTimetable by remember { mutableStateOf(repo.hasTimetable) }
     var needsLogin by remember { mutableStateOf(repo.needsLogin) }
+    ObserveMobileAcademicSession(needsLogin)
     var profile by remember { mutableStateOf<Profile?>(null) }
     val updater = remember { AppUpdater(context) }
     val updateFlow = remember { UpdateFlow(context, updater, scope) }
@@ -247,6 +249,7 @@ internal fun AppRoot(
     }
 
     val onResume by rememberUpdatedState {
+        MobileAcademicSession.current.expireIfNeeded()
         notificationsOk = Reminders.canNotify(context)
         exactOk = Build.VERSION.SDK_INT < 31 || exactAlarms?.canScheduleExactAlarms() == true
         promotedOk = isPromotedPermissionOk(context)
@@ -394,6 +397,7 @@ internal fun AppRoot(
                 ) { (target, targetPulse) ->
                     when (target) {
                         Tab.Timetable -> HomeScreen(
+                            repo = repo,
                             snapshot = snapshot,
                             needsLogin = needsLogin,
                             busy = busy || loggingIn,

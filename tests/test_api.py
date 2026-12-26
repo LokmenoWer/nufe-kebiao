@@ -305,6 +305,150 @@ def test_login_and_isolation(up):
     assert a.get("/api/timetable").json()["week1_monday"] == "2026-09-07"
 
 
+def test_classmates_check_personal_timetable_and_live_enrolment(up, monkeypatch):
+    from app import academic
+
+    up.course_override = "高数"
+    own = {**_timetable("2023001", "高数")["activities"][0], "lessonId": 300}
+    up.extra_activities["2023001"] = [own]
+    a, b = TestClient(app), TestClient(app)
+    url = "/api/lessons/300/classmates?semester_id=161"
+    assert a.get(url).status_code == 401
+    assert _login(a, "2023001").is_success and _login(b, "2023002").is_success
+    session = object()
+    monkeypatch.setattr(academic, "_session", lambda uid: session)
+    vm = {"code": "2023001", "activities": []}
+
+    def get_print_data(upstream, sid):
+        assert upstream is session and sid == 161
+        return {"studentTableVms": [vm, {"activities": [own]}]}
+
+    fetched = []
+    courses = []
+
+    def get_mobile(uid, csrf, path):
+        assert uid == service_uid("2023001") and csrf
+        fetched.append(path)
+        if path == "/lesson/student/course-table/161":
+            return courses
+        return [{"nameZh": "示例乙", "telephone": "never-exposed", "portraitKey": "private"}]
+
+    monkeypatch.setattr(jwxt, "get_print_data", get_print_data)
+    def fetch(uid, csrf, operation):
+        return operation(lambda path: get_mobile(uid, csrf, path))
+
+    monkeypatch.setattr(academic.mobile, "fetch", fetch)
+    assert a.get("/api/lessons/0/classmates?semester_id=161").status_code == 422
+    assert a.get("/api/lessons/300/classmates").status_code == 422
+    assert a.get("/api/lessons/300/classmates?semester_id=141").status_code == 404
+    assert a.get("/api/lessons/301/classmates?semester_id=161").status_code == 404
+    with monkeypatch.context() as expired:
+        def expired_session(uid):
+            raise jwxt.SessionExpired()
+
+        expired.setattr(academic, "_session", expired_session)
+        assert a.get(url).status_code == 403
+    assert a.get(url).status_code == 404  # 已退课或仅出现在别人的课表
+    vm.update(code="2023002", activities=[own])
+    assert a.get(url).status_code == 403
+    vm.update(code="2023001")
+    assert b.get(url).status_code == 403
+    assert fetched == []
+    # 移动教务未确认课程时，不能只凭电脑端记录请求名单。
+    assert a.get(url).status_code == 404
+    assert fetched == ["/lesson/student/course-table/161"]
+    courses.append({"id": 300, "course": {"nameZh": "高数"}, "students": ["private"]})
+    response = a.get(url)
+    rows = [{"name": "示例乙", "adminclass": None, "student_code": None, "position": 1}]
+    assert response.json() == {"classmates": rows}
+    assert response.headers["Cache-Control"] == "no-store"
+    assert fetched[-1] == "/lesson/student/class-mates/300"
+    vm.update(activities=[], lessonSearchVms=[{"id": 300}])
+    assert a.get(url).json() == {"classmates": rows}  # 未排课的本人课程
+    assert "示例乙" not in a.get("/api/timetable").text
+    assert not db.connect().execute("SELECT 1 FROM academic_cache WHERE user_id=?", (service_uid("2023001"),)).fetchone()
+
+
+def test_mobile_academics_reuse_school_login_and_expire_with_one_session(up, monkeypatch):
+    from app.academic_ops import mobile
+
+    client, other = TestClient(app), TestClient(app)
+    search = "/api/rooms/search?semester_id=161&q=Z3&page=2"
+    timetable = "/api/rooms/101/timetable?semester_id=161"
+    calendar = "/api/academic/calendar?semester_id=161"
+    courses = "/api/academic/courses?semester_id=161"
+    todos = "/api/academic/todos"
+    for path in (search, timetable, calendar, courses, todos):
+        assert client.get(path).status_code == 401
+    assert _login(client, "2023001").is_success and _login(other, "2023001").is_success
+    uid = service_uid("2023001")
+    headers = _csrf(client)
+    calls = []
+    room = {"nameZh": "Z3-101", "id": 101}
+
+    def request(self, method, url, **kw):
+        calls.append(url)
+        assert method.lower() == "get" and not kw["allow_redirects"]
+        response = requests.Response()
+        response._content_consumed = True
+        response.status_code = 200
+        response._content = b""
+        if url == cas.AUTH_BASE + "/login":
+            assert kw["params"] == {"service": mobile.SERVICE}
+            assert {c.domain for c in self.cookies} == {cas.AUTH_HOST}
+            response.status_code = 302
+            response.headers["Location"] = mobile.SERVICE + "&ticket=example-ticket"
+            return response
+        assert not self.cookies
+        if url == mobile.LOGIN:
+            assert kw["params"] == {"redirect_uri": mobile.HOME, "ticket": "example-ticket"}
+            response.status_code = 302
+            response.headers["Location"] = mobile.HOME + "?state=null&idToken=temporary-mobile-token"
+            return response
+        assert kw["headers"]["X-Id-Token"] == "temporary-mobile-token"
+        if url == mobile.API + "/lesson/room/searchRooms":
+            assert kw["params"] == {"name": "Z3", "semesterAssoc": 161, "queryPage__": "2,30"}
+            body = {"data": {"data": [room], "_page_": {"totalRows": 31}}}
+        elif url == mobile.API + "/lesson/room/getLessons":
+            assert kw["params"] == {"semesterAssoc": 161, "roomAssoc": 101}
+            slot = {"room": room, "weekday": 1, "weekIndex": 5, "startUnit": 1, "endUnit": 2}
+            body = {"data": [{"course": {"nameZh": "高数"}, "schedules": [slot]}]}
+        elif url == mobile.API + "/lesson/student/course-table/161":
+            body = {"data": [{"id": 1, "course": {"nameZh": "社会实践"}, "students": ["private"],
+                              "scheduleState": "unpublish", "schedules": []}]}
+        elif url == mobile.DOOR + "/calendar/get-all-semesters":
+            body = {"data": [{"id": 161, "startDate": "2026-09-07", "endDate": "2027-01-17",
+                              "weekIndices": list(range(1, 20))}]}
+        elif url == mobile.DOOR + "/calendar/get-calendar-event":
+            assert kw["params"] == {"semesterId": 161}
+            body = {"data": []}
+        else:
+            assert url == mobile.DOOR + "/todo/getTodos"
+            assert kw["headers"]["Authorization"] == "JWTToken  temporary-mobile-token"
+            body = {"todos": [{"item": "评教", "todoCount": 3, "appUrl": "private"}, {"item": "无", "todoCount": 0}]}
+        response._content = json.dumps(body).encode()
+        return response
+
+    monkeypatch.setattr(mobile.PoliteSession, "request", request)
+    result = client.get(search)
+    assert result.headers["Cache-Control"] == "no-store"
+    assert result.json()["rooms"][0]["name"] == "Z3-101"
+    assert result.json()["has_more"] is False
+    assert client.get(timetable).json()["activities"][0]["courseName"] == "高数"
+    assert client.get(calendar).json()["weeks"] == 19
+    assert client.get(todos).json() == {"todos": [{"name": "评教", "count": 3}]}
+    result = client.get(courses)
+    assert "private" not in result.text and result.json()["courses"][0]["unpublished"]
+    assert calls.count(mobile.LOGIN) == 1
+    assert other.get(search).is_success
+    assert calls.count(mobile.LOGIN) == 2
+    assert client.post("/api/logout", headers=headers).is_success
+    assert (uid, headers["X-CSRF-Token"]) not in mobile._tokens
+    assert (uid, _csrf(other)["X-CSRF-Token"]) in mobile._tokens
+    assert other.post("/api/logout-all", headers=_csrf(other)).is_success
+    assert not any(key[0] == uid for key in mobile._tokens)
+
+
 def test_wrong_password_and_terms(up):
     c = TestClient(app)
     r = _login(c, "2023001", pw="bad")

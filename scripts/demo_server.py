@@ -185,6 +185,7 @@ def demo_fetch(session, semester_id=None, page_html=None):
         data["semester_id"] = sid
         name = next((s["name"] for s in SAMPLE.get("semesters", []) if s["id"] == sid), None)
         data["semester_name"] = name or str(sid)
+    data["activities"] = demo_academic.activities(data["semester_id"])
     return data
 
 
@@ -196,6 +197,7 @@ def _install_demo_patches():
     cas.LoginFlow = DemoFlow
     cas.login = lambda *a, **k: None
     jwxt.fetch_timetable = demo_fetch
+    jwxt.get_print_data = demo_academic.print_data
     demo_academic.install(academic)
     cs._session = lambda uid: None
     cs._token = lambda uid, session: (session, DEMO_SELECTION_KEY)

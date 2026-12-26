@@ -1,10 +1,11 @@
-import { Fragment } from "react";
+import { Fragment, useState } from "react";
 import {
   ArrowRight,
   Clock3,
   Coffee,
   MapPin,
   UserRound,
+  UsersRound,
   CalendarDays,
   GraduationCap,
   StickyNote,
@@ -14,6 +15,7 @@ import * as T from "../../lib/time.js";
 import { formatTimeRange, formatUnits, formatUnitsWithTime } from "../../lib/courses.js";
 import { layoutItems, layoutTimeline, timeBoundaries } from "../../lib/overlap.js";
 import type { LessonItem } from "../../types";
+import { Classmates } from "./Classmates";
 
 const WEEKDAYS = T.WEEKDAY_LONG;
 
@@ -395,30 +397,66 @@ export function DayView({
 
 export function LessonDetail({
   item,
+  semesterId,
   monday,
   week,
   onClose,
 }: {
   item: LessonItem;
+  semesterId: number;
   monday: Date | null;
   week: number;
   onClose: () => void;
 }) {
-  const activity = item.activity;
+  const [showClassmates, setShowClassmates] = useState(false);
+  const { lessonId, lessonCode } = item.activity;
+  const hasLesson = lessonId != null && Number.isSafeInteger(lessonId) && lessonId > 0;
   const date = monday ? T.addDays(monday, item.day) : null;
+  return (
+    <Modal title={item.courseName} onClose={onClose} className="lesson-modal">
+      <div className="lesson-modal-color" style={{ background: item.color }} />
+      {hasLesson ? (
+        <div className="segmented" role="group" aria-label="课程信息">
+          <button
+            className={showClassmates ? "" : "active"}
+            aria-pressed={!showClassmates}
+            onClick={() => setShowClassmates(false)}
+          >
+            <CalendarDays />
+            课程详情
+          </button>
+          <button
+            className={showClassmates ? "active" : ""}
+            aria-pressed={showClassmates}
+            onClick={() => setShowClassmates(true)}
+          >
+            <UsersRound />
+            同班同学
+          </button>
+        </div>
+      ) : (
+        <span className="eyebrow">课程详情</span>
+      )}
+      <h2>{item.courseName}</h2>
+      <p className="lesson-modal-sub">
+        第 {week} 周{date ? ` · ${date.getMonth() + 1} 月 ${date.getDate()} 日 ${WEEKDAYS[item.day]}` : ""}
+        {lessonCode && ` · 教学班 ${lessonCode}`}
+      </p>
+      {hasLesson && <Classmates lessonId={showClassmates ? lessonId : null} semesterId={semesterId} />}
+      {!showClassmates && <LessonInfo item={item} />}
+    </Modal>
+  );
+}
+
+function LessonInfo({ item }: { item: LessonItem }) {
+  const activity = item.activity;
   const weeks = activity.weeksStr
     ? `${activity.weeksStr} 周`
     : activity.weekIndexes?.length
       ? `第 ${activity.weekIndexes.join("、")} 周`
       : "—";
   return (
-    <Modal title={item.courseName} onClose={onClose} className="lesson-modal">
-      <div className="lesson-modal-color" style={{ background: item.color }} />
-      <span className="eyebrow">课程详情</span>
-      <h2>{item.courseName}</h2>
-      <p className="lesson-modal-sub">
-        第 {week} 周{date ? ` · ${date.getMonth() + 1} 月 ${date.getDate()} 日 ${WEEKDAYS[item.day]}` : ""}
-      </p>
+    <>
       <div className="lesson-modal-time">
         <Clock3 />
         <div>
@@ -441,6 +479,15 @@ export function LessonDetail({
           </dt>
           <dd>{(activity.teachers || []).join("、") || "—"}</dd>
         </div>
+        {activity.stdCount != null && Number.isSafeInteger(activity.stdCount) && activity.stdCount >= 0 && (
+          <div>
+            <dt>
+              <UsersRound />
+              选课人数
+            </dt>
+            <dd>{activity.stdCount} 人</dd>
+          </div>
+        )}
         <div>
           <dt>
             <CalendarDays />
@@ -463,6 +510,6 @@ export function LessonDetail({
           <dd>{activity.remark?.trim() || "无"}</dd>
         </div>
       </dl>
-    </Modal>
+    </>
   );
 }

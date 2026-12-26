@@ -71,6 +71,7 @@ _RELOAD_ORDER = (
     "app.android_releases",
     "app.notify",
     "app.academic_ops.cache",
+    "app.academic_ops.mobile",
     "app.academic_ops.parsers",
     "app.services.diff",
     "app.services.timetable_store",

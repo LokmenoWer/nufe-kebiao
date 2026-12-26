@@ -88,6 +88,14 @@ data class StudentInfo(
 
 data class MailInfo(val bound: Boolean, val email: String?)
 
+/** 教务名单中的原始位置从 1 开始，不随搜索筛选变化。仅用于当前课程弹窗。 */
+internal data class Classmate(
+    val name: String,
+    val studentCode: String?,
+    val position: Int,
+    val adminclass: String? = null,
+)
+
 data class Day(
     val date: String,              // 2026-11-02
     val weekday: Int,              // 1 = 周一
@@ -117,6 +125,9 @@ data class Lesson(
     val changed: Boolean,
     val was: String?,              // "原 A101" / "原 10:00"
     val remark: String = "",
+    val lessonId: Int? = null,     // 教务教学班 ID，仅用于按需查询课程详情
+    val studentCount: Int? = null,
+    val lessonCode: String? = null,
 ) {
     val startMinutes: Int = toMinutes(start)
     val endMinutes: Int = toMinutes(end)
@@ -133,6 +144,9 @@ data class Lesson(
             changed = o.optBoolean("changed"),
             was = o.str("was"),
             remark = o.optString("remark"),
+            lessonId = o.optInt("lesson_id").takeIf { it > 0 },
+            studentCount = o.optString("stdCount").toIntOrNull()?.takeIf { it >= 0 },
+            lessonCode = o.str("lessonCode"),
         )
     }
 }

@@ -5,6 +5,9 @@ export type Page = "schedule" | "academic" | "selection" | "connections" | "sett
 
 export interface Activity {
   courseName: string;
+  lessonId?: number | null;
+  lessonCode?: string;
+  stdCount?: number;
   teachers?: string[];
   weekday: number;
   startUnit: number;
