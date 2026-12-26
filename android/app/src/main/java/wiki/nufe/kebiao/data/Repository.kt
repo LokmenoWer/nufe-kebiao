@@ -30,6 +30,17 @@ enum class LiveDismissMode(val code: String, val label: String, val desc: String
     }
 }
 
+enum class WidgetListStyle(val code: String, val label: String, val desc: String) {
+    CARDS("cards", "完整卡片", "标题显示课程门数，放不下的卡片自动折叠。"),
+    SCROLL("scroll", "上下滚动", "在小组件里上下滑动，查看全部课程卡片。"),
+    COMPACT("compact", "紧凑单行", "每行显示上课时间和课名，一屏能看更多课。"),
+    ;
+
+    companion object {
+        fun fromCode(code: String?): WidgetListStyle = entries.firstOrNull { it.code == code } ?: CARDS
+    }
+}
+
 data class Snapshot(val payload: Payload, val fetchedAtMs: Long, val offline: Boolean)
 
 class Repository(context: Context) {
@@ -165,6 +176,11 @@ class Repository(context: Context) {
     var widgetSmallList: Boolean
         get() = prefs.getBoolean("widget_small_list", false)
         set(value) = prefs.edit().putBoolean("widget_small_list", value).apply()
+
+    // 列表样式与开关分开保存，切回单节后仍记住上次选择。
+    var widgetListStyle: WidgetListStyle
+        get() = WidgetListStyle.fromCode(prefs.getString("widget_list_style", null))
+        set(value) = prefs.edit().putString("widget_list_style", value.code).apply()
 
     private fun stored(): JSONObject? = synchronized(cacheLock) {
         val file = timetableFile.baseFile

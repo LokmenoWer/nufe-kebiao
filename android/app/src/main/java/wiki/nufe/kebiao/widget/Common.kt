@@ -58,6 +58,7 @@ import wiki.nufe.kebiao.data.Note
 import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.data.Snapshot
 import wiki.nufe.kebiao.data.Tone
+import wiki.nufe.kebiao.data.WidgetListStyle
 import wiki.nufe.kebiao.remind.Reminders
 import wiki.nufe.kebiao.sync.Sync
 import wiki.nufe.kebiao.ui.MainActivity
@@ -67,12 +68,14 @@ data class WidgetData(
     val snapshot: Snapshot?,
     val hasTimetable: Boolean,
     val needsLogin: Boolean,
+    val smallListStyle: WidgetListStyle? = null,
 )
 
 fun loadData(context: Context): WidgetData {
     val repo = Repository(context)
     val snapshot = repo.cached()
-    return WidgetData(snapshot, repo.hasTimetable, repo.needsLogin)
+    val style = if (repo.widgetSmallList) repo.widgetListStyle else null
+    return WidgetData(snapshot, repo.hasTimetable, repo.needsLogin, style)
 }
 
 /**
@@ -196,10 +199,11 @@ class RefreshAction : ActionCallback {
 }
 
 @Composable
-fun WidgetRoot(onClick: Action, content: @Composable () -> Unit) {
+fun WidgetRoot(onClick: Action, verticalPadding: Dp = PADDING, content: @Composable () -> Unit) {
     Box(
         modifier = GlanceModifier.fillMaxSize().appWidgetBackground().cornerRadius(20.dp)
-            .background(GlanceTheme.colors.widgetBackground).padding(PADDING).clickable(onClick),
+            .background(GlanceTheme.colors.widgetBackground)
+            .padding(horizontal = PADDING, vertical = verticalPadding).clickable(onClick),
         contentAlignment = Alignment.TopStart,
     ) { content() }
 }
