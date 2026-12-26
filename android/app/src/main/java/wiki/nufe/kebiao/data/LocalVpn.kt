@@ -133,11 +133,12 @@ object LocalVpnManager {
 internal object AndroidProxyBridge {
     fun start(config: LocalVpnConfig): String {
         val type = Class.forName("mobile.Mobile")
+        // gomobile 将 Go 的 int 映射到 Java long，反射查找必须匹配准确的参数类型。
         val method = type.getMethod(
-            "startProxy", String::class.java, Integer.TYPE, String::class.java, String::class.java,
+            "startProxy", String::class.java, java.lang.Long.TYPE, String::class.java, String::class.java,
             String::class.java, String::class.java, String::class.java,
         )
-        return method.invoke(null, config.server, config.serverPort, config.twfid, config.keepAliveUrl,
+        return method.invoke(null, config.server, config.serverPort.toLong(), config.twfid, config.keepAliveUrl,
             "127.0.0.1:${config.socksPort}", config.socksUsername, config.socksPassword) as String
     }
 

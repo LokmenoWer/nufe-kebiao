@@ -12,5 +12,7 @@ if [ -z "${ANDROID_NDK_HOME:-}" ] && [ -z "${ANDROID_NDK_ROOT:-}" ]; then
 fi
 go mod tidy
 mkdir -p ../../android/app/libs
-gomobile bind -v -target=android/arm64 -androidapi=26 \
+# 让 arm64 的 ELF 加载段适配使用 16 KiB 内存页的设备。
+gomobile bind -v -target=android/arm64 -androidapi=26 -trimpath \
+  -ldflags="-extldflags=-Wl,-z,max-page-size=16384" \
   -o ../../android/app/libs/zju-connect.aar .
