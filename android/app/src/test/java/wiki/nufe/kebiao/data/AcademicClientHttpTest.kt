@@ -79,6 +79,50 @@ class AcademicClientHttpTest {
     }
 
     @Test
+    fun classmatesRenewsAnExpiredSchoolSessionThenChecksTheSameSemesterAndAccount() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("<html>login</html>"))
+            server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/student/landing"))
+            server.enqueue(MockResponse().setBody("<html>OK</html>"))
+            // 续期后学校返回了另一个账号。即使它确实选了这门课，也不能获取它的名单。
+            server.enqueue(MockResponse().setBody(
+                """{"studentTableVms":[{"code":"OTHER","activities":[{"lessonId":101}]}]}""",
+            ))
+            val jar = SchoolCookieJar().apply { capture(SchoolUrls.AUTH, "CASTGC=synthetic") }
+            val client = AcademicClient(jar, "emulator-test", server.url("/"), allowed = { true })
+            assertThrows(SchoolPageException::class.java) { client.classmates("SYNTHETIC-001", 901, 101) }
+            assertEquals(4, server.requestCount)
+            val first = take(server)
+            assertAjax(first)
+            assertEquals("/student/for-std/course-table/semester/901/print-data?semesterId=901&hasExperiment=true", first.path)
+            val sso = take(server)
+            assertEquals("/student/sso/login", sso.path)
+            assertEquals(null, sso.getHeader("Cookie"))
+            assertEquals(null, sso.getHeader("Authorization"))
+            assertEquals("/student/landing", take(server).path)
+            val second = take(server)
+            assertAjax(second)
+            assertEquals(first.path, second.path)
+        }
+    }
+
+    @Test
+    fun classmatesDoesNotLoopOrTrySsoWithoutAnAuthSession() {
+        for (canRenew in listOf(false, true)) {
+            MockWebServer().use { server ->
+                server.enqueue(MockResponse().setResponseCode(401))
+                server.enqueue(MockResponse().setBody("<html>OK</html>"))
+                server.enqueue(MockResponse().setResponseCode(401))
+                val jar = SchoolCookieJar()
+                if (canRenew) jar.capture(SchoolUrls.AUTH, "CASTGC=synthetic")
+                val client = AcademicClient(jar, "emulator-test", server.url("/"), allowed = { true })
+                assertThrows(SchoolSessionExpired::class.java) { client.classmates("SYNTHETIC-001", 901, 101) }
+                assertEquals(if (canRenew) 3 else 1, server.requestCount)
+            }
+        }
+    }
+
+    @Test
     fun missingOrDroppedLessonDoesNotRequestClassmates() {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"studentTableVms":[{"code":"SYNTHETIC-001","activities":[]}]}"""))

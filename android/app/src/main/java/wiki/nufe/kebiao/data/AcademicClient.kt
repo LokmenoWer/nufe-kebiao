@@ -109,7 +109,7 @@ internal data class ParsedExam(
 
 /** Android 本机学校会话的学习助手客户端。只保留页面需要的字段，不写入本机课表。 */
 class AcademicClient(
-    jar: SchoolCookieJar,
+    private val jar: SchoolCookieJar,
     private val userAgent: String,
     private val baseUrl: HttpUrl = BASE.toHttpUrl(),
     private val allowed: (String) -> Boolean = SchoolUrls::allowed,
@@ -123,6 +123,7 @@ class AcademicClient(
         .callTimeout(35, TimeUnit.SECONDS).build()
     private var identity: AcademicIdentity? = null
     private var cachedCoursePage: Page? = null
+    private var triedRosterRenewal = false
     private val mobile by lazy { MobileAcademicClient(client, userAgent) }
 
     private fun execute(request: Request): Page {
@@ -520,7 +521,16 @@ class AcademicClient(
     /** 本机课表可能已过期或来自托管副本。用同一教务会话复核本人当学期的排课，再读取所选教学班。 */
     internal fun classmates(studentCode: String, semesterId: Int, lessonId: Int): List<Classmate> {
         require(semesterId > 0 && lessonId > 0)
-        val timetable = json(SchoolUrls.printData(semesterId).removePrefix(BASE), logErrorBody = false)
+        val path = SchoolUrls.printData(semesterId).removePrefix(BASE)
+        val timetable = try {
+            json(path, logErrorBody = false)
+        } catch (expired: SchoolSessionExpired) {
+            // 电脑端会话可能比统一认证先过期。移动凭据刷新后重查时也只做一次教务续期。
+            if (triedRosterRenewal || !jar.hasTgc) throw expired
+            triedRosterRenewal = true
+            getFollowing(SchoolUrls.SSO.removePrefix(BASE), logErrorBody = false)
+            json(path, logErrorBody = false)
+        }
         if (!TimetableParser.hasOwnLesson(timetable, studentCode, lessonId)) {
             throw SchoolPageException("无法在你的教务课表中确认这门课，请重新导入课表。")
         }
