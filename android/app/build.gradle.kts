@@ -36,8 +36,8 @@ android {
         applicationId = "wiki.nufe.kebiao"
         minSdk = 26
         targetSdk = 37
-        versionCode = 48
-        versionName = "2.7.2"
+        versionCode = 49
+        versionName = "2.8.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "SITE", "\"$kebiaoSite\"")
     }
