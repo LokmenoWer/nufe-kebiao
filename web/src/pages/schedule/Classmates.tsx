@@ -25,11 +25,16 @@ function validRoster(data: Roster) {
 export function Classmates({ lessonId, semesterId }: { lessonId: number | null; semesterId: number }) {
   const path =
     lessonId == null ? null : withQuery(`api/lessons/${lessonId}/classmates`, { semester_id: semesterId });
-  const resource = useApiResource<Roster>(path, { validate: validRoster });
+  // 查名单前要依次核对电脑端和移动端选课，首次还需统一认证。给整条请求留出时间，低于站点 90 秒代理超时。
+  const resource = useApiResource<Roster>(path, { validate: validRoster, timeoutMs: 75_000 });
   if (lessonId == null) return null;
   return (
     <section className="classmates" aria-label="同班同学">
-      <ResourceView resource={resource} mobileFallback={mobileFallback}>
+      <ResourceView
+        resource={resource}
+        mobileFallback={mobileFallback}
+        loadingText="正在核对选课并读取名单，可能需要几十秒。"
+      >
         {({ classmates }) =>
           classmates.length ? (
             <RosterTable classmates={classmates} />

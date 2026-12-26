@@ -43,7 +43,8 @@ export function ResourceView<T>({
   resource,
   children,
   mobileFallback,
-}: ResultProps<T> & { mobileFallback?: string }) {
+  loadingText,
+}: ResultProps<T> & { mobileFallback?: string; loadingText?: string }) {
   const { pending, data, error, retry } = resource;
   const reauth = useContext(SchoolReauth);
   if (mobileFallback && resource.errorStatus === 428)
@@ -68,8 +69,8 @@ export function ResourceView<T>({
     if (pending)
       return (
         <div className="academic-loading">
-          <Spinner />
-          正在读取教务数据…
+          <Spinner label={loadingText} />
+          {loadingText ?? "正在读取教务数据…"}
         </div>
       );
     return (

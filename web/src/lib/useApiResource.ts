@@ -3,12 +3,12 @@ import { api, ApiError, errorMessage } from "../api";
 
 type Result<T> = { data?: T; pending: boolean; error?: string; errorStatus?: number };
 export type ApiResource<T> = Result<T> & { refresh: () => void; retry: () => void };
-type Options<T> = { refreshPath?: string; validate?: (data: T) => boolean };
+type Options<T> = { refreshPath?: string; validate?: (data: T) => boolean; timeoutMs?: number };
 
 /** A null path waits for user input. Keep the last successful result only during refresh of the same query. */
 export function useApiResource<T>(
   path: string | null,
-  { refreshPath, validate }: Options<T> = {},
+  { refreshPath, validate, timeoutMs }: Options<T> = {},
 ): ApiResource<T> {
   const [result, setResult] = useState<Result<T> & { path: string | null }>({ path, pending: path != null });
   const active = useRef<AbortController | null>(null);
@@ -26,7 +26,7 @@ export function useApiResource<T>(
       setResult((prev) => ({ path, pending: true, data: prev.path === path ? prev.data : undefined }));
       try {
         const url = force && refreshPath ? refreshPath : path;
-        const data = await api.get<T>(url, { signal });
+        const data = await api.get<T>(url, { signal, timeoutMs });
         if (data == null || (validate && !validate(data))) {
           throw new Error("返回的数据格式异常，请重试");
         }
@@ -41,7 +41,7 @@ export function useApiResource<T>(
           }));
       }
     },
-    [path, refreshPath, validate],
+    [path, refreshPath, validate, timeoutMs],
   );
 
   useEffect(() => {

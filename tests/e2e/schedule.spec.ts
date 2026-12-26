@@ -114,6 +114,42 @@ test("统一认证失效保留课表，不再索要移动教务密码，重试�
   expect(storage).not.toContain("顾星");
 });
 
+test("名单核对超过普通 GET 时限仍可显示，长时间无响应会停止并允许重试", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-11-10T01:20:00Z") });
+  await page.route("**/api/me", (route) => route.fulfill({ json: student }));
+  await page.route("**/api/timetable?*", (route) =>
+    route.fulfill({ json: { ...timetable, activities: [{ ...timetable.activities[2], lessonId: 915 }] } }),
+  );
+  const roster = { classmates: [{ name: "示例甲", student_code: "0001", position: 1 }] };
+  let calls = 0;
+  let respond!: () => void;
+  const waiting = new Promise<void>((resolve) => (respond = resolve));
+  await page.route("**/api/lessons/915/classmates?semester_id=161", async (route) => {
+    const call = ++calls;
+    if (call === 1) await waiting;
+    if (call === 2) return;
+    await route.fulfill({ json: roster });
+  });
+  await page.goto("/");
+  await page.locator(".focus-card").click();
+  const dialog = page.getByRole("dialog", { name: "微观经济学" });
+  const show = dialog.getByRole("button", { name: "同班同学" });
+  await show.click();
+  await expect.poll(() => calls).toBe(1);
+  await page.clock.fastForward(30_000);
+  await expect(dialog.getByRole("status", { name: /核对选课/ })).toBeVisible();
+  respond();
+  await expect(dialog.getByRole("cell")).toHaveText(["示例甲", "0001"]);
+  await dialog.getByRole("button", { name: "课程详情" }).click();
+  await show.click();
+  await expect.poll(() => calls).toBe(2);
+  await page.clock.fastForward(76_000);
+  await expect(dialog.getByRole("alert")).toContainText("请求超时");
+  await dialog.getByRole("button", { name: "重试" }).click();
+  await expect(dialog.getByRole("cell")).toHaveText(["示例甲", "0001"]);
+  expect(calls).toBe(3);
+});
+
 test("学期总览按需读取无课次课程及其同学，校历跳转课表，待办展示数量", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 720 });
   let roster = 0;
