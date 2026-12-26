@@ -7,7 +7,9 @@ import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AcademicClientHttpTest {
@@ -368,7 +370,145 @@ class AcademicClientHttpTest {
                 return requireNotNull(client.program().programSummary)
             }
             assertEquals(0.0, program("failedCredits", 3).requiredCredits, 0.001)
+            assertEquals(0.0, program("failedCredits", 0).creditTarget, 0.001)
             assertEquals(160.0, program("requiredCredits", 160).requiredCredits, 0.001)
+        }
+    }
+
+    @Test
+    fun programGroupsByModuleAndStripsJsonNulls() {
+        MockWebServer().use { server ->
+            server.start()
+            val client = AcademicClient(SchoolCookieJar(), "emulator-test", server.url("/"), allowed = { true })
+            server.enqueue(MockResponse().setBody("""
+                <script>var model = {
+                  "completionSummary": {"passedCredits": 4, "inCredits": 2, "failedCredits": 3},
+                  "incompletePreviewModule": {
+                    "nameZh": "root",
+                    "failedCredits": 3,
+                    "childrenModuleList": [
+                      {"nameZh": "专业基础课", "failedCredits": 3}
+                    ]
+                  },
+                  "moduleList": [
+                    {
+                      "nameZh": "公共基础课",
+                      "allCourseList": [
+                        {"nameZh": "高等数学", "code": "MA101", "credits": 4.0, "gradeStr": "92", "termsContent": "TERM_1", "finalResultType": {"${'$'}name": "PASSED"}},
+                        {"nameZh": "大学英语", "code": "null", "credits": 2.0, "gradeStr": null, "termsContent": null, "finalResultType": {"${'$'}name": "TAKING"}}
+                      ]
+                    },
+                    {
+                      "nameZh": "专业基础课",
+                      "allCourseList": [
+                        {"nameZh": "数据结构", "code": "CS201", "credits": 3.0, "gradeStr": "null", "termsContent": "TERM_3", "finalResultType": {"${'$'}name": "UNREPAIRED"}}
+                      ]
+                    }
+                  ]
+                };</script>
+            """.trimIndent()))
+            val res = client.program()
+            assertEquals(listOf("公共基础课", "专业基础课"), res.groups.map { it.title })
+            assertEquals(2, res.groups[0].items.size)
+            assertTrue(res.groups[0].isCurrent)
+            assertTrue(res.groups[0].items[0].finished)
+            assertFalse(res.groups[0].items[1].finished)
+            assertFalse(res.groups[0].items[1].subtitle.contains("null"))
+            assertFalse(res.groups[0].items[1].detail.contains("null"))
+            assertTrue(res.groups[0].items[1].detail.contains("成绩：未出成绩"))
+            assertFalse(res.groups[1].items[0].detail.contains("null"))
+            val summary = requireNotNull(res.programSummary)
+            assertEquals(0.0, summary.requiredCredits, 0.001)
+            assertTrue(summary.estimated)
+            assertEquals(7.0, summary.creditTarget, 0.001)
+            assertTrue(res.groups[0].subtitle.contains("已修 4 学分"))
+            assertTrue(res.groups[1].subtitle.contains("估算"))
+            assertTrue(res.groups[1].subtitle.contains("已修 0/3 学分"))
+        }
+    }
+
+    @Test
+    fun programRecursivelyParsesSubModulesAndRetainsCreditOnlyModules() {
+        MockWebServer().use { server ->
+            server.start()
+            val client = AcademicClient(SchoolCookieJar(), "emulator-test", server.url("/"), allowed = { true })
+            server.enqueue(MockResponse().setBody("""
+                <script>var model = {
+                  "completionSummary": {"passedCredits": 8, "inCredits": 0, "failedCredits": 10},
+                  "moduleList": [
+                    {
+                      "nameZh": "通识教育选修课",
+                      "requireCredits": 12,
+                      "passedCredits": 8,
+                      "failedCredits": 4,
+                      "allCourseList": [],
+                      "childrenModuleList": [
+                        {
+                          "nameZh": "文明对话与国际视野",
+                          "allCourseList": [
+                            {"id": 101, "nameZh": "世界文明史", "code": "GE101", "credits": 2.0, "gradeStr": "88", "finalResultType": {"${'$'}name": "PASSED"}}
+                          ]
+                        },
+                        {
+                          "nameZh": "人工智能与科技文明",
+                          "allCourseList": [
+                            {"id": 102, "nameZh": "人工智能导论", "code": "GE102", "credits": 2.0, "gradeStr": "92", "finalResultType": {"${'$'}name": "PASSED"}}
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "nameZh": "第二课堂活动",
+                      "requireCredits": 6,
+                      "passedCredits": 0,
+                      "failedCredits": 6,
+                      "allCourseList": []
+                    }
+                  ]
+                };</script>
+            """.trimIndent()))
+            val res = client.program()
+            assertEquals(listOf("通识教育选修课", "第二课堂活动"), res.groups.map { it.title })
+            assertTrue(res.groups[0].subtitle.contains("已修 8/12 学分"))
+            assertEquals(2, res.groups[0].items.size)
+            assertEquals("通识教育选修课 · 文明对话与国际视野 · GE101", res.groups[0].items[0].subtitle)
+            assertEquals("通识教育选修课 · 人工智能与科技文明 · GE102", res.groups[0].items[1].subtitle)
+            assertTrue(res.groups[1].subtitle.contains("已修 0/6 学分"))
+            assertTrue(res.groups[1].items.isEmpty())
+        }
+    }
+
+    @Test
+    fun programDetectsSubModulesDuckTypedAndEmptyAllCourseListFallback() {
+        MockWebServer().use { server ->
+            server.start()
+            val client = AcademicClient(SchoolCookieJar(), "emulator-test", server.url("/"), allowed = { true })
+            server.enqueue(MockResponse().setBody("""
+                <script>var model = {
+                  "completionSummary": {"passedCredits": 2, "failedCredits": 10},
+                  "moduleList": [
+                    {
+                      "nameZh": "通识教育选修课",
+                      "requireCredits": 12,
+                      "passedCredits": 2,
+                      "failedCredits": 10,
+                      "customSubTree": [
+                        {
+                          "nameZh": "文明对话与国际视野",
+                          "allCourseList": [],
+                          "courseList": [
+                            {"id": 201, "nameZh": "从财政看世界", "code": "GE201", "credits": 2.0, "finalResultType": {"${'$'}name": "UNREPAIRED"}}
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                };</script>
+            """.trimIndent()))
+            val res = client.program()
+            assertEquals(1, res.groups.size)
+            assertEquals(1, res.groups[0].items.size)
+            assertEquals("通识教育选修课 · 文明对话与国际视野 · GE201", res.groups[0].items[0].subtitle)
         }
     }
 

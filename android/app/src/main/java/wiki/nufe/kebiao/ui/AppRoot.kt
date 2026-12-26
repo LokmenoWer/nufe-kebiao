@@ -48,6 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import wiki.nufe.kebiao.data.AcademicHubCache
+import wiki.nufe.kebiao.data.AcademicPrefetcher
 import wiki.nufe.kebiao.data.MobileAcademicSession
 import wiki.nufe.kebiao.data.Profile
 import wiki.nufe.kebiao.data.AppUpdater
@@ -90,6 +91,7 @@ internal fun AppRoot(
     var busy by remember { mutableStateOf(false) }
     var loggingIn by remember { mutableStateOf(false) }
     var fetchJob by remember { mutableStateOf<Job?>(null) }
+    var prefetchJob by remember { mutableStateOf<Job?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var tab by remember { mutableStateOf(Tab.Timetable) }
     // 调课详情卡"✕"关闭持久化到 prefs：关掉后即使清后台重开也不再出现，直到出现新的变动。
@@ -182,9 +184,22 @@ internal fun AppRoot(
         reloadLocalNow()
         profile = repo.cachedProfile()
     }
-    LaunchedEffect(needsLogin) {
-        if (!needsLogin) {
+    fun schedulePrefetch() {
+        if (repo.needsLogin || !repo.hasTimetable || prefetchJob?.isActive == true) return
+        val epoch = repo.accountEpoch
+        prefetchJob = scope.launch(Dispatchers.IO) {
+            delay(450)
+            AcademicPrefetcher.prefetchIfStale(context, repo, epoch)
+        }
+    }
+
+    LaunchedEffect(needsLogin, hasTimetable) {
+        if (!needsLogin && hasTimetable) {
             withContext(Dispatchers.IO) { AcademicHubCache.load(context) }
+            schedulePrefetch()
+        } else {
+            prefetchJob?.cancel()
+            prefetchJob = null
         }
     }
 
@@ -246,6 +261,7 @@ internal fun AppRoot(
         updateFlow.onResume()
         reloadLocal()
         refresh(manual = false)
+        schedulePrefetch()
     }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->

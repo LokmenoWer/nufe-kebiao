@@ -67,7 +67,15 @@ data class ProgramSummary(
     val takingCount: Int,
     val failedCount: Int,
     val unrepairedCount: Int,
-)
+    val estimatedRequiredCredits: Double? = null,
+) {
+    val creditTarget: Double get() = requiredCredits.takeIf { it > 0.0 } ?: estimatedRequiredCredits ?: 0.0
+    val estimated: Boolean get() = requiredCredits <= 0.0 && creditTarget > 0.0
+    val passedRatio: Float get() = if (creditTarget > 0) (passedCredits / creditTarget).toFloat().coerceIn(0f, 1f) else 0f
+    val takingRatio: Float get() = if (creditTarget > 0) {
+        (inProgressCredits / creditTarget).toFloat().coerceIn(0f, 1f - passedRatio)
+    } else 0f
+}
 
 data class AcademicResult(
     val items: List<AcademicEntry>,
@@ -399,43 +407,7 @@ class AcademicClient(
     fun program(): AcademicResult {
         val html = getFollowing("/student/for-std/program-completion-preview").body
         val model = JSONObject(jsObject(html, "model") ?: throw IOException("培养方案格式异常"))
-        val items = mutableListOf<AcademicEntry>()
-        val counts = mutableMapOf("PASSED" to 0, "TAKING" to 0, "FAILED" to 0, "UNREPAIRED" to 0)
-        val modules = model.optJSONArray("moduleList") ?: JSONArray()
-        for (i in 0 until modules.length()) {
-            val module = modules.optJSONObject(i) ?: continue
-            val courses = module.optJSONArray("allCourseList") ?: JSONArray()
-            for (j in 0 until courses.length()) {
-                val course = courses.optJSONObject(j) ?: continue
-                val result = programResult(course)
-                counts[result]?.let { counts[result] = it + 1 }
-                items += AcademicEntry(course.optString("nameZh"),
-                    "${module.optString("nameZh")} · ${course.optString("code")}",
-                    "${course.optDouble("credits")} 学分 · 成绩：${course.optString("gradeStr").ifBlank { "未出成绩" }} · ${programTerm(course.optString("termsContent"))}",
-                    programStatusLabel(result))
-            }
-        }
-        val summary = model.optJSONObject("completionSummary") ?: JSONObject()
-        val passedCredits = summary.optDouble("passedCredits", 0.0).takeUnless { it.isNaN() } ?: 0.0
-        val recognizedCredits = summary.optDouble("recognizedCredits", 0.0).takeUnless { it.isNaN() } ?: 0.0
-        val skipCredits = summary.optDouble("skipCredits", 0.0).takeUnless { it.isNaN() } ?: 0.0
-        val earnedCredits = passedCredits + recognizedCredits + skipCredits
-        val inProg = inProgressCredits(model)
-        // 缺少毕业要求时只展示已修和在修学分，不能用未通过或在修学分反推毕业门槛。
-        val required = listOf("requireCredits", "requiredCredits", "planCredits", "totalCredits")
-            .map { summary.optDouble(it, Double.NaN) }
-            .firstOrNull { it.isFinite() && it > 0.0 } ?: 0.0
-        val progSummary = ProgramSummary(
-            passedCredits = earnedCredits,
-            inProgressCredits = inProg,
-            requiredCredits = required,
-            passedCount = counts["PASSED"] ?: 0,
-            takingCount = counts["TAKING"] ?: 0,
-            failedCount = counts["FAILED"] ?: 0,
-            unrepairedCount = counts["UNREPAIRED"] ?: 0,
-        )
-        val text = "已完成 ${progSummary.passedCount} 门 · 未通过 ${progSummary.failedCount} 门\n在修 ${progSummary.takingCount} 门 · 未修 ${progSummary.unrepairedCount} 门\n已完成学分 ${"%.1f".format(earnedCredits)} · 在修学分 ${"%.1f".format(inProg)}"
-        return AcademicResult(items, text, programSummary = progSummary)
+        return parseProgram(model)
     }
 
     fun lessons(query: String = ""): AcademicResult {
@@ -779,7 +751,7 @@ class AcademicClient(
 
         internal fun programResult(course: JSONObject): String = listOf("finalResultType", "resultType", "systemResultType")
             .map { course.optJSONObject(it)?.optString("\$name").orEmpty() }
-            .firstOrNull(String::isNotBlank).orEmpty()
+            .map { it.trim() }.firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }.orEmpty()
 
         internal fun programStatusLabel(result: String): String = when (result) {
             "PASSED" -> "已完成"
@@ -797,27 +769,6 @@ class AcademicClient(
                 val match = Regex("TERM_(\\d+)", RegexOption.IGNORE_CASE).matchEntire(part.trim())
                 match?.groupValues?.get(1)?.toIntOrNull()?.let { "第 $it 学期" } ?: "学期待确认"
             }.distinct().joinToString("、")
-        }
-
-        /** 学校汇总可能为 0；优先非零汇总，否则汇总明细中状态为 TAKING 的课程。 */
-        internal fun inProgressCredits(model: JSONObject): Double {
-            val summary = model.optJSONObject("completionSummary")
-            if (summary != null) {
-                for (key in listOf("inCredits", "takingCredits")) {
-                    val value = summary.optDouble(key)
-                    if (!value.isNaN() && value > 0) return value
-                }
-            }
-            var total = 0.0
-            val modules = model.optJSONArray("moduleList") ?: return total
-            for (i in 0 until modules.length()) {
-                val courses = modules.optJSONObject(i)?.optJSONArray("allCourseList") ?: continue
-                for (j in 0 until courses.length()) {
-                    val course = courses.optJSONObject(j) ?: continue
-                    if (programResult(course) == "TAKING") total += course.optDouble("credits", 0.0)
-                }
-            }
-            return total
         }
 
         private fun tableRows(table: String): List<List<String>> = ROW.findAll(table).map { row ->

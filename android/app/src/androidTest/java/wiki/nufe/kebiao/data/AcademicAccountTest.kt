@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.time.OffsetDateTime
@@ -14,6 +15,7 @@ import java.time.ZoneOffset
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -81,6 +83,53 @@ class AcademicAccountTest {
         val secondEpoch = repo.accountEpoch
         repo.clearLocalData()
         assertFalse(repo.ifAccountCurrent(secondEpoch) { error("stale response") })
+    }
+
+    @Test
+    fun encryptedCatalogIsBoundedExpiresAndClearsOnReimport() {
+        val epoch = repo.accountEpoch
+        val turn = SelectionTurn(8, 123456789, "合成测试批次", 0.0, 0.0, "", emptyList(), 1)
+        val lesson = SelectionLesson.parse(JSONObject("""{"id":100,"name":"SYNTHETIC-LESSON"}"""))
+        val catalog = SelectionCatalog(turn, listOf(lesson), 1, false)
+        val dir = File(context.noBackupFilesDir, "selection-catalogs")
+        fun save(scope: String, now: Long = System.currentTimeMillis()) {
+            val key = SelectionCatalogCache.key(turn, scope, false)
+            val cipher = requireNotNull(SelectionCatalogCache.encode(key, catalog, now))
+            SelectionCatalogCache.save(context, key, catalog, now, cipher)
+        }
+        fun read(scope: String) = CourseSelectionClient.loadDiskCatalog(context, epoch, turn, false, scope)?.data
+        save("expired", System.currentTimeMillis() - CourseSelectionClient.MAX_STALE_CATALOG_MS)
+        assertNull(read("expired"))
+        repeat(9) { save("scope$it") }
+        assertTrue(dir.listFiles().orEmpty().size in 1..6)
+        assertTrue(dir.listFiles().orEmpty().all {
+            !it.name.contains("123456789") && !it.readText().contains("SYNTHETIC-LESSON")
+        })
+        assertEquals(catalog, read("scope8"))
+        assertNull(CourseSelectionClient.loadDiskCatalog(context, epoch, turn, true, "scope8"))
+        val diskKey = SelectionCatalogCache.key(turn, "disk", false)
+        val disk = File(dir, diskKey)
+        disk.writeBytes(requireNotNull(SelectionCatalogCache.encode(diskKey, catalog, System.currentTimeMillis())))
+        assertEquals(catalog, read("disk"))
+        disk.writeBytes(byteArrayOf(0, 1, 2))
+        assertNull(read("disk"))
+        importFixture("SYNTHETIC-002")
+        assertTrue(dir.listFiles().isNullOrEmpty())
+        assertNull(read("scope8"))
+        assertNull(CourseSelectionClient.loadDiskCatalog(context, repo.accountEpoch, turn, false, "scope8"))
+    }
+
+    @Test
+    fun hostedOverviewNeverRestoresIntoLocalMode() {
+        val hosted = CourseSelectionClient.Overview(emptyList(), emptyList(), hosted = true)
+        val json = CourseSelectionClient.diskPayload(hosted, System.currentTimeMillis())
+        val encrypted = DeviceKeys.encrypt(json.toString().toByteArray(), "selection-overview-v1")
+        val encoded = java.util.Base64.getEncoder().encodeToString(encrypted)
+        context.getSharedPreferences("selection_overview_cache", Context.MODE_PRIVATE)
+            .edit().putString("encrypted", encoded).commit()
+        assertFalse(Hosting.state(context).hosted)
+        assertNull(CourseSelectionClient.loadDiskOverview(context))
+        assertNull(CourseSelectionClient.cachedOverviewAny)
     }
 
     @Test

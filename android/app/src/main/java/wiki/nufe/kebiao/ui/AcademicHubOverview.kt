@@ -73,8 +73,6 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -82,17 +80,18 @@ import wiki.nufe.kebiao.R
 import wiki.nufe.kebiao.data.AcademicClient
 import wiki.nufe.kebiao.data.AcademicEntry
 import wiki.nufe.kebiao.data.AcademicHubCache
+import wiki.nufe.kebiao.data.AcademicPrefetcher
 import wiki.nufe.kebiao.data.AcademicResult
 import wiki.nufe.kebiao.data.CourseSelectionClient
 import wiki.nufe.kebiao.data.Hosting
 import wiki.nufe.kebiao.data.ProgramSummary
+import wiki.nufe.kebiao.data.formatAcademicCredit
 import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.data.SelectionPlan
 import wiki.nufe.kebiao.data.SelectionTurn
 import wiki.nufe.kebiao.data.cleanTurnTitle
 import wiki.nufe.kebiao.data.formatCompactTurnTime
 import wiki.nufe.kebiao.data.TimetableParser
-import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.widget.parseColor
 
 internal enum class RoomQuickPreset(val label: String) {
@@ -205,7 +204,7 @@ internal fun AcademicHubOverview(
     val epoch = remember { repo.accountEpoch }
     val hosted = Hosting.state(context).hosted
     var selectionOverview by remember(hosted) {
-        mutableStateOf(CourseSelectionClient.cachedOverview?.takeIf { it.hosted == hosted })
+        mutableStateOf(CourseSelectionClient.cachedOverviewAny?.takeIf { it.hosted == hosted })
     }
     var selectionLoading by remember { mutableStateOf(false) }
     var selectionRefreshNonce by remember { mutableIntStateOf(0) }
@@ -215,11 +214,31 @@ internal fun AcademicHubOverview(
     var roomsRefreshNonce by remember { mutableIntStateOf(0) }
     var lastRoomsRefreshNonce by remember { mutableIntStateOf(0) }
     var roomCampus by remember { mutableIntStateOf(2) }
-    var roomPreset by remember { mutableStateOf(RoomQuickPreset.Now) }
-    val resolvedPreset = remember(roomPreset, roomsRefreshNonce) { resolveRoomPreset(roomPreset) }
+    var campusResolved by remember { mutableStateOf(false) }
+    val resolvedPreset = remember(roomsRefreshNonce) { resolveRoomPreset(RoomQuickPreset.Now) }
     val roomCacheKey = "rooms:$roomCampus:${resolvedPreset.date}:${resolvedPreset.units}"
     var roomsResult by remember(roomCacheKey) { mutableStateOf(AcademicClient.cachedResult(roomCacheKey)) }
     var roomsLoading by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val inferred = withContext(Dispatchers.IO) {
+            val payload = repo.cached()?.payload ?: return@withContext 2
+            var xianlin = 0
+            var fujianlu = 0
+            val allDays = payload.weeks.flatMap { it.days }
+                .ifEmpty { listOfNotNull(payload.today, payload.tomorrow) }
+            allDays.forEach { day ->
+                day.lessons.forEach { lesson ->
+                    val text = lesson.room
+                    if (text.contains("福建路")) fujianlu++
+                    else if (text.contains("仙林") || text.contains("德正") || text.contains("德经") || text.contains("德业") || text.contains("德济")) xianlin++
+                }
+            }
+            if (fujianlu > xianlin) 3 else 2
+        }
+        roomCampus = inferred
+        campusResolved = true
+    }
 
     suspend fun refreshHub(force: Boolean) {
         if (force) {
@@ -231,69 +250,35 @@ internal fun AcademicHubOverview(
                 ?: withContext(Dispatchers.IO) { AcademicHubCache.load(context) }
             if (repo.accountEpoch != epoch) return
             hub = loadedDisk
-            val nowMs = System.currentTimeMillis()
-            val needProgram = force || loadedDisk.program?.isFresh(AcademicHubCache.TTL_PROGRAM_MS, nowMs) != true
-            val needExams = force || loadedDisk.exams?.isFresh(AcademicHubCache.TTL_EXAMS_MS, nowMs) != true
-            val needGrades = force || loadedDisk.grades?.isFresh(AcademicHubCache.TTL_GRADES_MS, nowMs) != true
-            val needNotices = force || loadedDisk.notices?.isFresh(AcademicHubCache.TTL_NOTICES_MS, nowMs) != true
-            if (!needProgram && !needExams && !needGrades && !needNotices) return
-
             refreshing = true
-            withContext(Dispatchers.IO) {
-                coroutineScope {
-                    val examsJob = if (needExams) async {
-                        runCatching { repo.academicClient().exams() }.getOrNull()
-                    } else null
-                    val programJob = if (needProgram) async {
-                        runCatching { repo.academicClient().program() }.getOrNull()
-                    } else null
-                    val gradesJob = if (needGrades) async {
-                        runCatching { repo.academicClient().latestGrades() }.getOrNull()
-                    } else null
-                    val noticesJob = if (needNotices) async {
-                        runCatching { repo.academicClient().notices() }.getOrNull()
-                    } else null
-
-                    val newExams = examsJob?.await()
-                    val newProgram = programJob?.await()
-                    val newGrades = gradesJob?.await()
-                    val newNotices = noticesJob?.await()
-                    val ts = System.currentTimeMillis()
-                    if (newExams != null || newProgram != null || newGrades != null || newNotices != null) {
-                        val accepted = repo.ifAccountCurrent(epoch) {
-                            AcademicHubCache.update(context) { cur ->
-                                cur.copy(
-                                    exams = newExams?.let { AcademicHubCache.Section(it, ts) } ?: cur.exams,
-                                    program = newProgram?.let { AcademicHubCache.Section(it, ts) } ?: cur.program,
-                                    grades = newGrades?.let { AcademicHubCache.Section(it, ts) } ?: cur.grades,
-                                    notices = newNotices?.let { AcademicHubCache.Section(it, ts) } ?: cur.notices,
-                                )
-                            }
-                            if (newExams != null) ExamReminders.reschedule(context)
-                        }
-                        if (accepted) withContext(Dispatchers.Main) {
-                            if (repo.accountEpoch == epoch) AcademicHubCache.peek()?.let { hub = it }
-                        }
-                    }
-                }
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
+            AcademicPrefetcher.refreshHub(context, repo, epoch, force)
+            if (repo.accountEpoch == epoch) AcademicHubCache.peek()?.let { hub = it }
         } finally {
             refreshing = false
         }
     }
 
     LaunchedEffect(Unit) {
+        AcademicHubCache.version.collect {
+            if (repo.accountEpoch == epoch) AcademicHubCache.peek()?.let { hub = it }
+        }
+    }
+    LaunchedEffect(Unit) {
         refreshHub(force = false)
     }
 
+    LaunchedEffect(hosted) {
+        CourseSelectionClient.version.collect {
+            val latest = CourseSelectionClient.cachedOverviewAny?.takeIf { it.hosted == hosted } ?: return@collect
+            if (repo.accountEpoch == epoch) selectionOverview = latest
+        }
+    }
     LaunchedEffect(hosted, selectionRefreshNonce) {
         if (selectionRefreshNonce == 0 && selectionOverview == null) {
             val disk = withContext(Dispatchers.IO) { CourseSelectionClient.loadDiskOverview(context, epoch) }
             if (disk != null && repo.accountEpoch == epoch && disk.hosted == hosted) selectionOverview = disk
         }
-        val shouldFetch = selectionRefreshNonce > 0 || selectionOverview == null || !CourseSelectionClient.isOverviewFresh()
+        val shouldFetch = selectionRefreshNonce > 0 || selectionOverview == null || !CourseSelectionClient.isOverviewFresh(hosted)
         if (!shouldFetch) return@LaunchedEffect
         selectionLoading = true
         try {
@@ -313,8 +298,14 @@ internal fun AcademicHubOverview(
             .filterNot { it.finished }
             .sortedBy { it.exam?.startAt ?: it.subtitle }
     }
-    val recentGrades = remember(hub.grades) {
-        recentCurrentSemesterGrades(hub.grades?.result)
+    val publishedGrades = remember(hub.grades) {
+        hub.grades?.result?.items.orEmpty().filter { it.grade?.published == true }
+    }
+    val gradeSemesterLabel = remember(hub.grades) {
+        hub.grades?.result?.let { r ->
+            r.semesters.firstOrNull { it.id == r.selectedSemesterId }?.name
+                ?: r.items.firstOrNull()?.grade?.semester?.ifBlank { null }
+        }.orEmpty()
     }
     // 页面停留期间也要在批次开始和结束时更新操作提示。
     val nowSec by produceState(System.currentTimeMillis() / 1000.0, selectionOverview) {
@@ -335,15 +326,16 @@ internal fun AcademicHubOverview(
         selectionOverview?.turns.orEmpty().filter { it.endAt == 0.0 || it.endAt >= nowSec }
     }
     val hasSelectionActivity = openSelectionTurns.isNotEmpty() || activeSelectionPlans.isNotEmpty()
-    val priorityCards = remember(hasSelectionActivity, upcomingExams, recentGrades) {
+    val priorityCards = remember(hasSelectionActivity, upcomingExams) {
         resolveHubCardOrder(
             upcomingExams = upcomingExams,
-            recentGrades = recentGrades,
+            recentGrades = emptyList(),
             hasSelectionActivity = hasSelectionActivity,
         )
     }
 
-    LaunchedEffect(roomCampus, roomPreset, roomsRefreshNonce) {
+    LaunchedEffect(campusResolved, roomCampus, roomsRefreshNonce) {
+        if (!campusResolved) return@LaunchedEffect
         val key = "rooms:$roomCampus:${resolvedPreset.date}:${resolvedPreset.units}"
         val cached = AcademicClient.cachedResult(key)
         roomsResult = cached
@@ -353,7 +345,7 @@ internal fun AcademicHubOverview(
             return@LaunchedEffect
         }
         lastRoomsRefreshNonce = roomsRefreshNonce
-        roomsLoading = cached == null
+        roomsLoading = cached == null || forced
         try {
             val loaded = withContext(Dispatchers.IO) {
                 repo.academicClient().freeRooms(resolvedPreset.date, resolvedPreset.unitsList, roomCampus)
@@ -379,14 +371,27 @@ internal fun AcademicHubOverview(
     val examColors = remember(upcomingExams) {
         TimetableParser.courseColors(upcomingExams.map { it.title })
     }
-    val recentGradeColors = remember(recentGrades) {
-        TimetableParser.courseColors(recentGrades.map { it.title })
+    val recentGradeColors = remember(publishedGrades) {
+        TimetableParser.courseColors(publishedGrades.map { it.title })
     }
 
+    val anyRefreshing = refreshing || selectionLoading || roomsLoading
+    var userRefreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(anyRefreshing) { if (!anyRefreshing) userRefreshing = false }
+
+    AppPullToRefreshBox(
+        isRefreshing = userRefreshing && anyRefreshing,
+        onRefresh = {
+            if (!anyRefreshing) {
+                userRefreshing = true
+                scope.launch { refreshHub(force = true) }
+            }
+        },
+        modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 24.dp),
     ) {
@@ -399,15 +404,6 @@ internal fun AcademicHubOverview(
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(
-                onClick = {
-                    haptic()
-                    scope.launch { refreshHub(force = true) }
-                },
-                enabled = !refreshing && !selectionLoading,
-            ) {
-                Text(if (refreshing || selectionLoading) "同步中…" else "刷新")
-            }
         }
         Spacer(Modifier.height(4.dp))
         Text(
@@ -489,43 +485,28 @@ internal fun AcademicHubOverview(
             }
         }
 
-        AnimatedVisibility(
-            visible = HubPriorityCard.RecentGrades in priorityCards,
-            enter = fadeIn(tween(200)) + expandVertically(tween(240)),
-            exit = fadeOut(tween(150)) + shrinkVertically(tween(200)),
-        ) {
-            Column {
-                RecentGradesCard(
-                    grades = recentGrades,
-                    weightedGpa = hub.grades?.result?.weightedGpa,
-                    colorFor = { name -> parseColor(recentGradeColors[name] ?: "#4b63e0") },
-                    onClickAll = {
-                        haptic()
-                        onOpenModule(AcademicModule.Grades)
-                    },
-                    onClickGrade = { grade ->
-                        haptic()
-                        onClickGrade(grade, parseColor(recentGradeColors[grade.title] ?: "#4b63e0"))
-                    },
-                )
-                Spacer(Modifier.height(14.dp))
-            }
-        }
+        RecentGradesCard(
+            grades = publishedGrades,
+            semesterLabel = gradeSemesterLabel,
+            weightedGpa = hub.grades?.result?.weightedGpa,
+            loading = refreshing && hub.grades == null,
+            colorFor = { name -> parseColor(recentGradeColors[name] ?: "#4b63e0") },
+            onClickAll = {
+                haptic()
+                onOpenModule(AcademicModule.Grades)
+            },
+            onClickGrade = { grade ->
+                haptic()
+                onClickGrade(grade, parseColor(recentGradeColors[grade.title] ?: "#4b63e0"))
+            },
+        )
+        Spacer(Modifier.height(14.dp))
 
         FreeRoomsBarCard(
             campus = roomCampus,
-            preset = roomPreset,
             resolvedPreset = resolvedPreset,
             result = roomsResult,
             loading = roomsLoading,
-            onCampusChange = { next ->
-                haptic()
-                roomCampus = next
-            },
-            onPresetChange = { next ->
-                haptic()
-                roomPreset = next
-            },
             onOpenRooms = {
                 haptic()
                 onOpenRoomsWithPreset(roomCampus, resolvedPreset.date, resolvedPreset.units)
@@ -533,30 +514,15 @@ internal fun AcademicHubOverview(
         )
         Spacer(Modifier.height(14.dp))
 
-        // 3. Bento 双列数据可视化卡：成绩绩点柱状图 + 教务通知
-        Row(
+        NoticeMiniCard(
+            result = hub.notices?.result,
+            loading = refreshing && hub.notices == null,
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            GpaMiniChartCard(
-                result = hub.grades?.result,
-                loading = refreshing && hub.grades == null,
-                modifier = Modifier.weight(1f),
-                onClick = {
-                    haptic()
-                    onOpenModule(AcademicModule.Grades)
-                },
-            )
-            NoticeMiniCard(
-                result = hub.notices?.result,
-                loading = refreshing && hub.notices == null,
-                modifier = Modifier.weight(1f),
-                onClick = {
-                    haptic()
-                    onOpenModule(AcademicModule.Notices)
-                },
-            )
-        }
+            onClick = {
+                haptic()
+                onOpenModule(AcademicModule.Notices)
+            },
+        )
         Spacer(Modifier.height(14.dp))
 
         // 4. 其余学业工具（2 列紧凑宫格，顺序固定不跳动）
@@ -623,6 +589,7 @@ internal fun AcademicHubOverview(
 
         Spacer(Modifier.height(110.dp))
     }
+    }
 }
 
 @Composable
@@ -636,11 +603,9 @@ private fun ProgramRingCard(
         progressAnim.snapTo(0f)
         progressAnim.animateTo(1f, tween(650, easing = FastOutSlowInEasing))
     }
-    val required = summary?.requiredCredits?.takeIf { it > 0.0 } ?: 0.0
-    val passedRatio = if (required > 0.0 && summary != null) (summary.passedCredits / required).toFloat().coerceIn(0f, 1f) else 0f
-    val takingRatio = if (required > 0.0 && summary != null) {
-        (summary.inProgressCredits / required).toFloat().coerceIn(0f, (1f - passedRatio).coerceAtLeast(0f))
-    } else 0f
+    val required = summary?.creditTarget ?: 0.0
+    val passedRatio = summary?.passedRatio ?: 0f
+    val takingRatio = summary?.takingRatio ?: 0f
     val pct = (passedRatio * 100f).toInt()
     val trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
     val passedColor = SuccessGreen
@@ -718,13 +683,13 @@ private fun ProgramRingCard(
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            if (required > 0.0) "$pct%" else "${"%.0f".format(summary.passedCredits)}",
+                            if (required > 0.0) "$pct%" else formatCredit(summary.passedCredits),
                             fontSize = 22.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            if (required > 0.0) "已修学分" else "学分",
+                            if (summary.estimated) "估算进度" else "已修学分",
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -744,8 +709,11 @@ private fun ProgramRingCard(
                         value = "${formatCredit(summary.inProgressCredits)} 学分",
                     )
                     Text(
-                        "已通过 ${summary.passedCount} 门 · 在修 ${summary.takingCount} 门" +
-                            if (summary.failedCount > 0) " · 未过 ${summary.failedCount}" else "",
+                        buildString {
+                            append("已通过 ${summary.passedCount} 门 · 在修 ${summary.takingCount} 门")
+                            if (summary.unrepairedCount > 0) append(" · 未修 ${summary.unrepairedCount}")
+                            if (summary.failedCount > 0) append(" · 未过 ${summary.failedCount}")
+                        },
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -858,12 +826,9 @@ private fun ExamTimelineCard(
 @Composable
 private fun FreeRoomsBarCard(
     campus: Int,
-    preset: RoomQuickPreset,
     resolvedPreset: RoomQueryPreset,
     result: AcademicResult?,
     loading: Boolean,
-    onCampusChange: (Int) -> Unit,
-    onPresetChange: (RoomQuickPreset) -> Unit,
     onOpenRooms: () -> Unit,
 ) {
     val bars = remember(result) { aggregateRoomsByBuilding(result?.items.orEmpty()).take(4) }
@@ -874,6 +839,7 @@ private fun FreeRoomsBarCard(
         anim.snapTo(0f)
         anim.animateTo(1f, tween(450, easing = FastOutSlowInEasing))
     }
+    val campusLabel = if (campus == 3) "福建路校区" else "仙林校区"
 
     SectionCard {
         Row(
@@ -882,14 +848,14 @@ private fun FreeRoomsBarCard(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    "此刻空教室",
+                    "空教室",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "${resolvedPreset.label}" + (result?.let { " · 共 ${it.items.size} 间" } ?: ""),
+                    "$campusLabel · ${resolvedPreset.label}" + (result?.let { " · 共 ${it.items.size} 间" } ?: ""),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -901,37 +867,6 @@ private fun FreeRoomsBarCard(
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(15.dp),
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                RoomQuickPreset.entries.forEach { p ->
-                    val selected = p == preset
-                    Surface(
-                        onClick = { onPresetChange(p) },
-                        shape = RoundedCornerShape(50),
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    ) {
-                        Text(
-                            p.label,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        )
-                    }
-                }
-            }
-            SlidingToggle(
-                firstLabel = "仙林",
-                secondLabel = "福建路",
-                selectedIndex = if (campus == 2) 0 else 1,
-                onSelect = { idx -> onCampusChange(if (idx == 0) 2 else 3) },
             )
         }
         Spacer(Modifier.height(14.dp))
@@ -1103,7 +1038,7 @@ private fun NoticeMiniCard(
     onClick: () -> Unit,
 ) {
     val unread = result?.unreadNotices ?: 0
-    val latest = result?.items.orEmpty().take(2)
+    val latest = result?.items.orEmpty().take(3)
 
     Surface(
         modifier = modifier,
@@ -1113,7 +1048,7 @@ private fun NoticeMiniCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
         onClick = onClick,
     ) {
-        Column(Modifier.padding(16.dp).height(142.dp)) {
+        Column(Modifier.padding(16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "教务通知",
@@ -1222,30 +1157,25 @@ private fun HubToolTile(
 @Composable
 private fun RecentGradesCard(
     grades: List<AcademicEntry>,
+    semesterLabel: String,
     weightedGpa: Double?,
+    loading: Boolean,
     colorFor: (String) -> Color,
     onClickAll: () -> Unit,
     onClickGrade: (AcademicEntry) -> Unit,
 ) {
-    val shown = grades.take(4)
+    val shown = grades.take(3)
     SectionCard {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "近期成绩",
+                "成绩与绩点",
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            Spacer(Modifier.width(8.dp))
-            Tag("已出 ${grades.size} 门", SuccessGreen)
             if (weightedGpa != null) {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    "GPA %.2f".format(weightedGpa),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Spacer(Modifier.width(8.dp))
+                Tag("GPA %.2f".format(weightedGpa), SuccessGreen)
             }
             Spacer(Modifier.weight(1f))
             Row(
@@ -1264,8 +1194,28 @@ private fun RecentGradesCard(
                 )
             }
         }
+        if (semesterLabel.isNotBlank() || grades.isNotEmpty()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                listOfNotNull(
+                    semesterLabel.ifBlank { null },
+                    grades.takeIf { it.isNotEmpty() }?.let { "已出 ${it.size} 门" },
+                ).joinToString(" · "),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Spacer(Modifier.height(12.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (loading && shown.isEmpty()) {
+            HubSkeletonBlock(height = 72.dp)
+        } else if (shown.isEmpty()) {
+            Text(
+                "暂无已发布成绩",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             shown.forEach { entry ->
                 val accent = colorFor(entry.title)
                 val meta = entry.grade
@@ -1318,6 +1268,7 @@ private fun RecentGradesCard(
                     Tag(score, scoreColor)
                 }
             }
+        }
         }
         if (grades.size > shown.size) {
             Spacer(Modifier.height(10.dp))
@@ -1542,4 +1493,4 @@ private fun HubSkeletonBlock(height: androidx.compose.ui.unit.Dp) {
 }
 
 private fun formatCredit(value: Double): String =
-    if (value == value.toLong().toDouble()) value.toLong().toString() else "%.1f".format(value)
+    formatAcademicCredit(value)

@@ -119,6 +119,8 @@ import wiki.nufe.kebiao.data.CourseSelectionClient
 import wiki.nufe.kebiao.data.Hosting
 import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.data.SelectionCatalog
+import wiki.nufe.kebiao.data.SelectionCatalogCache
+import wiki.nufe.kebiao.data.SelectionTab
 import wiki.nufe.kebiao.data.SelectionLesson
 import wiki.nufe.kebiao.data.SelectionPlan
 import wiki.nufe.kebiao.data.SelectionTurn
@@ -133,8 +135,9 @@ private const val RACE_CONFIRMATION = "按志愿顺序发起请求，不等上�
 
 internal class SelectionScreenQueries(
     val hosted: (Context) -> Boolean = { Hosting.state(it).hosted },
-    val cachedOverview: () -> CourseSelectionClient.Overview? = { CourseSelectionClient.cachedOverview },
+    val cachedOverview: () -> CourseSelectionClient.Overview? = { CourseSelectionClient.cachedOverviewAny },
     val overview: (Context, Long) -> CourseSelectionClient.Overview = CourseSelectionClient::overview,
+    val cachedLessons: (Context, Long, SelectionTurn, Boolean, String?) -> SelectionCatalogCache.Entry? = CourseSelectionClient::loadDiskCatalog,
     val lessons: (Context, Long, SelectionTurn, Boolean, String?) -> SelectionCatalog = CourseSelectionClient::lessons,
     val vpnStatus: (Context) -> VpnClient.Status? = VpnClient::status,
 )
@@ -157,7 +160,9 @@ internal fun CourseSelectionScreen(
     val hosted = queries.hosted(context)
     val repo = remember { Repository(context) }
     val epoch = remember { repo.accountEpoch }
-    val initialOverview = remember { queries.cachedOverview()?.takeIf { it.hosted == hosted } }
+    val initialOverview = remember {
+        queries.cachedOverview()?.takeIf { it.hosted == hosted }
+    }
     // 缓存只用于首帧显示目标批次。网页端可能已修改计划，编辑前必须重新读取总览。
     val initialMatchTurn = remember { initialOverview?.turns?.firstOrNull { it.id == initialTurnId } }
     var pendingTurnId by remember { mutableStateOf(initialTurnId) }
@@ -170,6 +175,7 @@ internal fun CourseSelectionScreen(
     var hasLoaded by remember { mutableStateOf(initialOverview != null) }
     var selectedTurn by remember { mutableStateOf(initialMatchTurn) }
     var catalog by remember { mutableStateOf<SelectionCatalog?>(null) }
+    var availableTabs by remember { mutableStateOf<List<SelectionTab>>(emptyList()) }
     var activeScope by remember { mutableStateOf<String?>(null) }
     var knownLessons by remember { mutableStateOf<Map<Int, SelectionLesson>>(emptyMap()) }
     var mode by remember { mutableStateOf("single") }
@@ -181,6 +187,8 @@ internal fun CourseSelectionScreen(
     var overviewLoading by remember { mutableStateOf(false) }
     var catalogJob by remember { mutableStateOf<Job?>(null) }
     var catalogLoading by remember { mutableStateOf(false) }
+    var catalogConfirmed by remember { mutableStateOf(false) }
+    val canEdit = canPlan && catalogConfirmed
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshPulse by remember { mutableIntStateOf(0) }
@@ -199,8 +207,10 @@ internal fun CourseSelectionScreen(
     fun clearSelection() {
         catalogJob?.cancel()
         catalogLoading = false
+        catalogConfirmed = false
         selectedTurn = null
         catalog = null
+        availableTabs = emptyList()
         activeScope = null
         knownLessons = emptyMap()
         chosen = emptyList()
@@ -235,10 +245,10 @@ internal fun CourseSelectionScreen(
 
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
 
-    fun setPlans(fresh: List<SelectionPlan>) {
+    suspend fun setPlans(fresh: List<SelectionPlan>) {
         if (repo.accountEpoch != epoch) return
         plans = fresh
-        CourseSelectionClient.updatePlans(repo, epoch, fresh)
+        withContext(Dispatchers.IO) { CourseSelectionClient.updatePlansAndPersist(context, repo, epoch, fresh) }
     }
 
     suspend fun loadPlans() {
@@ -275,19 +285,42 @@ internal fun CourseSelectionScreen(
 
     fun loadCatalog(turn: SelectionTurn, scopeKey: String? = null) {
         catalogJob?.cancel()
+        catalogConfirmed = false
+        catalogLoading = true
+        error = null
+        if (scopeKey != activeScope) {
+            catalog = null
+            activeScope = scopeKey
+            lessonPage = 0
+        }
+        val fromServer = canPlan
         catalogJob = scope.launch {
-            catalogLoading = true
-            error = null
             try {
+                // 缓存只作预览。等对应批次、分类的新目录返回后，才能修改或提交志愿。
+                if (catalog == null) {
+                    val preview = withContext(Dispatchers.IO) {
+                        queries.cachedLessons(context, epoch, turn, fromServer, scopeKey)
+                    }
+                    if (preview != null && repo.accountEpoch == epoch && selectedTurn == turn) {
+                        catalog = preview.data
+                        activeScope = preview.data.activeScope.ifBlank { scopeKey }
+                        availableTabs = preview.data.tabs
+                        // 本机浏览允许复用两分钟内的目录。托管编辑和手动刷新始终重新查询。
+                        if (!fromServer && preview.isFresh()) {
+                            catalogConfirmed = true
+                            return@launch
+                        }
+                    }
+                }
                 val loaded = withContext(Dispatchers.IO) {
-                    queries.lessons(context, epoch, turn, canPlan, scopeKey)
+                    queries.lessons(context, epoch, turn, fromServer, scopeKey)
                 }
                 if (repo.accountEpoch == epoch && selectedTurn == turn) {
                     catalog = loaded
+                    availableTabs = loaded.tabs
                     activeScope = loaded.activeScope.ifBlank { scopeKey }
-                    val merged = knownLessons.toMutableMap()
-                    loaded.lessons.forEach { merged[it.id] = it }
-                    knownLessons = merged
+                    knownLessons = knownLessons + loaded.lessons.associateBy { it.id }
+                    catalogConfirmed = true
                     lessonPage = 0
                 }
             } catch (e: Exception) {
@@ -303,6 +336,7 @@ internal fun CourseSelectionScreen(
         if (saving || (hosted && (!overviewReady || overviewLoading))) return
         selectedTurn = turn
         catalog = null
+        availableTabs = emptyList()
         activeScope = null
         error = null
         lessonPage = 0
@@ -350,7 +384,7 @@ internal fun CourseSelectionScreen(
 
     fun save() {
         val turn = selectedTurn ?: return
-        if (!validSelectionChoices(mode, chosen) || saving || !canPlan) return
+        if (!validSelectionChoices(mode, chosen) || saving || !canEdit) return
         if (plans.any { it.turnId == turn.id && it.editBlockReason(turn) != null }) return
         val choices = chosen
         val saveMode = mode
@@ -388,7 +422,7 @@ internal fun CourseSelectionScreen(
     LaunchedEffect(hosted, refreshPulse) {
         if (!hasLoaded && refreshPulse == 0) {
             val disk = withContext(Dispatchers.IO) { CourseSelectionClient.loadDiskOverview(context, epoch) }
-            if (disk != null && repo.accountEpoch == epoch) {
+            if (disk != null && repo.accountEpoch == epoch && disk.hosted == hosted) {
                 turns = disk.turns
                 plans = disk.plans
                 hasLoaded = true
@@ -412,6 +446,8 @@ internal fun CourseSelectionScreen(
             ?: "已结束".takeIf { turn.endAt > 0.0 && nowSec > turn.endAt }
     }
     val isRefreshing = overviewLoading || catalogLoading || pendingTurnId != null
+    var userRefreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(isRefreshing) { if (!isRefreshing) userRefreshing = false }
 
     Box(Modifier.fillMaxSize()) {
         AnimatedContent(
@@ -426,10 +462,24 @@ internal fun CourseSelectionScreen(
             label = "selection-page",
         ) { inCreator ->
             val showSkeleton = !hasLoaded && error == null
+            AppPullToRefreshBox(
+                isRefreshing = userRefreshing && isRefreshing,
+                onRefresh = {
+                    if (!saving && !isRefreshing) {
+                        userRefreshing = true
+                        if (inCreator) {
+                            val t = selectedTurn
+                            if (t != null) loadCatalog(t, activeScope) else refreshPulse++
+                        } else {
+                            refreshPulse++
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+            ) {
             Column(
                 Modifier
                     .fillMaxSize()
-                    .safeDrawingPadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp, vertical = 24.dp),
             ) {
@@ -457,13 +507,6 @@ internal fun CourseSelectionScreen(
                             color = MaterialTheme.colorScheme.onBackground,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(
-                            onClick = {
-                                val t = selectedTurn
-                                if (t != null) loadCatalog(t, activeScope) else refreshPulse++
-                            },
-                            enabled = !isRefreshing,
-                        ) { Text(if (catalogLoading) "加载中…" else "刷新") }
                     }
                 } else {
                     if (onBack != null) {
@@ -501,9 +544,6 @@ internal fun CourseSelectionScreen(
                                 fontSize = 14.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        }
-                        TextButton(onClick = { refreshPulse++ }, enabled = !overviewLoading && !saving) {
-                            Text(if (overviewLoading) "刷新中…" else "刷新")
                         }
                     }
                 }
@@ -781,7 +821,7 @@ internal fun CourseSelectionScreen(
                     LessonListSkeleton()
                     return@Column
                 }
-                if (canPlan && editBlock == null) {
+                if (canEdit && editBlock == null) {
                     SelectionModeSwitch(
                         mode = mode,
                         enabled = !saving,
@@ -800,7 +840,6 @@ internal fun CourseSelectionScreen(
                 }
 
                 // 课程分类 Tab（对接后端 scope/tabs）
-                val availableTabs = catalog?.tabs.orEmpty()
                 val showDefaultScope = activeScope == "default" ||
                     availableTabs.count { it.id in setOf("plan", "public", "retake") } > 1
                 if (availableTabs.size > 1) {
@@ -812,7 +851,7 @@ internal fun CourseSelectionScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         val renderedTabs = buildList {
-                            if (showDefaultScope) add(wiki.nufe.kebiao.data.SelectionTab("default", "默认"))
+                            if (showDefaultScope) add(SelectionTab("default", "默认"))
                             addAll(availableTabs)
                         }
                         val effectiveScope = activeScope?.takeIf { s -> renderedTabs.any { it.id == s } }
@@ -920,11 +959,15 @@ internal fun CourseSelectionScreen(
                 }
                 Spacer(Modifier.height(12.dp))
 
-                if (catalogLoading) {
+                if (catalogLoading && catalog == null) {
                     LessonListSkeleton()
                 } else {
                     val data = catalog
                     if (data != null) {
+                        if (!catalogConfirmed) {
+                            Hint(if (catalogLoading) "正在更新教学班，缓存仅供浏览" else "更新失败，缓存仅供浏览，请下拉刷新")
+                            Spacer(Modifier.height(8.dp))
+                        }
                         val filtered = remember(data.lessons, effectiveFilterKey, query) {
                             val term = query.trim()
                             data.lessons.filter { lesson ->
@@ -973,17 +1016,17 @@ internal fun CourseSelectionScreen(
                                     pageItems.forEach { lesson ->
                                         SelectionLessonRow(
                                             lesson = lesson,
-                                            rank = chosen.indexOf(lesson.id).let { if (it < 0) null else it + 1 },
-                                            canAdd = canPlan && !saving && editBlock == null && chosen.size < 10,
-                                            allowAdd = canPlan,
+                                            rank = chosen.indexOf(lesson.id).let { if (!canEdit || it < 0) null else it + 1 },
+                                            canAdd = canEdit && !saving && editBlock == null && chosen.size < 10,
+                                            allowAdd = canEdit,
                                             onClick = { detailLesson = lesson },
                                             onAdd = {
-                                                if (!chosen.contains(lesson.id) && chosen.size < 10) {
+                                                if (canEdit && !chosen.contains(lesson.id) && chosen.size < 10) {
                                                     chosen = chosen + lesson.id
                                                     knownLessons = knownLessons + (lesson.id to lesson)
                                                 }
                                             },
-                                            onRequestRemove = { if (editBlock == null && !saving) confirmRemoveLesson = lesson },
+                                            onRequestRemove = { if (canEdit && editBlock == null && !saving) confirmRemoveLesson = lesson },
                                         )
                                         Spacer(Modifier.height(8.dp))
                                     }
@@ -994,6 +1037,7 @@ internal fun CourseSelectionScreen(
                     }
                 }
                 Spacer(Modifier.height(110.dp))
+            }
             }
         }
 
@@ -1038,7 +1082,7 @@ internal fun CourseSelectionScreen(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { showPrioritySheet = true }
+                            .clickable(enabled = canEdit && !saving && editBlock == null) { showPrioritySheet = true }
                             .padding(vertical = 4.dp, horizontal = 4.dp),
                     ) {
                         Text(
@@ -1063,7 +1107,7 @@ internal fun CourseSelectionScreen(
                         (activeTurn.endAt <= 0.0 || nowSec <= activeTurn.endAt)
                     Button(
                         onClick = { if (mode == "race") confirmRaceSave = true else save() },
-                        enabled = validSelectionChoices(mode, chosen) && !saving && editBlock == null,
+                        enabled = canEdit && validSelectionChoices(mode, chosen) && !saving && editBlock == null,
                         shape = RoundedCornerShape(14.dp),
                     ) {
                         Text(
@@ -1083,7 +1127,7 @@ internal fun CourseSelectionScreen(
         }
     }
 
-    if (showPrioritySheet && selectedTurn != null) {
+    if (showPrioritySheet && canEdit && selectedTurn != null) {
         val turn = selectedTurn!!
         PopupCard(onDismissRequest = { showPrioritySheet = false }) {
             Text("志愿顺序", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -1134,7 +1178,7 @@ internal fun CourseSelectionScreen(
             text = { Text(RACE_CONFIRMATION) },
             confirmButton = {
                 TextButton(
-                    enabled = editBlock == null && canPlan && !saving,
+                    enabled = editBlock == null && canEdit && !saving,
                     onClick = {
                         confirmRaceSave = false
                         save()
@@ -1838,12 +1882,11 @@ private fun SelectionLessonRow(
     val onlineAccent = if (dark) Color(0xFF38BDF8) else Color(0xFF0EA5E9)
     val full = lesson.selectedCount != null && lesson.limitCount != null && lesson.selectedCount >= lesson.limitCount
     val accentBarColor = when {
-        lesson.selected -> SuccessGreen
-        rank != null -> indigoAccent
-        full -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-        lesson.isOnlineCourse -> onlineAccent
+        lesson.isOnlineCourse -> if (full && !lesson.selected && rank == null) onlineAccent.copy(alpha = 0.45f) else onlineAccent
+        full && !lesson.selected && rank == null -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
         else -> SuccessGreen
     }
+    val selectedTint = if (lesson.isOnlineCourse) onlineAccent else SuccessGreen
     val teacherText = lesson.teachers.joinToString("、").ifEmpty { "教师待定" }
     val timeText = lesson.time.ifEmpty { if (lesson.isOnlineCourse) "网络授课" else "时间待定" }
 
@@ -1854,11 +1897,18 @@ private fun SelectionLessonRow(
             .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(18.dp),
-        color = if (rank != null) indigoAccent.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surface,
+        color = when {
+            rank != null -> indigoAccent.copy(alpha = 0.06f)
+            lesson.selected -> selectedTint.copy(alpha = 0.06f)
+            else -> MaterialTheme.colorScheme.surface
+        },
         border = androidx.compose.foundation.BorderStroke(
             1.dp,
-            if (rank != null) indigoAccent.copy(alpha = 0.55f)
-            else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+            when {
+                rank != null -> indigoAccent.copy(alpha = 0.55f)
+                lesson.selected -> selectedTint.copy(alpha = 0.45f)
+                else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+            },
         ),
     ) {
         Row(
@@ -1941,7 +1991,7 @@ private fun SelectionLessonRow(
             }
             Spacer(Modifier.width(8.dp))
             when {
-                lesson.selected -> Tag("已选", SuccessGreen)
+                lesson.selected -> Tag("已选", if (lesson.isOnlineCourse) onlineAccent else SuccessGreen)
                 rank != null -> Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
