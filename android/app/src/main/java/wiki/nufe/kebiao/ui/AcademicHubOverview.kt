@@ -73,8 +73,6 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -82,17 +80,18 @@ import wiki.nufe.kebiao.R
 import wiki.nufe.kebiao.data.AcademicClient
 import wiki.nufe.kebiao.data.AcademicEntry
 import wiki.nufe.kebiao.data.AcademicHubCache
+import wiki.nufe.kebiao.data.AcademicPrefetcher
 import wiki.nufe.kebiao.data.AcademicResult
 import wiki.nufe.kebiao.data.CourseSelectionClient
 import wiki.nufe.kebiao.data.Hosting
 import wiki.nufe.kebiao.data.ProgramSummary
+import wiki.nufe.kebiao.data.formatAcademicCredit
 import wiki.nufe.kebiao.data.Repository
 import wiki.nufe.kebiao.data.SelectionPlan
 import wiki.nufe.kebiao.data.SelectionTurn
 import wiki.nufe.kebiao.data.cleanTurnTitle
 import wiki.nufe.kebiao.data.formatCompactTurnTime
 import wiki.nufe.kebiao.data.TimetableParser
-import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.widget.parseColor
 
 internal enum class RoomQuickPreset(val label: String) {
@@ -215,6 +214,7 @@ internal fun AcademicHubOverview(
     var roomsRefreshNonce by remember { mutableIntStateOf(0) }
     var lastRoomsRefreshNonce by remember { mutableIntStateOf(0) }
     var roomCampus by remember { mutableIntStateOf(2) }
+    var campusResolved by remember { mutableStateOf(false) }
     val resolvedPreset = remember(roomsRefreshNonce) { resolveRoomPreset(RoomQuickPreset.Now) }
     val roomCacheKey = "rooms:$roomCampus:${resolvedPreset.date}:${resolvedPreset.units}"
     var roomsResult by remember(roomCacheKey) { mutableStateOf(AcademicClient.cachedResult(roomCacheKey)) }
@@ -237,6 +237,7 @@ internal fun AcademicHubOverview(
             if (fujianlu > xianlin) 3 else 2
         }
         roomCampus = inferred
+        campusResolved = true
     }
 
     suspend fun refreshHub(force: Boolean) {
@@ -249,54 +250,9 @@ internal fun AcademicHubOverview(
                 ?: withContext(Dispatchers.IO) { AcademicHubCache.load(context) }
             if (repo.accountEpoch != epoch) return
             hub = loadedDisk
-            val nowMs = System.currentTimeMillis()
-            val needProgram = force || loadedDisk.program?.isFresh(AcademicHubCache.TTL_PROGRAM_MS, nowMs) != true
-            val needExams = force || loadedDisk.exams?.isFresh(AcademicHubCache.TTL_EXAMS_MS, nowMs) != true
-            val needGrades = force || loadedDisk.grades?.isFresh(AcademicHubCache.TTL_GRADES_MS, nowMs) != true
-            val needNotices = force || loadedDisk.notices?.isFresh(AcademicHubCache.TTL_NOTICES_MS, nowMs) != true
-            if (!needProgram && !needExams && !needGrades && !needNotices) return
-
             refreshing = true
-            withContext(Dispatchers.IO) {
-                coroutineScope {
-                    val examsJob = if (needExams) async {
-                        runCatching { repo.academicClient().exams() }.getOrNull()
-                    } else null
-                    val programJob = if (needProgram) async {
-                        runCatching { repo.academicClient().program() }.getOrNull()
-                    } else null
-                    val gradesJob = if (needGrades) async {
-                        runCatching { repo.academicClient().latestGrades() }.getOrNull()
-                    } else null
-                    val noticesJob = if (needNotices) async {
-                        runCatching { repo.academicClient().notices() }.getOrNull()
-                    } else null
-
-                    val newExams = examsJob?.await()
-                    val newProgram = programJob?.await()
-                    val newGrades = gradesJob?.await()
-                    val newNotices = noticesJob?.await()
-                    val ts = System.currentTimeMillis()
-                    if (newExams != null || newProgram != null || newGrades != null || newNotices != null) {
-                        val accepted = repo.ifAccountCurrent(epoch) {
-                            AcademicHubCache.update(context) { cur ->
-                                cur.copy(
-                                    exams = newExams?.let { AcademicHubCache.Section(it, ts) } ?: cur.exams,
-                                    program = newProgram?.let { AcademicHubCache.Section(it, ts) } ?: cur.program,
-                                    grades = newGrades?.let { AcademicHubCache.Section(it, ts) } ?: cur.grades,
-                                    notices = newNotices?.let { AcademicHubCache.Section(it, ts) } ?: cur.notices,
-                                )
-                            }
-                            if (newExams != null) ExamReminders.reschedule(context)
-                        }
-                        if (accepted) withContext(Dispatchers.Main) {
-                            if (repo.accountEpoch == epoch) AcademicHubCache.peek()?.let { hub = it }
-                        }
-                    }
-                }
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
+            AcademicPrefetcher.refreshHub(context, repo, epoch, force)
+            if (repo.accountEpoch == epoch) AcademicHubCache.peek()?.let { hub = it }
         } finally {
             refreshing = false
         }
@@ -322,7 +278,7 @@ internal fun AcademicHubOverview(
             val disk = withContext(Dispatchers.IO) { CourseSelectionClient.loadDiskOverview(context, epoch) }
             if (disk != null && repo.accountEpoch == epoch && disk.hosted == hosted) selectionOverview = disk
         }
-        val shouldFetch = selectionRefreshNonce > 0 || selectionOverview == null || !CourseSelectionClient.isOverviewFresh()
+        val shouldFetch = selectionRefreshNonce > 0 || selectionOverview == null || !CourseSelectionClient.isOverviewFresh(hosted)
         if (!shouldFetch) return@LaunchedEffect
         selectionLoading = true
         try {
@@ -378,7 +334,8 @@ internal fun AcademicHubOverview(
         )
     }
 
-    LaunchedEffect(roomCampus, roomsRefreshNonce) {
+    LaunchedEffect(campusResolved, roomCampus, roomsRefreshNonce) {
+        if (!campusResolved) return@LaunchedEffect
         val key = "rooms:$roomCampus:${resolvedPreset.date}:${resolvedPreset.units}"
         val cached = AcademicClient.cachedResult(key)
         roomsResult = cached
@@ -388,7 +345,7 @@ internal fun AcademicHubOverview(
             return@LaunchedEffect
         }
         lastRoomsRefreshNonce = roomsRefreshNonce
-        roomsLoading = cached == null
+        roomsLoading = cached == null || forced
         try {
             val loaded = withContext(Dispatchers.IO) {
                 repo.academicClient().freeRooms(resolvedPreset.date, resolvedPreset.unitsList, roomCampus)
@@ -418,7 +375,7 @@ internal fun AcademicHubOverview(
         TimetableParser.courseColors(publishedGrades.map { it.title })
     }
 
-    val anyRefreshing = refreshing || selectionLoading
+    val anyRefreshing = refreshing || selectionLoading || roomsLoading
     var userRefreshing by remember { mutableStateOf(false) }
     LaunchedEffect(anyRefreshing) { if (!anyRefreshing) userRefreshing = false }
 
@@ -646,20 +603,9 @@ private fun ProgramRingCard(
         progressAnim.snapTo(0f)
         progressAnim.animateTo(1f, tween(650, easing = FastOutSlowInEasing))
     }
-    val required = summary?.requiredCredits?.takeIf { it > 0.0 } ?: 0.0
-    val earnedAndTaking = summary?.let { it.passedCredits + it.inProgressCredits } ?: 0.0
-    val passedRatio = when {
-        summary == null -> 0f
-        required > 0.0 -> (summary.passedCredits / required).toFloat().coerceIn(0f, 1f)
-        earnedAndTaking > 0.0 -> (summary.passedCredits / earnedAndTaking).toFloat().coerceIn(0f, 1f)
-        else -> 0f
-    }
-    val takingRatio = when {
-        summary == null -> 0f
-        required > 0.0 -> (summary.inProgressCredits / required).toFloat().coerceIn(0f, (1f - passedRatio).coerceAtLeast(0f))
-        earnedAndTaking > 0.0 -> (summary.inProgressCredits / earnedAndTaking).toFloat().coerceIn(0f, (1f - passedRatio).coerceAtLeast(0f))
-        else -> 0f
-    }
+    val required = summary?.creditTarget ?: 0.0
+    val passedRatio = summary?.passedRatio ?: 0f
+    val takingRatio = summary?.takingRatio ?: 0f
     val pct = (passedRatio * 100f).toInt()
     val trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
     val passedColor = SuccessGreen
@@ -743,7 +689,7 @@ private fun ProgramRingCard(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            "已修学分",
+                            if (summary.estimated) "估算进度" else "已修学分",
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1547,4 +1493,4 @@ private fun HubSkeletonBlock(height: androidx.compose.ui.unit.Dp) {
 }
 
 private fun formatCredit(value: Double): String =
-    if (value == value.toLong().toDouble()) value.toLong().toString() else "%.1f".format(value)
+    formatAcademicCredit(value)

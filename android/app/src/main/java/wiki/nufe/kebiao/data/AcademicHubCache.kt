@@ -154,6 +154,7 @@ internal object AcademicHubCache {
                     .put("passed_credits", p.passedCredits)
                     .put("in_progress_credits", p.inProgressCredits)
                     .put("required_credits", p.requiredCredits)
+                    .put("estimated_required_credits", p.estimatedRequiredCredits)
                     .put("passed_count", p.passedCount)
                     .put("taking_count", p.takingCount)
                     .put("failed_count", p.failedCount)
@@ -180,6 +181,8 @@ internal object AcademicHubCache {
                 passedCredits = p.optDouble("passed_credits", 0.0),
                 inProgressCredits = p.optDouble("in_progress_credits", 0.0),
                 requiredCredits = p.optDouble("required_credits", 0.0),
+                estimatedRequiredCredits = p.optDouble("estimated_required_credits", Double.NaN)
+                    .takeIf { it.isFinite() && it > 0 },
                 passedCount = p.optInt("passed_count"),
                 takingCount = p.optInt("taking_count"),
                 failedCount = p.optInt("failed_count"),

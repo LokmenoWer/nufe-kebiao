@@ -53,7 +53,7 @@ class AcademicClientTest {
               ]}
             ]}
         """)
-        assertEquals(3.25, AcademicClient.inProgressCredits(model), 0.0001)
+        assertEquals(3.25, requireNotNull(parseProgram(model).programSummary).inProgressCredits, 0.0001)
     }
 
     @Test
@@ -63,7 +63,7 @@ class AcademicClientTest {
               {"allCourseList":[{"code":"A","credits":3,"resultType":{"${'$'}name":"TAKING"}}]}
             ]}
         """)
-        assertEquals(6.0, AcademicClient.inProgressCredits(model), 0.0001)
+        assertEquals(6.0, requireNotNull(parseProgram(model).programSummary).inProgressCredits, 0.0001)
     }
 
     @Test

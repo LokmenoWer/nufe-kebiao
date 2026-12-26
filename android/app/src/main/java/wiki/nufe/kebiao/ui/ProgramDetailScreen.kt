@@ -73,6 +73,7 @@ import wiki.nufe.kebiao.data.AcademicEntry
 import wiki.nufe.kebiao.data.AcademicGroup
 import wiki.nufe.kebiao.data.AcademicResult
 import wiki.nufe.kebiao.data.ProgramSummary
+import wiki.nufe.kebiao.data.formatAcademicCredit
 
 private val TakingIndigo = Color(0xFF4B63E0)
 
@@ -80,13 +81,14 @@ private fun String.stripNullLiteral(): String =
     trim().let { if (it.equals("null", ignoreCase = true)) "" else it }
 
 private fun formatProgramCredit(v: Double): String =
-    if (v % 1.0 == 0.0) v.toInt().toString() else "%.1f".format(v)
+    formatAcademicCredit(v)
 
 private fun entryStatusCategory(entry: AcademicEntry): String = when {
     entry.finished || entry.badge in setOf("已完成", "已认定", "免修") -> "passed"
     entry.badge == "在修" -> "taking"
     entry.badge == "未通过" -> "failed"
-    else -> "unrepaired"
+    entry.badge == "未修" -> "unrepaired"
+    else -> "unknown"
 }
 
 private fun entryGradeOrNull(entry: AcademicEntry): String? {
@@ -146,7 +148,7 @@ internal fun ProgramDetailContent(
                 } else {
                     idx < 2
                 }
-                put(g.title, shouldOpen)
+                put("mod:$idx", shouldOpen)
             }
         }
     }
@@ -156,9 +158,10 @@ internal fun ProgramDetailContent(
     val failedCount = summary?.failedCount ?: allItems.count { entryStatusCategory(it) == "failed" }
     val unrepairedCount = summary?.unrepairedCount ?: allItems.count { entryStatusCategory(it) == "unrepaired" }
 
+    val unknownCount = remember(allItems) { allItems.count { entryStatusCategory(it) == "unknown" } }
     val q = searchQuery.trim()
     val filteredGroups = remember(groups, statusFilter, q) {
-        groups.mapNotNull { g ->
+        groups.mapIndexedNotNull { index, g ->
             val filtered = g.items.filter { entry ->
                 val statusOk = statusFilter == "all" || entryStatusCategory(entry) == statusFilter
                 val searchOk = q.isEmpty() ||
@@ -168,8 +171,8 @@ internal fun ProgramDetailContent(
                 statusOk && searchOk
             }
             when {
-                filtered.isNotEmpty() -> g to filtered
-                statusFilter == "all" && g.items.isEmpty() && (q.isEmpty() || g.title.contains(q, ignoreCase = true)) -> g to emptyList()
+                filtered.isNotEmpty() -> Triple("mod:$index", g, filtered)
+                statusFilter == "all" && g.items.isEmpty() && (q.isEmpty() || g.title.contains(q, ignoreCase = true)) -> Triple("mod:$index", g, emptyList())
                 else -> null
             }
         }
@@ -221,7 +224,7 @@ internal fun ProgramDetailContent(
                         Triple("unrepaired", "未修", unrepairedCount),
                         Triple("passed", "已完成", passedCount),
                         Triple("failed", "未通过", failedCount),
-                    )
+                    ) + listOfNotNull(Triple("unknown", "待确认", unknownCount).takeIf { unknownCount > 0 })
                     options.forEach { (key, label, count) ->
                         val selected = statusFilter == key
                         val accent = when (key) {
@@ -295,19 +298,20 @@ internal fun ProgramDetailContent(
                 }
             }
         } else {
-            items(filteredGroups, key = { (g, _) -> "mod:${g.title}" }) { (group, shownItems) ->
-                val isExpanded = forceExpand || (expandedMap[group.title] == true)
+            items(filteredGroups, key = { it.first }) { (moduleKey, group, shownItems) ->
+                val isExpanded = forceExpand || (expandedMap[moduleKey] == true)
                 ProgramModuleCard(
+                    moduleKey = moduleKey,
                     group = group,
                     shownItems = shownItems,
                     expanded = isExpanded,
                     forceExpandSub = forceExpand,
-                    alreadyPlayed = playedAnimations["mod:${group.title}"] == true,
-                    onAnimationPlayed = { playedAnimations["mod:${group.title}"] = true },
+                    alreadyPlayed = playedAnimations[moduleKey] == true,
+                    onAnimationPlayed = { playedAnimations[moduleKey] = true },
                     subExpandedMap = subExpandedMap,
                     onToggle = {
                         haptic()
-                        expandedMap[group.title] = !(expandedMap[group.title] == true)
+                        expandedMap[moduleKey] = !(expandedMap[moduleKey] == true)
                     },
                     onClickCourse = { entry ->
                         haptic()
@@ -381,18 +385,9 @@ private fun ProgramHeroCard(
             onAnimationPlayed()
         }
     }
-    val required = summary.requiredCredits.takeIf { it > 0.0 } ?: 0.0
-    val earnedAndTaking = summary.passedCredits + summary.inProgressCredits
-    val passedRatio = when {
-        required > 0.0 -> (summary.passedCredits / required).toFloat().coerceIn(0f, 1f)
-        earnedAndTaking > 0.0 -> (summary.passedCredits / earnedAndTaking).toFloat().coerceIn(0f, 1f)
-        else -> 0f
-    }
-    val takingRatio = when {
-        required > 0.0 -> (summary.inProgressCredits / required).toFloat().coerceIn(0f, (1f - passedRatio).coerceAtLeast(0f))
-        earnedAndTaking > 0.0 -> (summary.inProgressCredits / earnedAndTaking).toFloat().coerceIn(0f, (1f - passedRatio).coerceAtLeast(0f))
-        else -> 0f
-    }
+    val required = summary.creditTarget
+    val passedRatio = summary.passedRatio
+    val takingRatio = summary.takingRatio
     val pct = (passedRatio * 100f).toInt()
     val trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
 
@@ -447,7 +442,7 @@ private fun ProgramHeroCard(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        "已修学分",
+                        if (summary.estimated) "估算进度" else "已修学分",
                         fontSize = 10.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -468,9 +463,10 @@ private fun ProgramHeroCard(
                 )
                 Text(
                     when {
+                        summary.estimated -> "按未完成模块估算，以教务认定为准"
                         required > 0.0 && summary.passedCredits >= required -> "已修满毕业学分要求"
                         required > 0.0 -> "还差 ${formatProgramCredit(required - summary.passedCredits)} 学分达标"
-                        else -> "已通过 $passedCount 门 · 在修 $takingCount 门"
+                        else -> "教务暂未提供毕业要求学分"
                     },
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -532,6 +528,7 @@ private fun subModuleNameOf(entry: AcademicEntry, moduleTitle: String): String {
 
 @Composable
 private fun ProgramModuleCard(
+    moduleKey: String,
     group: AcademicGroup,
     shownItems: List<AcademicEntry>,
     expanded: Boolean,
@@ -679,7 +676,7 @@ private fun ProgramModuleCard(
                                     ProgramCourseRow(entry = entry, onClick = { onClickCourse(entry) })
                                 }
                             } else {
-                                val subKey = "${group.title}::$subName"
+                                val subKey = "$moduleKey::$subName"
                                 val subOpen = forceExpandSub || (subExpandedMap[subKey] == true)
                                 val subPassed = subItems.count { entryStatusCategory(it) == "passed" }
                                 val subChevron by animateFloatAsState(
@@ -778,7 +775,7 @@ private fun ProgramCourseRow(
     }
     val grade = entryGradeOrNull(entry)
     val cleanDetail = entryCleanDetail(entry)
-    val badgeText = grade ?: entry.badge.stripNullLiteral().ifBlank { "未修" }
+    val badgeText = grade ?: entry.badge.stripNullLiteral().ifBlank { "状态待确认" }
     val badgeColor = when {
         category == "failed" -> MaterialTheme.colorScheme.error
         grade != null || category == "passed" -> SuccessGreen
