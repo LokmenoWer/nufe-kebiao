@@ -60,6 +60,23 @@ def test_normalize_strips_teacher_ids():
     assert d["activities"][0]["remark"] == "单周在智慧教室上课"
 
 
+def test_normalize_enrolment_counts_are_specific_to_the_lesson():
+    vm = {
+        "lessonSearchVms": [{"id": "10", "stdCount": 55}, {"id": 12, "stdCount": False}, None],
+        "arrangedLessonSearchVms": [{"id": 10, "stdCount": 59}, {"lessonId": 11, "stdCount": 29}],
+        "activities": [
+            {"courseName": "高数", "lessonId": 10, "weekday": 1, "startUnit": 1, "lessonCode": " 01M10.01 "},
+            {"courseName": "高数", "lessonId": 11, "weekday": 2, "startUnit": 1, "stdCount": "30", "lessonCode": {}},
+            {"courseName": "高数", "lessonId": 12, "weekday": 3, "startUnit": 1, "stdCount": -5},
+        ],
+    }
+    data = jwxt.normalize({"studentTableVms": [vm]})
+    assert [a.get("stdCount") for a in data["activities"]] == [59, 30, None]
+    assert [a.get("lessonCode") for a in data["activities"]] == ["01M10.01", None, None]
+    vm["arrangedLessonSearchVms"] = None
+    assert jwxt.normalize({"studentTableVms": [vm]})["activities"][0]["stdCount"] == 55
+
+
 def test_schedule_detail_supplies_remark_missing_from_print_data():
     detail = {"result": {
         "lessonList": [
@@ -1298,7 +1315,11 @@ def test_reload_order_covers_every_app_module():
 
 
 def test_scheduler_start_fills_in_missing_threads(monkeypatch):
+    import threading
+
     from app import scheduler
+    # 本测试会主动停止调度器，避免让后续的课表刷新测试继承已停止的状态。
+    monkeypatch.setattr(scheduler, "_stop", threading.Event())
     scheduler.stop()
     monkeypatch.setattr(scheduler, "SCHEDULER_TICK", 0.01)
     monkeypatch.setattr(scheduler.service, "housekeeping", lambda: None)

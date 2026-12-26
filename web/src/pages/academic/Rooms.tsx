@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { DoorOpen, Search } from "lucide-react";
+import { CalendarDays, DoorOpen, Search } from "lucide-react";
 import { api, errorMessage } from "../../api";
 import { EmptyState, Spinner } from "../../components/UI";
 import { WEEKDAY_LONG } from "../../lib/time.js";
+import type { Me } from "../../types";
+import { RoomTimetable, type RoomInfo } from "./RoomTimetable";
 import { schoolDate } from "./helpers.js";
 import { AcademicPanel, useResource } from "./resource";
 
@@ -12,14 +14,9 @@ interface Options {
   room_types: Option[];
   units: { value: number | string; name: string; time: string }[];
 }
-interface Room {
-  id: number;
-  name: string;
-  campus: string;
-  building: string;
+interface Room extends RoomInfo {
   floor: string | number | null;
   type: string;
-  seats: number | null;
   remark: string;
 }
 
@@ -240,11 +237,25 @@ function RoomSearch({ options }: { options: Options }) {
   );
 }
 
-export function Rooms() {
+export function Rooms({ me }: { me: Me }) {
   const resource = useResource<Options>("api/rooms/options");
+  const [showTimetable, setShowTimetable] = useState(false);
   return (
-    <AcademicPanel title="找自习教室" description="仅查询排课情况，不会预约教室。" resource={resource}>
-      {(data) => <RoomSearch options={data} />}
-    </AcademicPanel>
+    <>
+      <AcademicPanel
+        title="找自习教室"
+        description="仅查询排课情况，不会预约教室。"
+        resource={resource}
+        actions={
+          <button className="button secondary" onClick={() => setShowTimetable(true)}>
+            <CalendarDays />
+            教室课表
+          </button>
+        }
+      >
+        {(data) => <RoomSearch options={data} />}
+      </AcademicPanel>
+      {showTimetable && <RoomTimetable me={me} onClose={() => setShowTimetable(false)} />}
+    </>
   );
 }

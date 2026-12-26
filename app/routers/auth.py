@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from .. import cas, service
+from ..academic_ops import mobile
 from ..core import http
 from ..schemas.auth import CaptchaIn, FlowIn, LoginIn, QrStartIn, SliderIn, SmsVerifyIn
 from ..security import (
@@ -201,12 +202,14 @@ async def login_sms_verify(body: SmsVerifyIn, response: Response) -> dict[str, A
 
 @router.post("/api/logout")
 def logout(request: Request, response: Response, _s: Any = Depends(csrf_protected)) -> dict[str, bool]:
+    mobile.forget(_s["id"], _s["csrf"])
     destroy_session(request, response)
     return {"ok": True}
 
 
 @router.post("/api/logout-all")
 def logout_all(response: Response, sess: Any = Depends(csrf_protected)) -> dict[str, bool]:
+    mobile.forget(sess["id"])
     destroy_all_sessions(sess["id"], response)
     return {"ok": True}
 
@@ -219,6 +222,7 @@ def forget(sess: Any = Depends(csrf_protected)) -> dict[str, bool]:
 
 @router.post("/api/account/delete")
 def delete_account(response: Response, sess: Any = Depends(csrf_protected)) -> dict[str, bool]:
+    mobile.forget(sess["id"])
     service.delete_user(sess["id"])
     clear_session_cookie(response)
     clear_device_hint(response)

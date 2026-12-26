@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
 
@@ -15,6 +16,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from . import course_selection, db, jwxt, notify, service, vpn
+from .academic_ops import mobile
 from .academic_ops.cache import CACHE_KINDS, AcademicError, cache_get, cache_set, cached_or_fetch
 from .academic_ops.parsers import (
     as_dict,
@@ -26,11 +28,17 @@ from .academic_ops.parsers import (
     js_literal,
     js_value,
     normalize_adminclass_timetable,
+    normalize_calendar,
+    normalize_classmates,
     normalize_grades,
     normalize_lessons,
     normalize_program,
+    normalize_room_search,
+    normalize_room_timetable,
+    normalize_student_courses,
     parse_exams,
     parse_other_exams,
+    personal_lesson_ids,
     schedule_activities,
     week_indexes,
 )
@@ -58,6 +66,7 @@ __all__ = [
     "cache_get",
     "cache_set",
     "cached_exam_events",
+    "classmates",
     "current_semester",
     "exams",
     "free_rooms",
@@ -79,10 +88,15 @@ __all__ = [
     "process_grade",
     "program_completion",
     "room_options",
+    "room_search",
+    "room_timetable",
     "schedule_activities",
+    "school_calendar",
     "semester_ranges",
     "student_avatar",
+    "student_courses",
     "student_info",
+    "student_todos",
     "textbooks",
     "week_indexes",
 ]
@@ -442,7 +456,7 @@ def _validate_time_filters(
     by_time = bool(start_time or end_time)
     if not by_time and not units:
         raise AcademicError("按日期或周次查询时请同时选择节次", 422)
-    if any(x < 1 or x > 12 for x in units) or any(x < 1 or x > 60 for x in weeks) or any(x < 1 or x > 7 for x in weekdays):
+    if any(x < 1 or x > 13 for x in units) or any(x < 1 or x > 60 for x in weeks) or any(x < 1 or x > 7 for x in weekdays):
         raise AcademicError("时间筛选超出范围", 422)
     if weeks and not weekdays:
         raise AcademicError("按周查询时请同时选择星期", 422)
@@ -516,6 +530,91 @@ def program_completion(uid: int, refresh: bool = False) -> dict[str, Any]:
         return normalize_program(model)
 
     return cached_or_fetch(uid, "program", "default", refresh, load)
+
+
+def student_courses(uid: int, csrf: str, semester_id: int) -> dict[str, Any]:
+    data = mobile.get(uid, csrf, f"/lesson/student/course-table/{semester_id}")
+    return {"courses": normalize_student_courses(data)}
+
+
+def student_todos(uid: int, csrf: str) -> dict[str, Any]:
+    rows = mobile.get(uid, csrf, "/todo/getTodos", door=True)
+    if not isinstance(rows, list):
+        raise AcademicError("移动教务待办格式异常")
+    # 不转发 appUrl。待办的办理、评教及提交等操作留在学校官方入口。
+    todos = []
+    for row in rows:
+        item, count = as_dict(row).get("item"), str(as_dict(row).get("todoCount"))
+        if isinstance(item, str) and item.strip() and re.fullmatch(r"[1-9][0-9]{0,6}", count):
+            todos.append({"name": item.strip(), "count": int(count)})
+    return {"todos": todos}
+
+
+def school_calendar(uid: int, csrf: str, semester_id: int) -> dict[str, Any]:
+    def load(read: Callable[..., Any]) -> dict[str, Any]:
+        semesters = read("/calendar/get-all-semesters", door=True)
+        events = read("/calendar/get-calendar-event", door=True, semesterId=semester_id)
+        return normalize_calendar(semesters, events, semester_id)
+
+    return mobile.fetch(uid, csrf, load)
+
+
+def _confirm_lesson(uid: int, student_id: str, semester_id: int, lesson_id: int) -> None:
+    # 站内课表可能来自设备上传，也可能已经退课。仅信任学校当前返回的本人记录。
+    try:
+        session = _session(uid)
+        try:
+            data = jwxt.get_print_data(session, semester_id)
+        finally:
+            if isinstance(session, requests.Session):
+                session.close()
+    except jwxt.SessionExpired:
+        raise AcademicError("教务登录已过期，请重新同步个人课表后再试", 403) from None
+    except AcademicError as exc:
+        if exc.status == 401:
+            raise AcademicError(str(exc), 428) from None
+        raise
+    except (requests.RequestException, ValueError, TypeError, OverflowError):
+        raise AcademicError("暂时无法核对教务课表，请稍后重试") from None
+    if data.get("success", True) is not True or data.get("error"):
+        raise AcademicError("教务系统未能确认本人的选课记录")
+    tables = data.get("studentTableVms")
+    student = as_dict(tables[0]) if isinstance(tables, list) and tables else {}
+    if not student_id or str(student.get("code") or "") != student_id:
+        raise AcademicError("无法确认教务账号，请重新登录", 403)
+    if lesson_id not in personal_lesson_ids(student):
+        raise AcademicError("教务课表中已找不到这门课，请刷新课表", 404)
+
+
+def classmates(uid: int, student_id: str, csrf: str, semester_id: int, lesson_id: int) -> dict[str, Any]:
+    """先核对本人教务课表和移动课表。记录只随请求返回，不入库，不写入订阅。"""
+    if not service.timetable_view(uid, semester_id):
+        raise AcademicError("请先同步所选学期的个人课表", 404)
+
+    def load(read: Callable[..., Any]) -> dict[str, Any]:
+        _confirm_lesson(uid, student_id, semester_id, lesson_id)
+        courses = normalize_student_courses(read(f"/lesson/student/course-table/{semester_id}"))
+        if not any(course["lesson_id"] == lesson_id for course in courses):
+            raise AcademicError("移动教务未在你的本学期课表中列出这门课", 404)
+        rows = read(f"/lesson/student/class-mates/{lesson_id}")
+        return {"classmates": normalize_classmates(rows)}
+
+    return mobile.fetch(uid, csrf, load)
+
+
+def room_search(uid: int, csrf: str, semester_id: int, query: str, page: int) -> dict[str, Any]:
+    if not query.strip():
+        raise AcademicError("请输入教室名称", 400)
+    size = 30
+    raw = mobile.get(uid, csrf, "/lesson/room/searchRooms", name=query.strip(),
+                     semesterAssoc=semester_id, queryPage__=f"{page},{size}")
+    return normalize_room_search(raw, page, size)
+
+
+def room_timetable(uid: int, csrf: str, semester_id: int, room_id: int) -> dict[str, Any]:
+    data = mobile.get(uid, csrf, "/lesson/room/getLessons", semesterAssoc=semester_id, roomAssoc=room_id)
+    table = service.timetable_view(uid, semester_id)
+    return normalize_room_timetable(data, room_id, table.get("week1_monday") if table else None)
 
 
 def lesson_filter_metadata(uid: int) -> dict[str, Any]:

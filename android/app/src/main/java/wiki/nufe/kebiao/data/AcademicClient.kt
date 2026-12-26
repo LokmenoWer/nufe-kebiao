@@ -123,6 +123,7 @@ class AcademicClient(
         .callTimeout(35, TimeUnit.SECONDS).build()
     private var identity: AcademicIdentity? = null
     private var cachedCoursePage: Page? = null
+    private val mobile by lazy { MobileAcademicClient(client, userAgent) }
 
     private fun execute(request: Request): Page {
         if (!allowed(request.url.toString())) throw IOException("已阻止非学校地址")
@@ -148,7 +149,7 @@ class AcademicClient(
     }
 
     /** 保留重定向 Location 的 GET；JSON 接口使用学校页面实际发出的 AJAX 头。 */
-    private fun getFollowing(path: String, ajax: Boolean = false): Page {
+    private fun getFollowing(path: String, ajax: Boolean = false, logErrorBody: Boolean = true): Page {
         var target = if (path.startsWith("https://")) path.toHttpUrl()
             else baseUrl.resolve(path) ?: throw IOException("无效学校地址")
         repeat(9) {
@@ -164,10 +165,12 @@ class AcademicClient(
                 }
                 if (response.code in 401..403) throw SchoolSessionExpired()
                 if (response.code >= 400) {
-                    val failure = runCatching { response.peekBody(2048).string() }.getOrDefault("")
-                    val path = response.request.url.encodedPath.replace(Regex("/\\d+(?=/|$)"), "/#")
-                    val detail = clean(failure).replace(Regex("\\b\\d{5,}\\b"), "#").take(600)
-                    Diag.w("school HTTP ${response.code} path=$path body=${detail.ifEmpty { "<empty>" }}")
+                    if (logErrorBody) {
+                        val failure = runCatching { response.peekBody(2048).string() }.getOrDefault("")
+                        val path = response.request.url.encodedPath.replace(Regex("/\\d+(?=/|$)"), "/#")
+                        val detail = clean(failure).replace(Regex("\\b\\d{5,}\\b"), "#").take(600)
+                        Diag.w("school HTTP ${response.code} path=$path body=${detail.ifEmpty { "<empty>" }}")
+                    }
                     throw IOException("学校请求失败（${response.code}）")
                 }
                 val body = response.body ?: throw IOException("学校返回空响应")
@@ -190,8 +193,8 @@ class AcademicClient(
         throw IOException("学校跳转次数过多")
     }
 
-    private fun json(path: String): String {
-        val page = getFollowing(path, ajax = true)
+    private fun json(path: String, logErrorBody: Boolean = true): String {
+        val page = getFollowing(path, ajax = true, logErrorBody = logErrorBody)
         if (!page.body.trimStart().startsWith("{") && !page.body.trimStart().startsWith("[")) {
             throw SchoolSessionExpired()
         }
@@ -514,6 +517,37 @@ class AcademicClient(
         return parseAdminclass(body, id, selectedName)
     }
 
+    /** 本机课表可能已过期或来自托管副本。用同一教务会话复核本人当学期的排课，再读取所选教学班。 */
+    internal fun classmates(studentCode: String, semesterId: Int, lessonId: Int): List<Classmate> {
+        require(semesterId > 0 && lessonId > 0)
+        val timetable = json(SchoolUrls.printData(semesterId).removePrefix(BASE), logErrorBody = false)
+        if (!TimetableParser.hasOwnLesson(timetable, studentCode, lessonId)) {
+            throw SchoolPageException("无法在你的教务课表中确认这门课，请重新导入课表。")
+        }
+        return mobile.classmates(studentCode, semesterId, lessonId)
+    }
+
+    internal fun authorizeMobile(): String = mobile.authorize()
+
+    internal fun studentCourses(studentCode: String, semester: Int) =
+        mobile.courses(semester, MobileAcademicSession.current.tokenFor(studentCode))
+
+    internal fun schoolCalendar(studentCode: String, semester: Int) =
+        mobile.calendar(semester, MobileAcademicSession.current.tokenFor(studentCode))
+
+    internal fun studentTodos(studentCode: String) = mobile.todos(MobileAcademicSession.current.tokenFor(studentCode))
+
+    internal fun searchRooms(studentCode: String, semester: Int, name: String, page: Int): ClassroomPage =
+        mobile.searchRooms(semester, name, page, MobileAcademicSession.current.tokenFor(studentCode))
+
+    internal fun roomTimetable(studentCode: String, room: Classroom, payload: Payload): ClassroomTimetable {
+        val semesterId = payload.semesterId?.toIntOrNull() ?: throw SchoolPageException("请先重新导入本学期课表。")
+        val lessons = mobile.roomLessons(semesterId, room, MobileAcademicSession.current.tokenFor(studentCode))
+        val last = maxOf(18, lessons.maxOfOrNull { it.week } ?: 1)
+        val current = payload.week?.week?.takeIf { it in 1..last } ?: 1
+        return ClassroomTimetable(payload.semester.orEmpty(), current, last, lessons)
+    }
+
     fun profile(): AcademicResult {
         val page = getFollowing("/student/for-std/student-info")
         val html = page.body
@@ -565,6 +599,7 @@ class AcademicClient(
         }
 
         fun clearCache() {
+            MobileAcademicSession.current.clear()
             resultCache.clear()
             semesterRangeCache.clear()
         }

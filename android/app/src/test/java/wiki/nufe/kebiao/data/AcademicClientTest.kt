@@ -288,10 +288,13 @@ class AcademicClientTest {
     fun resolvesRoomPresetsAggregatesBuildingsAndComputesGradeBars() {
         val afternoon = ZonedDateTime.parse("2026-12-15T14:20:00+08:00")
         assertEquals("2026-12-15", resolveRoomPreset(RoomQuickPreset.Now, afternoon).date)
-        assertEquals("5,6", resolveRoomPreset(RoomQuickPreset.Now, afternoon).units)
-        assertEquals("7,8", resolveRoomPreset(RoomQuickPreset.Next, afternoon).units)
-        assertEquals("10,11", resolveRoomPreset(RoomQuickPreset.Evening, afternoon).units)
+        assertEquals("6,7", resolveRoomPreset(RoomQuickPreset.Now, afternoon).units)
+        assertEquals("8,9", resolveRoomPreset(RoomQuickPreset.Next, afternoon).units)
+        assertEquals("11,12,13", resolveRoomPreset(RoomQuickPreset.Evening, afternoon).units)
 
+        val evening = ZonedDateTime.parse("2026-12-15T20:49:00+08:00")
+        assertEquals("第 11–13 节", resolveRoomPreset(RoomQuickPreset.Now, evening).label)
+        assertEquals("明日 第 1–2 节", resolveRoomPreset(RoomQuickPreset.Now, evening.plusMinutes(1)).label)
         val lateNight = ZonedDateTime.parse("2026-12-15T21:30:00+08:00")
         assertEquals("2026-12-16", resolveRoomPreset(RoomQuickPreset.Now, lateNight).date)
         assertEquals("1,2", resolveRoomPreset(RoomQuickPreset.Now, lateNight).units)
@@ -371,13 +374,13 @@ class AcademicClientTest {
 
         val afternoon = ZonedDateTime.parse("2026-12-15T13:45:00+08:00")
         assertEquals(
-            listOf("5,6", "7,8", "10,11"),
+            listOf("6,7", "8,9", "10", "11,12,13"),
             remainingRoomSlots("2026-12-15", afternoon).map { it.units },
         )
         val lateNight = ZonedDateTime.parse("2026-12-15T21:30:00+08:00")
         assertTrue(remainingRoomSlots("2026-12-15", lateNight).isEmpty())
         assertEquals(
-            listOf("1,2", "3,4", "5,6", "7,8", "10,11"),
+            listOf("1,2", "3,4", "5", "6,7", "8,9", "10", "11,12,13"),
             remainingRoomSlots("2026-12-16", afternoon).map { it.units },
         )
     }

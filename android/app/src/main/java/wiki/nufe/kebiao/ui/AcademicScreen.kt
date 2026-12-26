@@ -111,8 +111,11 @@ import wiki.nufe.kebiao.data.AcademicHubCache
 import wiki.nufe.kebiao.data.AcademicResult
 import wiki.nufe.kebiao.data.Hosting
 import wiki.nufe.kebiao.data.Repository
+import wiki.nufe.kebiao.data.SchoolPageException
 import wiki.nufe.kebiao.data.SemesterOption
+import wiki.nufe.kebiao.data.mobileCourseUnits
 import wiki.nufe.kebiao.data.TimetableParser
+import wiki.nufe.kebiao.data.withMobileAcademic
 import wiki.nufe.kebiao.remind.ExamReminders
 import wiki.nufe.kebiao.widget.parseColor
 
@@ -182,6 +185,7 @@ internal fun AcademicScreen(
     var query by remember { mutableStateOf("") }
     var date by remember { mutableStateOf(initialRoomPreset.date) }
     var showRoomDatePicker by remember { mutableStateOf(false) }
+    var showRoomTimetable by remember(activeModule, needsLogin) { mutableStateOf(false) }
     var units by remember { mutableStateOf(initialRoomPreset.units) }
     var campus by remember { mutableIntStateOf(2) }
     var grade by remember { mutableStateOf((LocalDate.now().year - 2).toString()) }
@@ -534,6 +538,9 @@ internal fun AcademicScreen(
                             color = MaterialTheme.colorScheme.onBackground,
                             modifier = Modifier.weight(1f),
                         )
+                        if (module == AcademicModule.Rooms) {
+                            TextButton(onClick = { haptic(); showRoomTimetable = true }) { Text("教室课表") }
+                        }
                         TextButton(
                             onClick = {
                                 haptic()
@@ -969,6 +976,24 @@ internal fun AcademicScreen(
         )
     }
 
+    if (showRoomTimetable && epoch == repo.accountEpoch) {
+        ClassroomDialog(
+            search = { name, page ->
+                repo.withMobileAcademic(epoch) { client, code ->
+                    val semester = repo.cached()?.payload?.semesterId?.toIntOrNull()
+                        ?: throw SchoolPageException("请先重新导入本学期课表。")
+                    client.searchRooms(code, semester, name, page)
+                }
+            },
+            load = { room ->
+                repo.withMobileAcademic(epoch) { client, code ->
+                    val payload = repo.cached()?.payload ?: throw SchoolPageException("请先重新导入本学期课表。")
+                    client.roomTimetable(code, room, payload)
+                }
+            },
+            onDismiss = { showRoomTimetable = false },
+        )
+    }
     if (showRoomDatePicker) {
         RoomDatePickerDialog(
             initialDate = date,
@@ -1019,25 +1044,20 @@ internal fun formatRoomUnitsLabel(units: String): String {
     return if (contiguous) "第 ${nums.first()}–${nums.last()} 节" else "第 ${nums.joinToString(",")} 节"
 }
 
-internal data class RoomUnitSlotOption(
-    val units: String,
-    val label: String,
-    val period: String,
-    val endTime: LocalTime? = null,
-)
+internal data class RoomUnitSlotOption(val numbers: IntRange) {
+    val units = numbers.joinToString(",")
+    val label = formatRoomUnitsLabel(units)
+    val period = when (numbers.first) {
+        in 1..5 -> "上午"
+        in 6..10 -> "下午"
+        else -> "晚间"
+    }
+    val endTime: LocalTime = mobileCourseUnits[numbers.last - 1].second.let { LocalTime.of(it / 100, it % 100) }
+}
 
-private val ROOM_DAILY_SLOTS = listOf(
-    RoomUnitSlotOption("1,2", "第 1–2 节", "上午", LocalTime.of(10, 0)),
-    RoomUnitSlotOption("3,4", "第 3–4 节", "上午", LocalTime.of(11, 55)),
-    RoomUnitSlotOption("5,6", "第 5–6 节", "下午", LocalTime.of(14, 40)),
-    RoomUnitSlotOption("7,8", "第 7–8 节", "下午", LocalTime.of(16, 35)),
-    RoomUnitSlotOption("10,11", "第 10–11 节", "晚间", LocalTime.of(21, 5)),
-)
-
-private val ROOM_ALL_DAY_SLOTS = ROOM_DAILY_SLOTS + listOf(
-    RoomUnitSlotOption("1,2,3,4", "第 1–4 节", "上午"),
-    RoomUnitSlotOption("5,6,7,8", "第 5–8 节", "下午"),
-)
+internal val ROOM_DAILY_SLOTS = listOf(1..2, 3..4, 5..5, 6..7, 8..9, 10..10, 11..13).map(::RoomUnitSlotOption)
+private val ROOM_ALL_DAY_SLOTS = (ROOM_DAILY_SLOTS + listOf(1..5, 6..10).map(::RoomUnitSlotOption) +
+    (1..mobileCourseUnits.size).map { RoomUnitSlotOption(it..it) }).distinctBy { it.units }
 
 internal fun remainingRoomSlots(
     selectedDate: String,
@@ -1048,7 +1068,7 @@ internal fun remainingRoomSlots(
     val parsed = runCatching { LocalDate.parse(selectedDate.trim()) }.getOrNull()
     if (parsed == null || parsed != today) return ROOM_DAILY_SLOTS
     val time = shanghai.toLocalTime()
-    return ROOM_DAILY_SLOTS.filter { slot -> slot.endTime == null || time.isBefore(slot.endTime) }
+    return ROOM_DAILY_SLOTS.filter { slot -> time.isBefore(slot.endTime) }
 }
 
 @Composable
@@ -1158,7 +1178,7 @@ private fun RoomUnitsDropdownButton(
                         },
                         label = "room-units-submenu",
                     ) { inAllDay ->
-                        Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                        Column(modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
                             if (!inAllDay) {
                                 if (remaining.isEmpty()) {
                                     Text(

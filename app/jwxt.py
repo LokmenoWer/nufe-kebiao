@@ -209,6 +209,29 @@ def schedule_remark_map(body: dict) -> dict[int, str]:
     return remarks
 
 
+def _student_count(value: object) -> int | None:
+    if isinstance(value, (int, str)) and re.fullmatch(r"[0-9]{1,6}", str(value)):
+        return int(value)
+    return None
+
+
+def _lesson_counts(vm: dict) -> dict[int, int]:
+    counts = {}
+    # 已排课教学班通常单列，优先采用已排课记录。课次自己的 stdCount 仍优先。
+    for key in ("lessonSearchVms", "arrangedLessonSearchVms"):
+        lessons = vm.get(key)
+        if not isinstance(lessons, list):
+            continue
+        for lesson in lessons:
+            if not isinstance(lesson, dict):
+                continue
+            lid = _as_int(lesson.get("id") or lesson.get("lessonId"))
+            count = _student_count(lesson.get("stdCount"))
+            if lid and lid > 0 and count is not None:
+                counts[lid] = count
+    return counts
+
+
 def normalize(print_data: dict, schedule_remarks: dict[int, str] | None = None) -> dict:
     """把 print-data 精简为前端/ICS 需要的结构。字段脏了就跳过，不让一条坏数据拖垮整份课表。"""
     vms = print_data.get("studentTableVms") or []
@@ -216,6 +239,7 @@ def normalize(print_data: dict, schedule_remarks: dict[int, str] | None = None) 
         return {"student": {}, "activities": []}
     vm = vms[0] if isinstance(vms[0], dict) else {}
     student = {k: vm.get(k) for k in ("name", "code", "department", "major", "adminclass", "grade", "credits")}
+    counts = _lesson_counts(vm)
     acts = []
     for a in vm.get("activities") or []:
         if not isinstance(a, dict):
@@ -232,9 +256,16 @@ def normalize(print_data: dict, schedule_remarks: dict[int, str] | None = None) 
             if wi and 1 <= wi <= 60:
                 weeks.append(wi)
         lesson_id = _as_int(a.get("lessonId") or a.get("lesson_id"))
+        lesson_code = a.get("lessonCode")
+        lesson_code = lesson_code.strip() if isinstance(lesson_code, str) else ""
+        count = _student_count(a.get("stdCount"))
+        if count is None and lesson_id:
+            count = counts.get(lesson_id)
         acts.append({
             "courseName": str(a.get("courseName") or ""),
             "lessonId": lesson_id,
+            **({"lessonCode": lesson_code} if lesson_code and lesson_code.lower() != "null" else {}),
+            **({"stdCount": count} if count is not None else {}),
             "teachers": [n for n in (_teacher_name(t) for t in a.get("teachers") or []) if n],
             "weekday": weekday,
             "startUnit": start,

@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CalendarDays,
   CalendarRange,
+  BookOpenText,
   ChevronLeft,
   ChevronRight,
   List,
@@ -15,6 +16,7 @@ import { EmptyState, Spinner } from "../components/UI";
 import * as T from "../lib/time.js";
 import type { LessonItem, Me } from "../types";
 import { DayView, LessonDetail, ScheduleSkeleton, WeekGrid } from "./schedule/Calendar";
+import { SemesterDialog } from "./schedule/SemesterDialog";
 import { Overview } from "./schedule/Overview";
 import { useSchedule, type ScheduleState } from "./schedule/useSchedule";
 
@@ -68,6 +70,7 @@ function SyncNotice({
 }
 
 function Toolbar({ me, schedule: s }: { me: Me; schedule: ScheduleState }) {
+  const [opened, setOpened] = useState(false);
   return (
     <div className="timetable-head">
       <div className="week-navigator">
@@ -112,6 +115,16 @@ function Toolbar({ me, schedule: s }: { me: Me; schedule: ScheduleState }) {
             </option>
           ))}
         </select>
+        <button
+          className="button secondary term-open"
+          onClick={() => setOpened(true)}
+          aria-label="学期总览"
+          title="学期课程、校历与教务待办"
+        >
+          <BookOpenText />
+          <span>学期总览</span>
+        </button>
+        {opened && <SemesterDialog key={s.semesterId} schedule={s} onClose={() => setOpened(false)} />}
         <button className="button secondary today-button" onClick={s.jumpToday} aria-label="回到今天">
           <RotateCcw />
           <span>今天</span>
@@ -230,7 +243,14 @@ export function Schedule({ me, onMeChange, onReauth }: ScheduleProps) {
         切换视图
       </p>
       {selected && (
-        <LessonDetail item={selected} monday={monday} week={s.week} onClose={() => setSelected(null)} />
+        <LessonDetail
+          key={`${me.student_id}:${s.semesterId}:${selected.activity.lessonId}`}
+          item={selected}
+          semesterId={s.semesterId}
+          monday={monday}
+          week={s.week}
+          onClose={() => setSelected(null)}
+        />
       )}
     </div>
   );

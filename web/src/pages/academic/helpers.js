@@ -55,15 +55,16 @@ export function gradesCsv(grades) {
 /** @param {{activities: import("../../types").Activity[]}[]} tables @param {number} week */
 export function commonFreeSlots(tables, week) {
   const busy = WEEKDAY_LONG.map(() => new Set());
+  const last = tables.some((table) => table.activities.some((a) => a.endUnit === 13)) ? 13 : 12;
   for (const table of tables) {
     for (const activity of table.activities) {
       if (!activity.weekIndexes.includes(week)) continue;
-      for (let unit = Math.max(1, activity.startUnit); unit <= Math.min(12, activity.endUnit); unit++) {
+      for (let unit = Math.max(1, activity.startUnit); unit <= Math.min(last, activity.endUnit); unit++) {
         busy[activity.weekday - 1]?.add(unit);
       }
     }
   }
-  const units = Array.from({ length: 12 }, (_, i) => i + 1);
+  const units = Array.from({ length: last }, (_, i) => i + 1);
   return WEEKDAY_LONG.map((day, index) => ({
     day,
     free: units.filter((unit) => !busy[index].has(unit)),

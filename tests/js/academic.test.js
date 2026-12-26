@@ -54,3 +54,10 @@ test("common free slots exclude any selected class and only consider the selecte
   assert.equal(slots[1].free.length, 12);
   assert.equal(commonFreeSlots(tables, 5).length, 7);
 });
+
+test("共同空档保留学校发布的第 13 节并扣除晚间课程", () => {
+  const tables = [{ activities: [{ weekday: 1, startUnit: 11, endUnit: 13, weekIndexes: [19] }] }];
+  assert.equal(commonFreeSlots(tables, 19)[0].free.at(-1), 10);
+  assert.equal(commonFreeSlots(tables, 19)[1].free.at(-1), 13);
+  assert.equal(commonFreeSlots(tables, 18)[0].free.at(-1), 13);
+});

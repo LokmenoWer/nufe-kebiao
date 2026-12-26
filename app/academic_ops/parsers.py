@@ -16,10 +16,228 @@ _UNIT_TIMES = {
     7: ("14:55", "15:40"), 8: ("15:50", "16:35"), 9: ("16:45", "17:30"),
     10: ("18:30", "19:15"), 11: ("19:25", "20:10"), 12: ("20:20", "21:05"),
 }
+# 移动教务公布的节次。旧学期的教室排课也可能使用上方的作息。
+_MOBILE_UNITS = {
+    1: ("08:20", "09:00"), 2: ("09:05", "09:45"), 3: ("10:00", "10:40"),
+    4: ("10:45", "11:25"), 5: ("11:35", "12:15"), 6: ("13:30", "14:10"),
+    7: ("14:15", "14:55"), 8: ("15:10", "15:50"), 9: ("15:55", "16:35"),
+    10: ("16:45", "17:25"), 11: ("18:30", "19:10"), 12: ("19:20", "20:00"),
+    13: ("20:10", "20:50"),
+}
 
 
 def as_dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
+
+
+def _text(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    return "" if value.lower() == "null" else value
+
+
+def normalize_classmates(rows: Any) -> list[dict[str, Any]]:
+    """只保留名单显示字段。在跳过无效行前编号，同名学生仍是不同的记录。"""
+    if not isinstance(rows, list):
+        raise AcademicError("同学名单格式异常")
+    result = []
+    for position, raw in enumerate(rows, 1):
+        record = as_dict(raw)
+        name = _text(record.get("nameZh")) or _text(record.get("name"))
+        if not name:
+            continue
+        value = record.get("code")
+        code = str(value) if type(value) is int and value > 0 else _text(value)
+        result.append({
+            "name": name, "student_code": code or None,
+            "position": position, "adminclass": _text(record.get("adminclass")) or None,
+        })
+    return result
+
+
+def _positive(value: Any) -> int | None:
+    if type(value) in (int, str) and re.fullmatch(r"[0-9]{1,10}", str(value)):
+        number = int(value)
+        return number if 0 < number <= 2_147_483_647 else None
+    return None
+
+
+def personal_lesson_ids(student: dict) -> set[int]:
+    """只在已核对学号的个人课表内取 ID。lessonSearchVms 还包含未发布排课的课程。"""
+    result = set()
+    for field, key in (("activities", "lessonId"), ("lessonSearchVms", "id")):
+        items = student.get(field)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            row = as_dict(item)
+            value = row.get(key, row.get("lesson_id") if field == "activities" else None)
+            if lid := _positive(value):
+                result.add(lid)
+    return result
+
+
+def normalize_student_courses(data: Any) -> list[dict[str, Any]]:
+    """学期课程含无固定节次的教学班。仅提取课程、教师、人数和上课日期地点。"""
+    if not isinstance(data, list):
+        raise AcademicError("移动教务课程列表格式异常")
+    courses = []
+    seen = set()
+    for item in data:
+        row = as_dict(item)
+        lesson_id = _positive(row.get("id"))
+        course = as_dict(row.get("course"))
+        name = _text(course.get("nameZh")) or _text(row.get("nameZh"))
+        if not lesson_id or lesson_id in seen or not name:
+            continue
+        seen.add(lesson_id)
+        teachers = row.get("teacherAssignmentList")
+        schedules = row.get("schedules")
+        meetings = []
+        for raw_slot in schedules if isinstance(schedules, list) else []:
+            slot = as_dict(raw_slot)
+            date = date_only(slot.get("date"))
+            if not date:
+                continue
+            original = date_only(slot.get("originalDate"))
+            meetings.append({
+                "date": date, "original_date": original if original != date else None,
+                "start": _school_time(slot.get("startTime")), "end": _school_time(slot.get("endTime")),
+                "room": _text(as_dict(slot.get("room")).get("nameZh")) or _text(slot.get("customPlace")),
+                "teacher": _text(slot.get("teacherName")),
+            })
+        credit = as_number(course.get("credits"))
+        courses.append({
+            "lesson_id": lesson_id, "name": name, "code": _text(row.get("code")),
+            "course_type": _text(as_dict(row.get("courseType")).get("nameZh")),
+            "credits": credit if credit is not None and 0 <= credit <= 1000 else None,
+            "student_count": _positive(row.get("stdCount")),
+            "teachers": [_text(t) for t in teachers if _text(t)] if isinstance(teachers, list) else [],
+            "unpublished": row.get("scheduleState") == "unpublish",
+            "meetings": sorted(meetings, key=lambda m: (m["date"], m["start"])),
+        })
+    return courses
+
+
+def normalize_calendar(semesters: Any, events: Any, semester_id: int) -> dict[str, Any]:
+    if not isinstance(semesters, list) or not isinstance(events, list):
+        raise AcademicError("移动教务校历格式异常")
+    semester = next((s for s in semesters if _positive(as_dict(s).get("id")) == semester_id), None)
+    if not semester:
+        raise AcademicError("校历中暂无这个学期", 404)
+    start, end = date_only(semester.get("startDate")), date_only(semester.get("endDate"))
+    weeks = semester.get("weekIndices")
+    if not start or not end or start > end or not isinstance(weeks, list) or not 1 <= len(weeks) <= 60:
+        raise AcademicError("学校未提供有效的学期起止日期或周次")
+    items = []
+    for raw in events:
+        event = as_dict(raw)
+        a, b = date_only(event.get("startDate")), date_only(event.get("endDate"))
+        name = _text(event.get("nameZh")) or _text(event.get("name"))
+        if a and b and a <= b and name:
+            items.append({"name": name, "start": a, "end": b})
+    return {
+        "start": start, "end": end, "weeks": len(weeks), "sunday_first": semester.get("weekStartOnSunday") is True,
+        "events": sorted(items, key=lambda event: event["start"]),
+    }
+
+
+def normalize_room_search(data: Any, page: int, page_size: int) -> dict[str, Any]:
+    rows = as_dict(data).get("data")
+    if not isinstance(rows, list):
+        raise AcademicError("教室查询格式异常")
+    rooms = []
+    for row in rows:
+        room = as_dict(row)
+        rid = _positive(room.get("id"))
+        name = _text(room.get("nameZh"))
+        if rid is None or not name:
+            continue
+        building = as_dict(room.get("building"))
+        rooms.append({
+            "id": rid, "name": name, "building": _text(building.get("nameZh")),
+            "campus": _text(as_dict(building.get("campus")).get("nameZh")),
+            "seats": _positive(room.get("seatsForLesson")),
+        })
+    pagination = as_dict(data.get("_page_"))
+    total = _positive(pagination.get("totalRows")) or _positive(data.get("total")) or _positive(data.get("totalRows"))
+    more = page * page_size < total if total is not None else len(rows) >= page_size
+    return {"rooms": rooms, "has_more": more}
+
+
+def _school_time(value: Any) -> str:
+    text = str(value).replace(":", "")
+    if not re.fullmatch(r"[0-9]{3,4}", text):
+        return ""
+    h, m = divmod(int(text), 100)
+    return f"{h:02d}:{m:02d}" if h < 24 and m < 60 else ""
+
+
+def _room_units(slot: dict) -> tuple[int, int, str, str] | None:
+    first, last = _positive(slot.get("startUnit")), _positive(slot.get("endUnit"))
+    start, end = _school_time(slot.get("startTime")), _school_time(slot.get("endTime"))
+    # 带节次的调课以官方数据为准。补缺时只允许同一套作息，不能拼接两套时间。
+    for table in (_MOBILE_UNITS, _UNIT_TIMES):
+        a = first or next((k for k, (t, _) in table.items() if t == start), None)
+        b = last or next((k for k, (_, t) in table.items() if t == end), None)
+        if not a or not b or a > b or a not in table or b not in table:
+            continue
+        if (start and table[a][0] != start) or (end and table[b][1] != end):
+            continue
+        return a, b, table[a][0], table[b][1]
+    if first and last and first <= last <= 24:
+        return first, last, start, end
+    return None
+
+
+def _room_activity(lesson: dict, slot: dict, room_id: int) -> dict | None:
+    # getLessons 中一门课可能在不同教室上课，须逐课次匹配教室。
+    room = as_dict(slot.get("room"))
+    if _positive(room.get("id")) != room_id:
+        return None
+    name = _text(as_dict(lesson.get("course")).get("nameZh")) or _text(lesson.get("nameZh"))
+    day, week = _positive(slot.get("weekday")), _positive(slot.get("weekIndex"))
+    if not name or day is None or day > 7 or week is None or week > 60:
+        return None
+    units = _room_units(slot)
+    if units is None:
+        return None
+    first, last, start, end = units
+    teacher = _text(slot.get("teacherName"))
+    return {
+        "courseName": name, "teachers": [teacher] if teacher else [],
+        "weekday": day, "weekIndexes": [week], "weeksStr": str(week),
+        "startUnit": first, "endUnit": last, "room": _text(room.get("nameZh")), "campus": "",
+        "startTime": start, "endTime": end,
+    }
+
+
+def normalize_room_timetable(data: Any, room_id: int, monday: str | None) -> dict[str, Any]:
+    if not isinstance(data, list):
+        raise AcademicError("教室课表格式异常")
+    activities = []
+    for raw in data:
+        lesson = as_dict(raw)
+        schedules = lesson.get("schedules")
+        if not isinstance(schedules, list):
+            continue
+        for slot in schedules:
+            activity = _room_activity(lesson, as_dict(slot), room_id)
+            if activity:
+                activities.append(activity)
+    current = None
+    if monday:
+        try:
+            today = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+            current = (today - dt.date.fromisoformat(monday)).days // 7 + 1
+        except ValueError:
+            pass
+    weeks = max((a["weekIndexes"][0] for a in activities), default=0)
+    return {
+        "activities": activities, "week_indices": list(range(1, max(weeks, 18) + 1)),
+        "current_week": current if current and 1 <= current <= max(weeks, 18) else None,
+    }
 
 
 def clean_html(value: Any) -> str:

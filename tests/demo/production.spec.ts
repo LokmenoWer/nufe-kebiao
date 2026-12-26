@@ -36,8 +36,28 @@ test("演示服务器可加载生产页面、完成验证、查看课表和教�
   await page.reload();
   await page.locator(".lesson-block").first().click();
   await expect(page.getByRole("dialog")).toContainText("课程详情");
-  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "同班同学" }).click();
+  await expect(page.getByRole("cell", { name: "00991002" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "序号 2" })).toBeVisible();
+  const lesson = page.getByRole("dialog");
+  await lesson.getByRole("searchbox", { name: /行政班/ }).fill("示例二班");
+  await expect(lesson.getByRole("cell")).toHaveText(["陈晨", "示例二班", "序号 2"]);
+  await lesson.getByRole("button", { name: "关闭" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "学期总览" }).click();
+  const term = page.getByRole("dialog", { name: "学期总览" });
+  await term.getByRole("button", { name: /社会实践/ }).click();
+  await expect(term).toContainText("排课尚未发布");
+  await term.getByRole("button", { name: "同班同学" }).click();
+  await expect(term.getByRole("cell", { name: "序号 2" })).toBeVisible();
+  await term.getByRole("button", { name: "待办" }).click();
+  await expect(term).toContainText("总结性评教");
+  await expect(term).toContainText("2 项");
+  await term.getByRole("button", { name: "校历" }).click();
+  await expect(term).toContainText("教学实践周");
+  await term.getByRole("button", { name: /第 19 周/ }).click();
+  await expect(page.locator(".week-navigator h2")).toContainText("第 19 周");
 
   const nav = page.getByRole("navigation", { name: "主导航" });
   await nav.getByRole("button", { name: "学习助手" }).click();
@@ -61,6 +81,18 @@ test("演示服务器可加载生产页面、完成验证、查看课表和教�
     const panel = page.locator(".academic-panel");
     await expect(panel.getByRole("button", { name: "刷新", exact: true }).first()).toBeEnabled();
     await expect(panel.getByRole("alert")).toHaveCount(0);
+    if (section === "找自习教室") {
+      await panel.getByRole("button", { name: "教室课表" }).click();
+      const rooms = page.getByRole("dialog", { name: "教室课表" });
+      await rooms.getByRole("searchbox", { name: "教室名称" }).fill("Z3");
+      await rooms.getByRole("button", { name: "搜索教室" }).click();
+      await rooms.getByRole("button", { name: /Z3-101/ }).click();
+      await rooms.getByLabel("选择周次").selectOption("6");
+      const math = rooms.getByRole("article").filter({ hasText: "高等数学" });
+      await expect(math).toContainText("Z3-101");
+      await expect(math).toContainText("教师甲");
+      await rooms.getByRole("button", { name: "关闭" }).click();
+    }
   }
   await expect(page.locator(".academic-panel")).toContainText("20990099");
   for (const [name, selector] of [

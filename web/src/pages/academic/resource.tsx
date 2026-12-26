@@ -1,10 +1,12 @@
-import type { ReactNode } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import { AlertCircle, RefreshCw } from "lucide-react";
 import { withQuery } from "../../api";
 import { EmptyState, Spinner } from "../../components/UI";
 import { useApiResource, type ApiResource } from "../../lib/useApiResource";
 import { formatDateTime } from "../../lib/time.js";
 import type { Me } from "../../types";
+
+export const SchoolReauth = createContext<(() => void) | null>(null);
 
 type CacheInfo = { cached?: boolean; stale?: boolean; fetched_at?: number };
 type Resource<T> = ApiResource<T & CacheInfo>;
@@ -37,8 +39,31 @@ export function Refresh({
 
 type ResultProps<T> = { resource: Resource<T>; children: (data: T & CacheInfo) => ReactNode };
 
-export function ResourceView<T>({ resource, children }: ResultProps<T>) {
+export function ResourceView<T>({
+  resource,
+  children,
+  mobileFallback,
+}: ResultProps<T> & { mobileFallback?: string }) {
   const { pending, data, error, retry } = resource;
+  const reauth = useContext(SchoolReauth);
+  if (mobileFallback && resource.errorStatus === 428)
+    return (
+      <div role="alert" className="school-reauth">
+        <p>{error || "学校统一认证已过期，请重新登录南财课表。"}</p>
+        {reauth && <p className="form-hint">重新登录会退出当前网页会话，可用今日校园扫码登录。</p>}
+        <div className="button-row">
+          {reauth && (
+            <button className="button primary" onClick={reauth}>
+              重新登录
+            </button>
+          )}
+          <button className="button secondary" disabled={pending} onClick={retry}>
+            重试
+          </button>
+        </div>
+        <p className="form-hint">{mobileFallback}</p>
+      </div>
+    );
   if (!data) {
     if (pending)
       return (
@@ -60,6 +85,7 @@ export function ResourceView<T>({ resource, children }: ResultProps<T>) {
             </button>
           }
         />
+        {mobileFallback && <p className="form-hint">{mobileFallback}</p>}
       </div>
     );
   }

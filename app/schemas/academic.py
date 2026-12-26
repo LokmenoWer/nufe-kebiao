@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 class FreeRoomIn(BaseModel):
     date: str | None = None
-    units: list[int] = Field(default_factory=list, max_length=12)
+    units: list[int] = Field(default_factory=list, max_length=13)
     weeks: list[int] = Field(default_factory=list, max_length=60)
     weekdays: list[int] = Field(default_factory=list, max_length=7)
     start_time: str | None = None

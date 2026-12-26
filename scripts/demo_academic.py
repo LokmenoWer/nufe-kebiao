@@ -1,8 +1,11 @@
 """供 demo_server 安装的离线教务数据。保留真实的解析、筛选、缓存与冲突检查。"""
 import json
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
+
+from app import db
 
 _SAMPLE = json.loads((Path(__file__).resolve().parents[1] / "examples/sample_timetable.json").read_text("utf-8"))
 _SEMESTERS = {s["id"]: s["name"] for s in _SAMPLE["semesters"]}
@@ -66,6 +69,65 @@ def _process_grade(lesson_id):
     score = grade["gaGrade"]
     return {"codeAndAdminClass": grade["lessonCode"], "title": "考核项目,占比,成绩",
             "grades": [f"平时成绩,40%,{score + 3}", f"期末成绩,60%,{score - 2}"]}
+
+
+def activities(sid):
+    lessons = {}
+    result = []
+    for activity in _SAMPLE["activities"]:
+        number = lessons.setdefault(activity["courseName"], len(lessons) + 1)
+        result.append({
+            **activity, "lessonId": sid * 100 + number, "lessonCode": f"DEMO{number:02d}.01", "stdCount": 3,
+        })
+    return result
+
+
+def print_data(uid, sid):
+    code = db.connect().execute("SELECT student_id FROM users WHERE id=?", (uid,)).fetchone()[0]
+    return {"studentTableVms": [{"code": code, "activities": activities(sid), "lessonSearchVms": [{"id": sid * 100 + 99}]}]}
+
+
+def _mobile_data(uid, csrf, path, **params):
+    if path.startswith("/lesson/student/course-table/"):
+        sid = int(path.rsplit("/", 1)[-1])
+        rows = {}
+        for a in activities(sid):
+            row = rows.setdefault(a["lessonId"], {
+                "id": a["lessonId"], "code": a["lessonCode"], "stdCount": 3,
+                "course": {"nameZh": a["courseName"], "credits": a.get("credits")},
+                "teacherAssignmentList": a.get("teachers", []), "scheduleState": "published", "schedules": [],
+            })
+            row["schedules"].append({"date": _date(a["weekday"] - 1 - _TODAY.weekday()),
+                                     "startTime": a.get("startTime"), "endTime": a.get("endTime"),
+                                     "room": {"nameZh": a.get("room")}, "teacherName": "教师甲"})
+        return [*rows.values(), {"id": sid * 100 + 99, "code": "DEMO99.01", "stdCount": 3,
+                                  "course": {"nameZh": "社会实践", "credits": 1},
+                                  "scheduleState": "unpublish", "schedules": []}]
+    if path == "/calendar/get-all-semesters":
+        monday = _TODAY - timedelta(days=_TODAY.weekday() + 35)
+        return [{"id": sid, "weekIndices": list(range(1, 20)), "startDate": monday.isoformat(),
+                 "endDate": (monday + timedelta(days=132)).isoformat()} for sid in _SEMESTERS]
+    if path == "/calendar/get-calendar-event":
+        return [{"nameZh": "教学实践周", "startDate": _date(4), "endDate": _date(8)}]
+    if path == "/todo/getTodos":
+        return [{"item": "总结性评教", "todoCount": 2}]
+    if path.startswith("/lesson/student/class-mates/"):
+        return [{"nameZh": "周雨桐", "code": "00991002", "adminclass": "示例一班"},
+                {"nameZh": "陈晨", "adminclass": "示例二班"}, {"nameZh": "林可", "code": "00991008"}]
+    if path == "/lesson/room/searchRooms":
+        rooms = [
+            {"id": number, "nameZh": f"Z3-{number}", "seatsForLesson": 90,
+             "building": {"nameZh": "德正楼", "campus": {"nameZh": "仙林校区"}}}
+            for number in (101, 102, 201, 202) if params["name"].lower() in f"z3-{number}"
+        ]
+        return {"data": rooms, "total": len(rooms)}
+    if path == "/lesson/room/getLessons":
+        room_id = params["roomAssoc"]
+        return [{"course": {"nameZh": "高等数学"}, "schedules": [
+            {"weekIndex": week, "weekday": 2, "startUnit": 1, "endUnit": 2, "teacherName": "教师甲",
+             "room": {"id": room_id, "nameZh": f"Z3-{room_id}"}} for week in range(1, 19)
+        ]}]
+    raise ValueError("演示模式未实现的移动教务接口")
 
 
 def _lessons():
@@ -179,5 +241,6 @@ def _request(uid, method, path, *, params=None, payload=None, form=None, limit=N
 def install(academic):
     """仅在演示进程中启用，不创建教务会话或发出网络请求。"""
     academic._session = lambda uid: uid
+    academic.mobile.fetch = lambda uid, csrf, operation: operation(partial(_mobile_data, uid, csrf))
     academic.person_id = lambda uid, session: uid
     academic._request = _request

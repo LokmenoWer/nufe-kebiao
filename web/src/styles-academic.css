@@ -106,6 +106,9 @@
 .room-results article { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; padding: 14px; border: 1px solid var(--line); border-radius: 10px; }
 .room-results p, .room-results small, .room-results article > span { color: var(--muted); font-size: 12px; }
 .room-results article > small { grid-column: 1 / -1; }
+.room-timetable { container: panel / inline-size; }
+.room-timetable .class-browser { border-top: 1px solid var(--line); padding-top: 16px; }
+.room-timetable .class-schedule-head { border-bottom: 0; padding-bottom: 0; margin-bottom: 0; }
 .academic-toolbar .input { min-height: 40px; min-width: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-soft); color: var(--ink); }
 .academic-toolbar .search-form { display: flex; flex: 1 1 270px; gap: 8px; min-width: 0; }
 .academic-toolbar .search-form .input { flex: 1; }
@@ -264,6 +267,7 @@
   .academic-item > div:last-child p { justify-content: flex-start; }
   .class-browser { display: block; }
   .class-list { max-height: 240px; margin-bottom: 18px; }
+  .room-timetable .class-list { max-height: 135px; }
   .class-schedule { padding-left: 0; border-left: 0; }
   .trend-list > div { grid-template-columns: minmax(85px, 1fr) 1fr 40px; gap: 5px; }
   .trend-list small { grid-column: 1 / -1; }
@@ -287,3 +291,5 @@
 @container panel (max-width: 305px) {
   .room-search .form-grid, .room-search .form-grid:not(fieldset) { grid-template-columns: minmax(0, 1fr); }
 }
+
+.school-reauth { display: grid; gap: 12px; max-width: 420px; margin: 20px auto; font-size: 14px; line-height: 1.6; }

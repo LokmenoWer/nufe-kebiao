@@ -350,3 +350,47 @@ def test_free_rooms_supports_week_and_clock_modes(monkeypatch):
     assert captured[1]["dateTimeSegmentCmd"]["startTime"] == "08:00"
     with pytest.raises(academic.AcademicError):
         academic.free_rooms(1, {"date": "2026-12-12", "start_time": "10:00", "end_time": "08:00"})
+
+
+def test_mobile_classmates_keep_order_and_only_display_fields():
+    from app.academic_ops.parsers import normalize_classmates
+
+    data = [
+        {"nameZh": " 乙 ", "code": "0012", "adminclass": "示例班", "telephone": "private", "gender": "private"},
+        {"nameZh": None, "code": "0013"},
+        {"nameZh": "甲", "code": "  ", "id": 1212},
+        {"nameZh": "甲", "code": None},
+        {"nameZh": "丙", "code": 10001},
+    ]
+    assert normalize_classmates(data) == [
+        {"name": "乙", "student_code": "0012", "adminclass": "示例班", "position": 1},
+        {"name": "甲", "student_code": None, "adminclass": None, "position": 3},
+        {"name": "甲", "student_code": None, "adminclass": None, "position": 4},
+        {"name": "丙", "student_code": "10001", "adminclass": None, "position": 5},
+    ]
+    assert normalize_classmates([]) == []
+    with pytest.raises(academic.AcademicError):
+        normalize_classmates({"stdCount": 5})
+
+
+def test_mobile_room_lessons_filter_other_rooms_and_preserve_school_times():
+    from app.academic_ops.parsers import normalize_room_search, normalize_room_timetable
+
+    building = {"nameZh": "德正楼", "campus": {"nameZh": "仙林校区"}}
+    room = {"id": 3, "nameZh": "Z3-101", "seatsForLesson": 99, "building": building}
+    assert normalize_room_search({"data": [room], "total": 2}, 1, 1) == {
+        "rooms": [{"id": 3, "name": "Z3-101", "campus": "仙林校区", "building": "德正楼", "seats": 99}],
+        "has_more": True,
+    }
+    slot = {"room": room, "startTime": 820, "endTime": 1000, "teacherName": "甲", "weekday": 4, "weekIndex": 19}
+    body = [{"course": {"nameZh": "高数"}, "schedules": [
+        slot, {**slot, "room": {"id": 9}}, {**slot, "room": None}, {**slot, "weekday": 9},
+        {**slot, "startTime": "08:30", "startUnit": 1, "endUnit": 2, "weekIndex": 1},
+    ]}]
+    result = normalize_room_timetable(body, 3, None)
+    assert result["week_indices"] == list(range(1, 20))
+    assert result["current_week"] is None
+    first, second = result["activities"]
+    assert first["weekIndexes"] == [19]
+    assert (first["room"], first["startUnit"], first["endUnit"]) == ("Z3-101", 1, 2)
+    assert (second["teachers"], second["startTime"], second["endTime"]) == (["甲"], "08:30", "10:00")

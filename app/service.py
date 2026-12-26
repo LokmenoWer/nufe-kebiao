@@ -22,6 +22,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from . import cas, crypto, db, jwxt, node_client, notify, refresh_policy, vpn
+from .academic_ops import mobile as mobile_academic
 from .config import (
     MANUAL_REFRESH_FRESH_SECONDS,
     MANUAL_REFRESH_MIN_GAP,
@@ -1153,6 +1154,7 @@ def account_snapshot(uid: int) -> dict | None:
 def housekeeping() -> None:
     """清过期会话 / 日志 / 登录流程，并回收已删除用户的刷新锁。"""
     _purge_pending()
+    mobile_academic.purge_expired()
     now = db.now()
     with db.tx() as c:
         c.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))

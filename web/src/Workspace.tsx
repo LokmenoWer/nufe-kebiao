@@ -10,6 +10,7 @@ import {
   useMediaQuery,
 } from "./components/UI";
 import { LiquidGlass } from "./components/LiquidGlass";
+import { SchoolReauth } from "./pages/academic/resource";
 import { Schedule } from "./pages/Schedule";
 import type { ConnectionTab } from "./pages/Connections";
 import type { Me, Page } from "./types";
@@ -171,8 +172,10 @@ export default function Workspace({ me, onMeChange, onLogout, onLogoutAll, onDel
                 </div>
               }
             >
-              {page === "schedule" && <Schedule me={me} onMeChange={onMeChange} onReauth={onLogout} />}
-              {page === "academic" && <Academic me={me} />}
+              <SchoolReauth.Provider value={onLogout}>
+                {page === "schedule" && <Schedule me={me} onMeChange={onMeChange} onReauth={onLogout} />}
+                {page === "academic" && <Academic me={me} />}
+              </SchoolReauth.Provider>
               {page === "selection" && <Selection me={me} onOpenVpn={() => navigate("connections", "vpn")} />}
               {page === "connections" && (
                 <Connections me={me} onMeChange={onMeChange} initialTab={connectionTab} />

@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, TypeVar
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 
 from .. import academic, jwxt
 from ..core import http
@@ -64,6 +64,44 @@ async def academic_notice_read(notice_id: int, sess: Any = Depends(csrf_protecte
     return await http.upstream_call(lambda: _run_academic(lambda: academic.mark_notice_read(sess["id"], notice_id)))
 
 
+@router.get("/api/academic/todos")
+async def academic_student_todos(sess: Any = Depends(current_session)) -> dict[str, Any]:
+    return await http.upstream_call(lambda: academic.student_todos(sess["id"], sess["csrf"]))
+
+
+@router.get("/api/academic/courses")
+async def academic_student_courses(
+    semester_id: int = Query(ge=1, le=2_000_000), sess: Any = Depends(current_session),
+) -> dict[str, Any]:
+    return await http.upstream_call(lambda: academic.student_courses(sess["id"], sess["csrf"], semester_id))
+
+
+@router.get("/api/academic/calendar")
+async def academic_school_calendar(
+    semester_id: int = Query(ge=1, le=2_000_000), sess: Any = Depends(current_session),
+) -> dict[str, Any]:
+    return await http.upstream_call(lambda: academic.school_calendar(sess["id"], sess["csrf"], semester_id))
+
+
+@router.get("/api/rooms/search")
+async def academic_room_search(
+    q: str = Query(min_length=1, max_length=80),
+    semester_id: int = Query(ge=1, le=2_000_000),
+    page: int = Query(1, ge=1, le=1000),
+    sess: Any = Depends(current_session),
+) -> dict[str, Any]:
+    return await http.upstream_call(lambda: academic.room_search(sess["id"], sess["csrf"], semester_id, q, page))
+
+
+@router.get("/api/rooms/{room_id}/timetable")
+async def academic_room_timetable(
+    room_id: int = Path(ge=1, le=2_147_483_647),
+    semester_id: int = Query(ge=1, le=2_000_000),
+    sess: Any = Depends(current_session),
+) -> dict[str, Any]:
+    return await http.upstream_call(lambda: academic.room_timetable(sess["id"], sess["csrf"], semester_id, room_id))
+
+
 @router.get("/api/rooms/options")
 async def academic_room_options(refresh: bool = False, sess: Any = Depends(current_session)) -> dict[str, Any]:
     return await http.upstream_call(lambda: _run_academic(lambda: academic.room_options(sess["id"], refresh)))
@@ -83,6 +121,17 @@ async def academic_program(refresh: bool = False, sess: Any = Depends(current_se
 @router.get("/api/lessons/filters")
 async def academic_lesson_filters(sess: Any = Depends(current_session)) -> dict[str, Any]:
     return await http.upstream_call(lambda: _run_academic(lambda: academic.lesson_filter_metadata(sess["id"])))
+
+
+@router.get("/api/lessons/{lesson_id}/classmates")
+async def academic_classmates(
+    lesson_id: int = Path(ge=1, le=2_147_483_647),
+    semester_id: int = Query(ge=1, le=2_000_000),
+    sess: Any = Depends(current_session),
+) -> dict[str, Any]:
+    return await http.upstream_call(
+        lambda: academic.classmates(sess["id"], sess["student_id"], sess["csrf"], semester_id, lesson_id)
+    )
 
 
 @router.get("/api/lessons")
