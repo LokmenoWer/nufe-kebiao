@@ -43,7 +43,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -342,7 +341,7 @@ internal fun HomeScreen(
             Spacer(Modifier.height(14.dp))
         }
         EnterUp(delayMillis = 70) {
-            TodayCardView(repo, needsLogin, snapshot, plan, note, now, busy, onRefresh, initialWeek, viewPulse,
+            TodayCardView(repo, needsLogin, snapshot, plan, note, now, initialWeek, viewPulse,
                 onViewConsumed, jumpWeek, jumpPulse)
         }
         Spacer(Modifier.height(14.dp))
@@ -528,8 +527,6 @@ private fun TodayCardView(
     plan: DayPlan?,
     note: Note?,
     now: Now,
-    busy: Boolean,
-    onRefresh: () -> Unit,
     initialWeek: Boolean,
     viewPulse: Int,
     onViewConsumed: () -> Unit,

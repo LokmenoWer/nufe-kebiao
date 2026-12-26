@@ -46,6 +46,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,7 +73,14 @@ internal fun AppPullToRefreshBox(
             onRefresh()
         },
         state = state,
-        modifier = modifier,
+        modifier = modifier.semantics {
+            if (!isRefreshing) {
+                customActions = listOf(CustomAccessibilityAction("刷新") {
+                    onRefresh()
+                    true
+                })
+            }
+        },
         indicator = {
             PullToRefreshDefaults.Indicator(
                 state = state,
