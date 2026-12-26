@@ -42,6 +42,7 @@ from .academic_ops.parsers import (
     schedule_activities,
     week_indexes,
 )
+from .polite import PoliteSession
 
 JW_BASE = "https://jwxt.nufe.edu.cn"
 MAX_HTML_BYTES = 8 * 1024 * 1024
@@ -564,7 +565,7 @@ def _confirm_lesson(uid: int, student_id: str, semester_id: int, lesson_id: int)
     try:
         session = _session(uid)
         try:
-            data = jwxt.get_print_data(session, semester_id)
+            data = _live_timetable(uid, session, semester_id)
         finally:
             if isinstance(session, requests.Session):
                 session.close()
@@ -574,7 +575,7 @@ def _confirm_lesson(uid: int, student_id: str, semester_id: int, lesson_id: int)
         if exc.status == 401:
             raise AcademicError(str(exc), 428) from None
         raise
-    except (requests.RequestException, ValueError, TypeError, OverflowError):
+    except (service.UpstreamDown, requests.RequestException, ValueError, TypeError, OverflowError):
         raise AcademicError("暂时无法核对教务课表，请稍后重试") from None
     if data.get("success", True) is not True or data.get("error"):
         raise AcademicError("教务系统未能确认本人的选课记录")
@@ -584,6 +585,16 @@ def _confirm_lesson(uid: int, student_id: str, semester_id: int, lesson_id: int)
         raise AcademicError("无法确认教务账号，请重新登录", 403)
     if lesson_id not in personal_lesson_ids(student):
         raise AcademicError("教务课表中已找不到这门课，请刷新课表", 404)
+
+
+def _live_timetable(uid: int, session: PoliteSession, semester_id: int) -> dict:
+    try:
+        return jwxt.get_print_data(session, semester_id)
+    except jwxt.SessionExpired:
+        # 电脑端会话可能先于统一认证过期。只在本次连接上续一次，不用密码，也不覆盖并发同步的登录状态。
+        if not service._renew_with_tgc(session, uid):
+            raise mobile._expired() from None
+        return jwxt.get_print_data(session, semester_id)
 
 
 def classmates(uid: int, student_id: str, csrf: str, semester_id: int, lesson_id: int) -> dict[str, Any]:

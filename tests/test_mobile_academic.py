@@ -233,6 +233,60 @@ def test_mobile_room_units_use_one_layout_and_keep_adjusted_times():
     ]
 
 
+@pytest.mark.parametrize(("result", "status"), [
+    ("success", 200), ("wrong_user", 403), ("dropped", 404), ("expired_again", 403),
+    ("reauth", 428), ("outage", 502),
+])
+def test_classmates_renews_expired_desktop_session_once_before_verifying_enrolment(
+    monkeypatch, session, result, status,
+):
+    from app import academic, jwxt
+
+    client = mobile.PoliteSession()
+    calls = []
+    monkeypatch.setattr(service, "timetable_view", lambda uid, sid: {"semester_id": sid})
+    monkeypatch.setattr(academic, "_session", lambda uid: client)
+
+    def desktop(upstream, sid):
+        assert upstream is client and sid == 8
+        calls.append("desktop")
+        if len(calls) == 1 or result == "expired_again":
+            raise jwxt.SessionExpired()
+        return {"studentTableVms": [{
+            "code": "OTHER" if result == "wrong_user" else "EXAMPLE",
+            "activities": [] if result == "dropped" else [{"lessonId": 18}],
+        }]}
+
+    def renew(upstream, uid):
+        assert upstream is client and uid == 1
+        calls.append("renew")
+        if result == "outage":
+            raise service.UpstreamDown()
+        return result != "reauth"
+
+    def request(uid, url, *, token, params):
+        calls.append(url.removeprefix(mobile.API))
+        if url.endswith("/course-table/8"):
+            return [{"id": 18, "course": {"nameZh": "示例"}}]
+        return [{"nameZh": "示例甲"}]
+
+    monkeypatch.setattr(jwxt, "get_print_data", desktop)
+    monkeypatch.setattr(service, "_renew_with_tgc", renew)
+    monkeypatch.setattr(mobile, "exchange", lambda uid, cookies: calls.append("exchange") or "token")
+    monkeypatch.setattr(mobile, "_request", request)
+    if status == 200:
+        rows = academic.classmates(1, "EXAMPLE", "session", 8, 18)["classmates"]
+        assert len(rows) == 1 and rows[0]["name"] == "示例甲"
+        assert calls == ["desktop", "renew", "desktop", "exchange",
+                         "/lesson/student/course-table/8", "/lesson/student/class-mates/18"]
+    else:
+        with pytest.raises(cache.AcademicError) as exc:
+            academic.classmates(1, "EXAMPLE", "session", 8, 18)
+        assert exc.value.status == status
+        assert calls == ["desktop", "renew"] + ([] if result in ("reauth", "outage") else ["desktop"])
+        assert not session
+
+
 def test_renewing_before_classmates_must_recheck_the_new_mobile_timetable(monkeypatch, session):
     from app import academic, jwxt
 
