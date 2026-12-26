@@ -19,6 +19,7 @@ import org.junit.Rule
 import org.junit.Test
 import wiki.nufe.kebiao.data.CourseSelectionClient.Overview
 import wiki.nufe.kebiao.data.SelectionCatalog
+import wiki.nufe.kebiao.data.SelectionCatalogCache
 import wiki.nufe.kebiao.data.SelectionLesson
 import wiki.nufe.kebiao.data.SelectionPlan
 import wiki.nufe.kebiao.data.SelectionTurn
@@ -40,7 +41,7 @@ class CourseSelectionScreenTest {
 
     @After fun unblock() { release.countDown() }
 
-    private fun open(refresh: () -> Overview) {
+    private fun open(preview: SelectionCatalog? = null, failCatalog: Boolean = false, refresh: () -> Overview) {
         val target = mutableStateOf<Int?>(turn.id)
         val queries = SelectionScreenQueries(
             hosted = { true },
@@ -49,8 +50,10 @@ class CourseSelectionScreenTest {
                 check(release.await(15, TimeUnit.SECONDS))
                 refresh()
             },
+            cachedLessons = { _, _, _, _, _ -> preview?.let { SelectionCatalogCache.Entry(it, System.currentTimeMillis()) } },
             lessons = { _, _, current, _, _ ->
                 catalogs.incrementAndGet()
+                if (failCatalog) throw IOException("目录请求失败")
                 SelectionCatalog(current, lessons, lessons.size, false)
             },
             vpnStatus = { null },
@@ -133,6 +136,29 @@ class CourseSelectionScreenTest {
         compose.onNodeWithText("当前为浏览模式").assertExists()
         compose.onNodeWithText("+ 加入").assertDoesNotExist()
         compose.onNodeWithText("重新提交").assertDoesNotExist()
+    }
+
+    @Test fun localBrowseReusesRecentDirectoryWithoutGivingEditingAccess() {
+        val preview = SelectionCatalog(turn, lessons, lessons.size, false)
+        open(preview) { cached.copy(hosted = false, plans = emptyList()) }
+        release.countDown()
+        awaitText("篮球")
+        compose.onNodeWithText("当前为浏览模式").assertExists()
+        compose.onNodeWithText("+ 加入").assertDoesNotExist()
+        assertEquals(0, catalogs.get())
+    }
+
+    @Test fun failedCatalogRefreshLeavesVisiblePreviewReadOnly() {
+        val preview = SelectionCatalog(turn, lessons, lessons.size, false)
+        open(preview, failCatalog = true) { cached }
+        release.countDown()
+        awaitText("更新失败，缓存仅供浏览，请下拉刷新")
+        compose.onNodeWithText("篮球").assertExists()
+        compose.onNodeWithText("重新提交").assertIsNotEnabled()
+        compose.onNodeWithText("已选 2 门 · 调整志愿 ›").assertIsNotEnabled()
+        compose.onNodeWithText("+ 加入").assertDoesNotExist()
+        compose.onNodeWithText("第 1 志愿 ×").assertDoesNotExist()
+        assertEquals(1, catalogs.get())
     }
 
     @Test fun failedRefreshDoesNotEnableCachedPlan() {

@@ -6,8 +6,10 @@ import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
@@ -20,7 +22,7 @@ object CourseSelectionClient {
     data class Overview(
         val turns: List<SelectionTurn>,
         val plans: List<SelectionPlan>,
-        // 只有服务器返回的完整总览能用于编辑计划。本机回退、冷启动缓存都只有批次。
+        // 只有服务器返回的完整总览能用于编辑计划。磁盘计划只供预览，不能开启编辑。
         val hosted: Boolean = true,
     )
 
@@ -31,23 +33,20 @@ object CourseSelectionClient {
     private const val CACHE_PREFS = "selection_overview_cache"
     private const val CACHE_PURPOSE = "selection-overview-v1"
     private data class Cached(val overview: Overview, val updatedAtMs: Long)
-    private data class CachedCatalog(val catalog: SelectionCatalog, val updatedAtMs: Long)
 
     @Volatile private var cached: Cached? = null
-    private val catalogCache = ConcurrentHashMap<String, CachedCatalog>()
+    private val cacheGeneration = AtomicLong()
+    private val planRevision = AtomicLong()
     private val inFlightOverview = ConcurrentHashMap<String, CompletableFuture<Overview>>()
     private val _version = MutableStateFlow(0L)
     val version: StateFlow<Long> = _version
 
     private fun bumpVersion() {
-        _version.value = _version.value + 1
+        _version.update { it + 1 }
     }
 
-    val cachedOverview: Overview?
-        get() = cached?.takeIf { isFresh(it.updatedAtMs, System.currentTimeMillis()) }?.overview
-
     val cachedOverviewAny: Overview?
-        get() = cached?.overview
+        get() = cached?.takeIf { isWithin(it.updatedAtMs, System.currentTimeMillis(), MAX_STALE_OVERVIEW_MS) }?.overview
 
     internal fun isFresh(updatedAtMs: Long, nowMs: Long): Boolean =
         updatedAtMs > 0 && nowMs - updatedAtMs in 0 until TTL_OVERVIEW_MS
@@ -55,21 +54,14 @@ object CourseSelectionClient {
     internal fun isWithin(updatedAtMs: Long, nowMs: Long, maxAgeMs: Long): Boolean =
         updatedAtMs > 0 && nowMs - updatedAtMs in 0 until maxAgeMs
 
-    fun isOverviewFresh(nowMs: Long = System.currentTimeMillis()): Boolean =
-        cached?.let { isFresh(it.updatedAtMs, nowMs) } == true
+    fun isOverviewFresh(hosted: Boolean, nowMs: Long = System.currentTimeMillis()): Boolean =
+        cached?.let { it.overview.hosted == hosted && isFresh(it.updatedAtMs, nowMs) } == true
 
-    private fun catalogKey(turn: SelectionTurn, scope: String?): String =
-        "${turn.id}:${turn.studentId}:${scope.orEmpty()}"
-
-    fun cachedCatalog(turn: SelectionTurn, scope: String? = null): SelectionCatalog? =
-        catalogCache[catalogKey(turn, scope)]?.catalog
-
-    fun isCatalogFresh(turn: SelectionTurn, scope: String? = null, nowMs: Long = System.currentTimeMillis()): Boolean =
-        catalogCache[catalogKey(turn, scope)]?.let { isWithin(it.updatedAtMs, nowMs, TTL_CATALOG_MS) } == true
-
+    @Synchronized
     fun clearCache(context: Context) {
+        cacheGeneration.incrementAndGet()
         cached = null
-        catalogCache.clear()
+        SelectionCatalogCache.clear(context.applicationContext)
         inFlightOverview.clear()
         LocalCourseSelectionClient.clearTokenCache()
         context.applicationContext.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
@@ -86,22 +78,13 @@ object CourseSelectionClient {
         }
     }
 
-    internal fun updatePlans(repo: Repository, epoch: Long, plans: List<SelectionPlan>) {
-        repo.ifAccountCurrent(epoch) {
-            val entry = cached
-            if (entry != null && entry.overview.hosted) {
-                val updated = entry.copy(overview = entry.overview.copy(plans = plans))
-                cached = updated
-                bumpVersion()
-            }
-        }
-    }
-
     internal fun updatePlansAndPersist(context: Context, repo: Repository, epoch: Long, plans: List<SelectionPlan>) {
         repo.ifAccountCurrent(epoch) {
-            val entry = cached
-            if (entry != null && entry.overview.hosted) {
+            synchronized(this) {
+                val entry = cached ?: return@synchronized
+                if (!entry.overview.hosted || !Hosting.state(context).hosted || entry.overview.plans == plans) return@synchronized
                 val updated = entry.copy(overview = entry.overview.copy(plans = plans))
+                planRevision.incrementAndGet()
                 cached = updated
                 persistOverview(context, updated.overview, updated.updatedAtMs)
                 bumpVersion()
@@ -115,6 +98,7 @@ object CourseSelectionClient {
         allowStale: Boolean = true,
     ): Overview? {
         val app = context.applicationContext
+        val generation = cacheGeneration.get()
         val prefs = app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
         if (prefs.contains("overview_json")) prefs.edit().remove("overview_json").apply()
         val raw = prefs.getString("encrypted", null) ?: return null
@@ -128,44 +112,34 @@ object CourseSelectionClient {
             Cached(parseOverview(obj), ts)
         }.getOrNull() ?: return null
         val repo = Repository(app)
-        var result = entry.overview
-        val current = repo.ifAccountCurrent(epoch) {
-            val hosted = Hosting.state(app).hosted
-            val existing = cached?.takeIf { it.overview.hosted == hosted }
-            if (existing != null) {
-                result = existing.overview
-            } else if (entry.overview.hosted == hosted) {
-                cached = entry
-                bumpVersion()
+        var result: Overview? = null
+        repo.ifAccountCurrent(epoch) {
+            synchronized(this) {
+                if (cacheGeneration.get() != generation) return@synchronized
+                val hosted = Hosting.state(app).hosted
+                val maxAge = if (allowStale) MAX_STALE_OVERVIEW_MS else TTL_OVERVIEW_MS
+                val current = cached?.takeIf { it.overview.hosted == hosted && isWithin(it.updatedAtMs, now, maxAge) }
+                if (current != null && (entry.overview.hosted != hosted || current.updatedAtMs >= entry.updatedAtMs)) {
+                    result = current.overview
+                } else if (entry.overview.hosted == hosted) {
+                    cached = entry
+                    result = entry.overview
+                    bumpVersion()
+                }
             }
         }
-        return result.takeIf { current }
+        return result
     }
 
-    fun loadDiskCatalog(
-        context: Context,
-        epoch: Long,
-        turn: SelectionTurn,
-        scope: String? = null,
-    ): SelectionCatalog? {
-        val key = catalogKey(turn, scope)
-        catalogCache[key]?.let { return it.catalog }
-        val app = context.applicationContext
-        val raw = app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
-            .getString("catalog_$key", null) ?: return null
-        val now = System.currentTimeMillis()
-        val entry = runCatching {
-            val plain = DeviceKeys.decrypt(Base64.getDecoder().decode(raw), CACHE_PURPOSE)
-            val obj = JSONObject(String(plain, Charsets.UTF_8))
-            val ts = obj.getLong("updated_at")
-            if (!isWithin(ts, now, MAX_STALE_CATALOG_MS)) return null
-            CachedCatalog(parseCatalog(turn, obj), ts)
-        }.getOrNull() ?: return null
-        val repo = Repository(app)
-        val current = repo.ifAccountCurrent(epoch) {
-            catalogCache.putIfAbsent(key, entry)
-        }
-        return entry.catalog.takeIf { current }
+    internal fun loadDiskCatalog(
+        context: Context, epoch: Long, turn: SelectionTurn, hosted: Boolean, scope: String?,
+    ): SelectionCatalogCache.Entry? {
+        val generation = cacheGeneration.get()
+        val repo = Repository(context)
+        if (epoch != repo.accountEpoch) return null
+        val key = SelectionCatalogCache.key(turn, scope, hosted)
+        val data = SelectionCatalogCache.read(context.applicationContext, turn, key)
+        return data?.takeIf { repo.accountEpoch == epoch && cacheGeneration.get() == generation }
     }
 
     private fun lessonToJson(lesson: SelectionLesson): JSONObject = JSONObject()
@@ -243,12 +217,18 @@ object CourseSelectionClient {
         val repo = Repository(app)
         if (repo.accountEpoch != epoch) throw SelectionRejected("登录状态已变化，请刷新")
         val hosted = Hosting.state(app).hosted
-        val flightKey = "$epoch:$hosted"
+        val generation = cacheGeneration.get()
+        val flightKey = "$epoch:$hosted:$generation"
+        val revision = planRevision.get()
         val created = CompletableFuture<Overview>()
         val existing = inFlightOverview.putIfAbsent(flightKey, created)
         if (existing != null) {
             return try {
-                existing.get()
+                existing.get().also {
+                    if (epoch != repo.accountEpoch || generation != cacheGeneration.get() || Hosting.state(app).hosted != hosted) {
+                        throw SelectionRejected("登录状态已变化，请刷新")
+                    }
+                }
             } catch (e: ExecutionException) {
                 throw (e.cause as? Exception) ?: e
             }
@@ -269,17 +249,27 @@ object CourseSelectionClient {
                 Overview(LocalCourseSelectionClient.turns(app, epoch), emptyList(), hosted = false)
             }
             val now = System.currentTimeMillis()
+            var latest = result
             val published = repo.ifAccountCurrent(epoch) {
-                if (Hosting.state(app).hosted != hosted) throw SelectionRejected("托管状态已变化，请刷新")
-                if (hosted == result.hosted) {
-                    cached = Cached(result, now)
-                    bumpVersion()
+                synchronized(this) {
+                    if (cacheGeneration.get() != generation || Hosting.state(app).hosted != hosted) {
+                        throw SelectionRejected("托管状态已变化，请刷新")
+                    }
+                    // 托管失败时本机结果只用于本次浏览。不能覆盖磁盘计划，亦不能用慢响应覆盖刚更新的志愿。
+                    if (hosted == result.hosted) {
+                        val current = cached
+                        if (current?.overview?.hosted == true && hosted && planRevision.get() != revision) {
+                            latest = result.copy(plans = current.overview.plans)
+                        }
+                        cached = Cached(latest, now)
+                        persistOverview(app, latest, now)
+                        bumpVersion()
+                    }
                 }
-                persistOverview(app, result, now)
             }
             if (!published) throw SelectionRejected("登录状态已变化，请刷新")
-            created.complete(result)
-            return result
+            created.complete(latest)
+            return latest
         } catch (t: Throwable) {
             created.completeExceptionally(t)
             throw t
@@ -293,6 +283,7 @@ object CourseSelectionClient {
 
     fun lessons(context: Context, epoch: Long, turn: SelectionTurn, hosted: Boolean, scope: String? = null): SelectionCatalog {
         val app = context.applicationContext
+        val generation = cacheGeneration.get()
         val catalog = if (!hosted) {
             LocalCourseSelectionClient.lessons(app, epoch, turn, scope)
         } else {
@@ -309,16 +300,15 @@ object CourseSelectionClient {
             )
         }
         val now = System.currentTimeMillis()
-        val key = catalogKey(turn, scope)
-        Repository(app).ifAccountCurrent(epoch) {
-            catalogCache[key] = CachedCatalog(catalog, now)
-            runCatching {
-                val encrypted = DeviceKeys.encrypt(catalogToJson(catalog, now).toString().toByteArray(), CACHE_PURPOSE)
-                app.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE).edit()
-                    .putString("catalog_$key", Base64.getEncoder().encodeToString(encrypted))
-                    .apply()
+        val key = SelectionCatalogCache.key(turn, scope, hosted)
+        val encrypted = SelectionCatalogCache.encode(key, catalog, now)
+        val accepted = Repository(app).ifAccountCurrent(epoch) {
+            synchronized(this) {
+                if (cacheGeneration.get() != generation) throw SelectionRejected("托管状态已变化，请刷新")
+                SelectionCatalogCache.save(app, key, catalog, now, encrypted)
             }
         }
+        if (!accepted) throw SelectionRejected("登录状态已变化，请刷新")
         return catalog
     }
 

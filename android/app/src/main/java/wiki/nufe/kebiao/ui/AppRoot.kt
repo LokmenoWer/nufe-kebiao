@@ -186,9 +186,10 @@ internal fun AppRoot(
     }
     fun schedulePrefetch() {
         if (repo.needsLogin || !repo.hasTimetable || prefetchJob?.isActive == true) return
+        val epoch = repo.accountEpoch
         prefetchJob = scope.launch(Dispatchers.IO) {
             delay(450)
-            AcademicPrefetcher.prefetchIfStale(context, repo)
+            AcademicPrefetcher.prefetchIfStale(context, repo, epoch)
         }
     }
 
@@ -196,6 +197,9 @@ internal fun AppRoot(
         if (!needsLogin && hasTimetable) {
             withContext(Dispatchers.IO) { AcademicHubCache.load(context) }
             schedulePrefetch()
+        } else {
+            prefetchJob?.cancel()
+            prefetchJob = null
         }
     }
 
