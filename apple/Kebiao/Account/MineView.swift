@@ -96,6 +96,14 @@ struct MineView: View {
             Section {
                 if model.hasGroup {
                     Toggle("允许桌面小组件读取安排", isOn: model.setting(\.widget, schedule: true))
+                    if book.preferences.widget {
+                        NavigationLink {
+                            WidgetPreview(book: book, expired: model.requiresLogin)
+                        } label: {
+                            Label("小组件预览", systemImage: "rectangle.grid.2x2")
+                        }
+                        .accessibilityIdentifier("widgets.preview")
+                    }
                     if model.widgetWarning { NoteBox(message: "小组件数据写入失败，请检查 App Group 配置。", color: .orange) }
                 }
                 NavigationLink {
@@ -111,7 +119,7 @@ struct MineView: View {
                 Text("桌面与日历")
             } footer: {
                 if model.hasGroup {
-                    Text("在系统小组件图库搜索「南财课表」，添加下一节课或一周课表。导出包含所选学期已定时间的课程及未来考试。")
+                    Text("小组件使用常用学期的安排，可能显示课名和地点。导出日历包含所选学期已定时间的课程及未来考试。")
                 } else {
                     Text("此构建未启用共享容器。日历文件包含所选学期已定时间的课程及未来考试。")
                 }

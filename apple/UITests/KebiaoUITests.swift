@@ -210,6 +210,40 @@ final class KebiaoUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["尚差 6 学分"].waitForExistence(timeout: 4))
     }
 
+    func testWidgetPreviewPagesWithoutChangingMainSchedule() throws {
+        launch(["-OfflinePreview", "-Account"])
+        let preview = app.buttons["widgets.preview"]
+        if !preview.isHittable { app.swipeUp() }
+        open(preview)
+        func page(_ name: String) {
+            open(app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch)
+        }
+        page("回到本周")
+        XCTAssertTrue(app.staticTexts.matching(identifier: "第 8 周").firstMatch.waitForExistence(timeout: 4))
+        // 两张预览都必须保留示例周的 20 次课。第 3–5 节和 3–4 节同起点，但高度不同。
+        let lessons = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH '周' AND label CONTAINS ' · 第 ' AND label CONTAINS ' 节 · '"))
+        XCTAssertEqual(lessons.count, 40)
+        func blocks(_ name: String) -> XCUIElementQuery {
+            lessons.matching(NSPredicate(format: "label BEGINSWITH %@", name))
+        }
+        for index in 0...1 {
+            let english = blocks("周一 · 第 3–5 节").element(boundBy: index).frame
+            let algebra = blocks("周二 · 第 3–4 节").element(boundBy: index).frame
+            let evening = blocks("周六 · 第 11–12 节").element(boundBy: index).frame
+            XCTAssertEqual(english.minY, algebra.minY, accuracy: 1)
+            XCTAssertGreaterThan(english.height, algebra.height * 1.4)
+            XCTAssertGreaterThan(evening.minY, english.maxY)
+            XCTAssertGreaterThan(evening.minX, algebra.maxX)
+        }
+        page("下一周")
+        XCTAssertTrue(app.staticTexts.matching(identifier: "第 9 周").firstMatch.waitForExistence(timeout: 4))
+        open(app.buttons["下一节课"])
+        XCTAssertTrue(app.staticTexts["中号、大号和小号"].waitForExistence(timeout: 4))
+        navigate(to: "课表")
+        XCTAssertTrue(app.buttons["schedule.date"].label.contains("第 8 周"))
+    }
+
     #if NUFE_WIDGET_TESTS
     // 只在专用测试 bundle 和共享容器中走一次真实的保存流程。
     func testWidgetWrite() throws {
