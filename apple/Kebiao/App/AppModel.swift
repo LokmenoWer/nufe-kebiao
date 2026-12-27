@@ -328,10 +328,13 @@ extension AppModel {
             {
                 continue
             }
+            // 课表本身可能仍是最新的。学业请求也要计入前台刷新间隔，避免失败后每次切回都重发。
+            if school != nil { lastAttempt = .now }
             do { _ = try await academic(request, force: force) } catch {
                 if Task.isCancelled || notebook?.id != original.id { return }
                 failure = failure ?? error.localizedDescription
                 if (error as? CampusError)?.requiresLogin == true { break }
+                if case CampusError.server(429, _) = error { break }
             }
         }
         if force, let failure, !Task.isCancelled, notebook?.id == original.id {

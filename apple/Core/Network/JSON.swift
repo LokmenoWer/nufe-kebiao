@@ -98,6 +98,10 @@ enum CampusError: LocalizedError, Equatable, Sendable {
     case interrupted
     case missingCalendar(String)
 
+    static func schoolHTTP(_ status: Int, feature: String) -> CampusError {
+        .server(status, "\(feature)暂时不可用（HTTP \(status)）。请稍后重试。")
+    }
+
     var errorDescription: String? {
         switch self {
         case .invalid(let text), .server(_, let text): text

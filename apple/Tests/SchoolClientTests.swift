@@ -1,0 +1,441 @@
+import Foundation
+import Testing
+import os
+@testable import KebiaoCore
+
+/// 只装进测试自己的临时 URLSession。接收全部地址，未预期的请求也不会发到学校。
+private final class SchoolStub: URLProtocol, @unchecked Sendable {
+    struct Reply: Sendable {
+        let status: Int
+        let text: String
+        let headers: [String: String]
+        init(_ text: String = "", status: Int = 200, headers: [String: String] = [:]) {
+            self.text = text
+            self.status = status
+            self.headers = headers
+        }
+        static func redirect(_ to: String) -> Self { Reply(status: 302, headers: ["Location": to]) }
+    }
+
+    private struct State: Sendable {
+        var requests: [URLRequest] = []
+        var reply: @Sendable (URLRequest, Int) -> Reply = { _, _ in Reply(status: 500) }
+    }
+
+    private static let state = OSAllocatedUnfairLock(initialState: State())
+    static var requests: [URLRequest] { state.withLock { $0.requests } }
+    static func respond(_ handler: @escaping @Sendable (URLRequest, Int) -> Reply) {
+        state.withLock { $0 = State(reply: handler) }
+    }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let (reply, count) = Self.state.withLock {
+            $0.requests.append(request)
+            return ($0.reply, $0.requests.count)
+        }
+        let value = reply(request, count)
+        guard let url = request.url,
+            let response = HTTPURLResponse(
+                url: url, statusCode: value.status, httpVersion: "HTTP/1.1", headerFields: value.headers)
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        // 普通教务由 URLSession 跟随跳转。移动门户消费原始 302，测试协议需要完整交付响应。
+        if url.host == School.host, let location = value.headers["Location"],
+            let target = URL(string: location, relativeTo: url)?.absoluteURL
+        {
+            var redirected = request
+            redirected.url = target
+            client?.urlProtocol(self, wasRedirectedTo: redirected, redirectResponse: response)
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(value.text.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+private extension URLRequest {
+    var query: [String: String] {
+        var values: [String: String] = [:]
+        for item in url.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) })?.queryItems ?? [] {
+            values[item.name] = item.value
+        }
+        return values
+    }
+}
+
+@Suite(.serialized) struct SchoolClientTests {
+    private static let timetable = "<script>var personId = 123456; var currentSemester = {'id':901};</script>"
+    private let term = Term(
+        semester: Semester(id: 900, name: "历史学期"), firstMonday: monday, weeks: 18, courses: [], updated: monday)
+    private func makeClient(cookies: [SessionCookie] = []) -> SchoolClient {
+        SchoolClient(SchoolCredentials(cookies: cookies, userAgent: "SchoolTest/1"), protocolClass: SchoolStub.self)
+    }
+
+    @Test func featureStudentIDsAndSemesterAreIndependent() async throws {
+        // 同一登录的 personId 和各业务入口的学生关联 ID 不同。混用时模拟教务的 HTTP 500。
+        SchoolStub.respond { request, _ in
+            let path = request.url?.path ?? ""
+            switch path {
+            case School.timetable.path: return .init(Self.timetable)
+            case "/student/for-std/grade/sheet": return .redirect(path + "/semester-index/654321")
+            case "/student/for-std/lesson-search": return .redirect(path + "/search-index/654322")
+            case "/student/for-std/student-info": return .redirect(path + "/info/654323")
+            case "/student/for-std/grade/sheet/semester-index/654321",
+                "/student/for-std/lesson-search/search-index/654322",
+                "/student/for-std/student-info/info/654323":
+                return .init("<html>已授权</html>")
+            case "/student/for-std/grade/sheet/info/654321" where request.query == ["semester": "900"]:
+                return .init(#"{"semesterId2studentGrades":{"900":[{"courseName":"统计学"}]}}"#)
+            case "/student/for-std/lesson-search/semester/900/search/654322"
+            where request.query == ["queryPage__": "1,100", "courseNameZhLike": "C++"]:
+                return .init(#"{"data":[{"id":7,"course":{"nameZh":"C++"}}]}"#)
+            case "/student/for-std/my-textbook/search"
+            where request.query == ["studentId": "654323", "semesterAssoc": "900"]:
+                return .init(#"{"data":[{"studentTextbooks":[{"textbook":{"nameZh":"经济学"}}]}]}"#)
+            default: return .init(status: 500)
+            }
+        }
+        let client = makeClient()
+        let grades = try await client.academic(.grades(900), term: term, student: "001")
+        #expect(grades["grades"][0]["course_name"].text == "统计学")
+        let lessons = try await client.academic(.lessons(900, "C++", false, false), term: term, student: "001")
+        #expect(lessons["lessons"][0]["course_name"].text == "C++")
+        let books = try await client.academic(.textbooks(900), term: term, student: "001")
+        #expect(books["textbooks"][0]["name"].text == "经济学")
+        let requests = SchoolStub.requests.filter { $0.url?.path != School.timetable.path }
+        #expect(requests.count == 9)
+        for (index, request) in requests.enumerated() {
+            #expect(request.url?.host == School.host)
+            #expect(request.value(forHTTPHeaderField: "User-Agent") == "SchoolTest/1")
+            if index % 3 == 2 {
+                #expect(request.value(forHTTPHeaderField: "X-Requested-With") == "XMLHttpRequest")
+                #expect(request.value(forHTTPHeaderField: "Accept") == "application/json, text/plain, */*")
+            } else {
+                #expect(request.value(forHTTPHeaderField: "X-Requested-With") == nil)
+            }
+        }
+        #expect(requests.contains { $0.url?.absoluteString.contains("C%2B%2B") == true })
+    }
+}
+
+extension SchoolClientTests {
+    private static var authCookie: SessionCookie {
+        SessionCookie(
+            HTTPCookie(properties: [
+                .name: "CASTGC", .value: "fixture", .domain: School.auth, .path: "/authserver", .secure: "TRUE",
+            ])!)
+    }
+
+    @Test func legacyEntryOnlyFallsBackOnTheExpectedPath() async throws {
+        SchoolStub.respond { request, _ in
+            switch request.url?.path {
+            case School.timetable.path: return .init(Self.timetable)
+            case "/student/for-std/grade/sheet": return .init("<html>旧版成绩入口</html>")
+            case "/student/for-std/grade/sheet/info/123456": return .init(#"{"semesterId2studentGrades":{}}"#)
+            default: return .init(status: 500)
+            }
+        }
+        let result = try await makeClient().academic(.grades(900), term: term, student: "001")
+        #expect(result["grades"].isArray)
+        #expect(SchoolStub.requests.count == 3)
+        let root = "https://" + School.host + "/student/for-std/grade/sheet"
+        let entry = SchoolClient.Feature.grades
+        for kind in ["info", "index", "semester-index", "search-index"] {
+            #expect(try entry.studentID(at: URL(string: root + "/\(kind)/77/?other=22")!) == 77)
+        }
+        for invalid in [
+            root + "/info/0", root + "/info/-3", root + "/info/7foo", root + "/info/5/6",
+            root + "/index/9999999999999999999999999999", root + "/x?return=/info/77",
+            "https://" + School.host + "/student/for-std/student-info/info/77",
+            "https://example.org/student/for-std/grade/sheet/info/77",
+        ] {
+            #expect(throws: CampusError.self) { try entry.studentID(at: URL(string: invalid)!) }
+        }
+    }
+
+    @Test func renewedSessionReopensFeatureBeforeLookingUpGrades() async throws {
+        SchoolStub.respond { request, index in
+            let path = "/student/for-std/grade/sheet"
+            switch (index, request.url?.path) {
+            case (1, path): return .redirect(path + "/info/111")
+            case (2, path + "/info/111"): return .init("<html>成绩</html>")
+            case (3, path + "/info/111"): return .init("<html>请登录</html>")
+            case (4, "/student/sso/login"): return .init("<html>已登录</html>")
+            case (5, path): return .redirect(path + "/info/222")
+            case (6, path + "/info/222"): return .init("<html>成绩</html>")
+            case (7, path + "/info/222"): return .init(#"{"semesterId2studentGrades":{}}"#)
+            default: return .init(status: 500)
+            }
+        }
+        let client = makeClient(cookies: [Self.authCookie])
+        let result = try await client.academic(.grades(900), term: term, student: "001")
+        #expect(result["grades"].isArray)
+        #expect(SchoolStub.requests.count == 7)
+        #expect(SchoolStub.requests.last?.query["semester"] == "900")
+    }
+
+    @Test func renewalIsBoundedAndRequiresAnAuthCookie() async throws {
+        SchoolStub.respond { request, _ in
+            request.url == School.sso ? .init("<html>OK</html>") : .init(status: 401)
+        }
+        await #expect(throws: CampusError.expired) {
+            _ = try await makeClient().academic(.notices, term: term, student: "001")
+        }
+        #expect(SchoolStub.requests.count == 1)
+        let client = makeClient(cookies: [Self.authCookie])
+        await #expect(throws: CampusError.expired) {
+            _ = try await client.academic(.notices, term: term, student: "001")
+        }
+        #expect(SchoolStub.requests.count == 4)
+        #expect(SchoolStub.requests.filter { $0.url == School.sso }.count == 1)
+    }
+
+    @Test(arguments: [429, 500, 503])
+    func serverFailureIncludesFeatureAndIsNotReplayed(status: Int) async throws {
+        SchoolStub.respond { _, _ in .init("private body containing a student number", status: status) }
+        let client = makeClient(cookies: [Self.authCookie])
+        await #expect(throws: CampusError.schoolHTTP(status, feature: "考试安排")) {
+            _ = try await client.academic(.exams, term: term, student: "001")
+        }
+        #expect(SchoolStub.requests.count == 1)
+        #expect(!CampusError.schoolHTTP(status, feature: "考试安排").requiresLogin)
+    }
+
+    @Test func adminClassAllowsMissingMetadataButRejectsTheWrongClass() async throws {
+        SchoolStub.respond { _, index in
+            if index == 1 { return .init(#"{"adminclass":null,"lessons":[{"id":7,"course":{"nameZh":"统计学"}}]}"#) }
+            if index == 2 { return .init(#"{"adminclass":{"id":45},"lessons":[]}"#) }
+            return .init(#"{"adminclass":null}"#)
+        }
+        let client = makeClient()
+        let request = AcademicRequest.classTable(900, 44)
+        let result = try await client.academic(request, term: term, student: "001")
+        #expect(result["lessons"][0]["course_name"].text == "统计学")
+        #expect(SchoolStub.requests.first?.query == ["adminclassId": "44", "semesterId": "900", "bizTypeId": "2"])
+        for _ in 0..<2 {
+            await #expect(throws: CampusError.self) {
+                _ = try await client.academic(request, term: term, student: "001")
+            }
+        }
+    }
+}
+
+extension SchoolClientTests {
+    @Test func mobilePortalKeepsDoorAndMicroHeadersSeparate() async throws {
+        SchoolStub.respond { request, _ in
+            switch request.url?.path {
+            case "/authserver/login":
+                return .redirect(MobilePortal.login + "?redirect_uri=" + MobilePortal.home + "&ticket=demo%2Bticket")
+            case "/eams-door/jwt/cas/login":
+                return .redirect(MobilePortal.home + "?idToken=fixturetoken")
+            case "/eams-door/api/v1/todo/getTodos":
+                return .init(#"{"todos":[{"item":"待确认","todoCount":2}]}"#)
+            case "/eams-door/api/v1/calendar/get-all-semesters":
+                return .init(#"{"data":[{"id":900,"startDate":"2026-09-07","endDate":"2026-12-20","weekIndices":[1,2]}]}"#)
+            case "/eams-door/api/v1/calendar/get-calendar-event": return .init(#"{"data":[]}"#)
+            case "/eams-micro-server/api/v1/lesson/student/course-table/900":
+                return .init(#"{"data":[{"id":55,"nameZh":"统计学"}]}"#)
+            default: return .init(status: 500)
+            }
+        }
+        let client = makeClient(cookies: [Self.authCookie])
+        let todos = try await client.academic(.todos, term: term, student: "001")
+        #expect(todos["todos"][0]["count"].int == 2)
+        let courses = try await client.academic(.courses(900), term: term, student: "001")
+        #expect(courses["courses"][0]["name"].text == "统计学")
+        let calendar = try await client.academic(.calendar(900), term: term, student: "001")
+        #expect(calendar["weeks"].int == 2)
+        let calls = try #require(SchoolStub.requests.count == 6 ? SchoolStub.requests : nil)
+        #expect(calls[0].query["service"] == MobilePortal.login + "?redirect_uri=" + MobilePortal.home)
+        // Foundation 的 HTTP 实现负责附加 Cookie。自定义 URLProtocol 在此之前接收 URLRequest。
+        #expect(calls[0].url?.host == School.auth)
+        #expect(await client.credentials.cookies.contains(where: \.isSchoolLogin))
+        #expect(calls[1].query == ["redirect_uri": MobilePortal.home, "ticket": "demo+ticket"])
+        #expect(calls[1].url?.absoluteString.contains("demo%2Bticket") == true)
+        for (index, call) in calls.enumerated() {
+            #expect(call.value(forHTTPHeaderField: "User-Agent") == "SchoolTest/1")
+            if index != 0 {
+                #expect(call.url?.host == "jwapp.nufe.edu.cn")
+                #expect(call.value(forHTTPHeaderField: "Cookie") == nil)
+            }
+            if index < 2 {
+                #expect(call.value(forHTTPHeaderField: "Authorization") == nil)
+                continue
+            }
+            #expect(call.value(forHTTPHeaderField: "X-Id-Token") == "fixturetoken")
+            if index == 2 {
+                #expect(call.value(forHTTPHeaderField: "X-FORWARD-ID-TOKEN") == "fixturetoken")
+                #expect(call.value(forHTTPHeaderField: "X-Device-Info") == "Web")
+                #expect(call.value(forHTTPHeaderField: "X-Terminal-Info") == "")
+                #expect(call.value(forHTTPHeaderField: "Authorization") == "JWTToken  fixturetoken")
+                #expect(call.value(forHTTPHeaderField: "userToken") == nil)
+            } else {
+                #expect(call.value(forHTTPHeaderField: "Authorization") == "fixturetoken")
+                #expect(call.value(forHTTPHeaderField: "userToken") == "fixturetoken")
+                #expect(call.value(forHTTPHeaderField: "X-FORWARD-ID-TOKEN") == nil)
+            }
+        }
+    }
+
+    @Test func schoolTimetableAndRoomPostsKeepTheirOriginalPayloads() async throws {
+        let prefix = "android/app/src/test/resources/timetable/"
+        let page = try String(decoding: fixture(prefix + "course.html"), as: UTF8.self)
+        let data = try String(decoding: fixture(prefix + "print-data.json"), as: UTF8.self)
+        let detail = try String(decoding: fixture(prefix + "detail.json"), as: UTF8.self)
+        SchoolStub.respond { request, _ in
+            switch request.url?.path {
+            case School.timetable.path: return .init(page)
+            case "/student/for-std/course-table/semester/901/print-data": return .init(data)
+            case "/student/ws/semester/get/901": return .init(detail)
+            case "/student/ws/schedule-table/datum": return .init(#"{"result":{"lessonList":[]}}"#)
+            case "/student/ws/room-borrow/free-list": return .init(#"{"roomList":[{"id":11,"nameZh":"A101"}]}"#)
+            default: return .init(status: 500)
+            }
+        }
+        let client = makeClient()
+        let imported = try await client.loadTerm()
+        #expect(imported.term.id == 901 && imported.term.courses.count == 2)
+        let roomQuery = AcademicRequest.FreeQuery(date: "2026-09-07", units: [1, 2], campus: 2, seats: 0)
+        let rooms = try await client.academic(.free(roomQuery), term: term, student: "001")
+        #expect(rooms["rooms"][0]["name"].text == "A101")
+        let calls = try #require(SchoolStub.requests.count == 5 ? SchoolStub.requests : nil)
+        #expect(calls[0].value(forHTTPHeaderField: "Accept") == "text/html")
+        #expect(calls[1].query == ["semesterId": "901", "hasExperiment": "true"])
+        for call in calls.dropFirst() {
+            #expect(call.value(forHTTPHeaderField: "Accept") == "application/json")
+            #expect(call.value(forHTTPHeaderField: "X-Requested-With") == "XMLHttpRequest")
+        }
+        for call in calls.suffix(2) {
+            #expect(call.httpMethod == "POST")
+            #expect(call.value(forHTTPHeaderField: "Content-Type") == "application/json; charset=utf-8")
+        }
+        let body = try #require(calls.last?.requestBody)
+        let payload = try JSON.parse(body)
+        #expect(payload["campusId"].int == 2)
+        #expect(payload["dateTimeSegmentCmd"]["units"].strings == ["1", "2"])
+    }
+}
+
+private extension URLRequest {
+    var requestBody: Data? {
+        if let httpBody { return httpBody }
+        guard let stream = httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var bytes = [UInt8](repeating: 0, count: 4096)
+        let size = stream.read(&bytes, maxLength: bytes.count)
+        return size > 0 ? Data(bytes.prefix(size)) : nil
+    }
+}
+
+extension SchoolClientTests {
+    @Test func normalAcademicReadsKeepHTMLAndAJAXSeparate() async throws {
+        SchoolStub.respond { request, _ in
+            switch request.url?.path {
+            case "/student/for-std/exam-arrange": return .init("<script>var studentExamList=[];</script>")
+            case "/student/for-std/program-completion-preview": return .init("<script>var model={moduleList:[]};</script>")
+            case "/student/my-notification/get-notices": return .init(#"{"notices":[{"title":"测试通知"}]}"#)
+            case "/student/ws/notification/get-alert-notifications": return .init(#"{"alertNotifications":[]}"#)
+            case "/student/for-std/grade/sheet/get-process-grade"
+            where request.query == ["lessonId": "42", "gradeTypeId": "9"]:
+                return .init(#"{"title":"平时,期末","grades":["92,81"]}"#)
+            case "/student/ws/adminclass/search-adminclass" where request.query["grades[]"] == "2026":
+                return .init(#"[{"id":11,"nameZh":"一班"}]"#)
+            default: return .init(status: 500)
+            }
+        }
+        let client = makeClient()
+        let exams = try await client.academic(.exams, term: term, student: "001")
+        let program = try await client.academic(.program, term: term, student: "001")
+        let notices = try await client.academic(.notices, term: term, student: "001")
+        let grade = try await client.academic(.process(42, 9), term: term, student: "001")
+        let classes = try await client.academic(.classes("2026"), term: term, student: "001")
+        #expect(exams["exams"].isArray && program != .null)
+        #expect(notices["notices"][0]["title"].text == "测试通知")
+        #expect(grade["rows"][0][1].text == "81")
+        #expect(classes["adminclasses"][0]["id"].int == 11)
+        let calls = SchoolStub.requests
+        #expect(calls.count == 6)
+        for call in calls.prefix(2) {
+            #expect(call.value(forHTTPHeaderField: "Accept") == "text/html")
+            #expect(call.value(forHTTPHeaderField: "X-Requested-With") == nil)
+        }
+        for call in calls.dropFirst(2) {
+            #expect(call.value(forHTTPHeaderField: "Accept") == "application/json, text/plain, */*")
+            #expect(call.value(forHTTPHeaderField: "X-Requested-With") == "XMLHttpRequest")
+        }
+    }
+
+    @Test func rejectsAnUnrelatedLandingBeforeSendingAStudentQuery() async throws {
+        SchoolStub.respond { _, index in
+            if index == 1 { return .redirect("/student/for-std/student-info/info/44") }
+            return .init("<html>学籍卡片</html>")
+        }
+        await #expect(throws: CampusError.self) {
+            _ = try await makeClient().academic(.grades(900), term: term, student: "001")
+        }
+        #expect(SchoolStub.requests.count == 2)
+        #expect(SchoolStub.requests.allSatisfy { $0.query.isEmpty })
+    }
+
+    @Test func mobileFailureDoesNotInvalidateSchoolLoginOrRetry() async throws {
+        SchoolStub.respond { _, _ in .init("private detail", status: 500) }
+        let client = makeClient(cookies: [Self.authCookie])
+        await #expect(throws: CampusError.schoolHTTP(500, feature: "教务待办")) {
+            _ = try await client.academic(.todos, term: term, student: "001")
+        }
+        #expect(SchoolStub.requests.count == 1)
+        #expect(await client.credentials.cookies.contains(where: \.isSchoolLogin))
+    }
+
+    @Test func selectionFailureIsReadOnlyAndKeepsServerStatus() async throws {
+        let fixture = String(repeating: "x", count: 100) + ".demo.demo"
+        SchoolStub.respond { request, _ in
+            if request.url?.path == "/student/for-std/course-select" {
+                return .init("<iframe src='/course-selection/?token=\(fixture)'></iframe>")
+            }
+            return .init("private detail", status: 503)
+        }
+        await #expect(throws: CampusError.schoolHTTP(503, feature: "选课查询")) {
+            _ = try await makeClient().academic(.turns, term: term, student: "001")
+        }
+        let calls = SchoolStub.requests
+        #expect(calls.count == 2)
+        #expect(calls.allSatisfy { $0.httpMethod == "GET" && $0.url?.host == School.host })
+        #expect(calls.first?.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(calls.last?.value(forHTTPHeaderField: "Authorization") == fixture)
+    }
+}
+
+extension SchoolClientTests {
+    @Test func concurrentExpiredReadsShareOneRenewal() async throws {
+        SchoolStub.respond { request, index in
+            if request.url == School.sso { return .init("<html>OK</html>") }
+            return index <= 2 ? .init(status: 401) : .init(#"{"ok":true}"#)
+        }
+        let client = makeClient(cookies: [Self.authCookie])
+        async let notices = client.json("/student/my-notification/get-notices")
+        async let classes = client.json("/student/ws/adminclass/search-adminclass")
+        let (first, second) = try await (notices, classes)
+        #expect(first["ok"].yes && second["ok"].yes)
+        #expect(SchoolStub.requests.filter { $0.url == School.sso }.count == 1)
+    }
+
+    @Test func authenticationOutageDoesNotTriggerRelogin() async throws {
+        SchoolStub.respond { _, index in
+            if index == 1 { return .redirect("https://" + School.auth + "/authserver/login") }
+            return .init(status: 500)
+        }
+        let client = makeClient(cookies: [Self.authCookie])
+        await #expect(throws: CampusError.schoolHTTP(500, feature: "成绩查询")) {
+            _ = try await client.academic(.grades(900), term: term, student: "001")
+        }
+        #expect(SchoolStub.requests.count == 2)
+        #expect(SchoolStub.requests.last?.url?.host == School.auth)
+    }
+}

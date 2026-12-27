@@ -8,6 +8,11 @@ actor MobilePortal {
     static let signIn = CampusError.invalid("移动教务授权已失效，请在「我的」中更新学校登录会话。")
     private var session: (token: String, until: Date)?
     private var acquiring: Task<String, Error>?
+    private let http: SchoolHTTP
+
+    init(http: SchoolHTTP) {
+        self.http = http
+    }
 
     enum Endpoint: Sendable {
         case courses(Int), classmates(Int), semesters, holidays(Int), todos
@@ -47,18 +52,20 @@ actor MobilePortal {
         return values
     }
 
-    private static func exchange(_ cookies: [SessionCookie]) async throws -> String {
+    private static func exchange(_ cookies: [SessionCookie], http: SchoolHTTP) async throws -> String {
         let auth = cookies.filter {
             [School.auth, "." + School.auth].contains($0.domain.lowercased()) && ($0.expires ?? .distantFuture) > .now
         }
-        guard auth.contains(where: { $0.name == "CASTGC" && !$0.value.isEmpty }) else { throw signIn }
+        guard auth.contains(where: \.isSchoolLogin) else { throw signIn }
         func hop(_ base: String, params: [String: String], client: Transport, to expected: String) async throws -> [String:
             String]
         {
-            var components = URLComponents(string: base)
-            components?.queryItems = params.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
-            guard let url = components?.url else { throw signIn }
-            let (_, response) = try await client.send(URLRequest(url: url, timeoutInterval: 15), limit: 1_048_576)
+            guard let components = URLComponents(string: base) else { throw signIn }
+            let url = try SchoolHTTP.url(components, query: params)
+            let (_, response) = try await client.send(http.request(url, timeout: 15), limit: 1_048_576)
+            if response.statusCode == 429 || response.statusCode >= 500 {
+                throw CampusError.schoolHTTP(response.statusCode, feature: "移动教务认证")
+            }
             guard [301, 302, 303, 307, 308].contains(response.statusCode),
                 let location = response.value(forHTTPHeaderField: "Location")
             else { throw signIn }
@@ -68,11 +75,11 @@ actor MobilePortal {
         let callback = try await hop(
             "https://" + School.auth + "/authserver/login",
             params: ["service": login + "?redirect_uri=" + home],
-            client: Transport(cookies: auth), to: login)
+            client: http.session(cookies: auth), to: login)
         guard callback.count == 2, callback["redirect_uri"] == home, callback["ticket"]?.isEmpty == false else {
             throw signIn
         }
-        let landing = try await hop(login, params: callback, client: Transport(), to: home)
+        let landing = try await hop(login, params: callback, client: http.session(), to: home)
         guard Set(landing.keys).isSubset(of: ["state", "idToken"]),
             let token = landing["idToken"], !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) })
         else { throw signIn }
@@ -82,7 +89,7 @@ actor MobilePortal {
     private func access(_ cookies: [SessionCookie]) async throws -> String {
         if let session, session.until > .now { return session.token }
         if let acquiring { return try await acquiring.value }
-        let task = Task { try await Self.exchange(cookies) }
+        let task = Task { try await Self.exchange(cookies, http: http) }
         acquiring = task
         defer { acquiring = nil }
         let token = try await task.value
@@ -92,14 +99,15 @@ actor MobilePortal {
 
     func get(_ endpoint: Endpoint, cookies: [SessionCookie]) async throws -> JSON {
         let (path, params) = endpoint.parameters
-        var parts = URLComponents(
-            string: Self.origin + (endpoint.door ? "/eams-door" : "/eams-micro-server") + "/api/v1" + path)
-        if !params.isEmpty { parts?.queryItems = params.map { URLQueryItem(name: $0.key, value: $0.value) } }
-        guard let url = parts?.url else { throw CampusError.unavailable }
+        guard
+            let parts = URLComponents(
+                string: Self.origin + (endpoint.door ? "/eams-door" : "/eams-micro-server") + "/api/v1" + path)
+        else { throw CampusError.unavailable }
+        let url = try SchoolHTTP.url(parts, query: params)
         for attempt in 0...1 {
             try Task.checkCancellation()
             let token = try await access(cookies)
-            var request = URLRequest(url: url, timeoutInterval: 20)
+            var request = http.request(url, timeout: 20)
             let todo: Bool = {
                 if case .todos = endpoint { return true }; return false
             }()
@@ -110,12 +118,16 @@ actor MobilePortal {
                 request.setValue(token, forHTTPHeaderField: "X-FORWARD-ID-TOKEN")
                 request.setValue("JWTToken  " + token, forHTTPHeaderField: "Authorization")
                 request.setValue("Web", forHTTPHeaderField: "X-Device-Info")
+                request.setValue("", forHTTPHeaderField: "X-Terminal-Info")
             } else {
                 request.setValue("application/json;charset=UTF-8", forHTTPHeaderField: "Content-Type")
                 request.setValue(token, forHTTPHeaderField: "Authorization")
                 request.setValue(token, forHTTPHeaderField: "userToken")
             }
-            let (data, response) = try await Transport().send(request)
+            let (data, response) = try await http.session().send(request)
+            if response.statusCode == 429 || response.statusCode >= 500 {
+                throw CampusError.schoolHTTP(response.statusCode, feature: "移动教务")
+            }
             let value: JSON = response.statusCode == 200 ? try JSON.parse(data) : .null
             let result = value.pick("result", "code").or("0")
             if response.statusCode == 401 || (300..<400).contains(response.statusCode) || result == "401" {

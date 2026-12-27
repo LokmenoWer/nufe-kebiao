@@ -27,19 +27,21 @@ extension SchoolClient {
         for attempt in 0...1 {
             try Task.checkCancellation()
             let key = try await selectionKey()
-            var request = URLRequest(url: url, timeoutInterval: 25)
+            var request = http.request(url)
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             request.setValue(key, forHTTPHeaderField: "Authorization")
-            request.setValue(credentials.userAgent, forHTTPHeaderField: "User-Agent")
             if let query {
                 request.httpMethod = "POST"
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.httpBody = try JSONEncoder().encode(query)
             }
-            let (data, response) = try await Transport().send(request)
+            let (data, response) = try await http.session().send(request)
             if [401, 403].contains(response.statusCode) {
                 if selectionSession?.key == key { selectionSession = nil }
                 if attempt == 0 { continue }
+            }
+            if response.statusCode == 429 || response.statusCode >= 500 {
+                throw CampusError.schoolHTTP(response.statusCode, feature: "选课查询")
             }
             guard response.statusCode == 200 else { throw CampusError.invalid("学校选课服务暂时不可用。") }
             let envelope = try JSON.parse(data)

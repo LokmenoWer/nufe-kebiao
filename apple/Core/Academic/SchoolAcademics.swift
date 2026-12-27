@@ -1,7 +1,41 @@
 import Foundation
 
+private extension AcademicRequest {
+    // 只展示功能名称，不把返回正文、带身份标识的路径或票据显示在报错中。
+    var schoolTitle: String {
+        switch self {
+        case .exams: "考试安排"
+        case .grades, .trend: "成绩查询"
+        case .process: "过程成绩"
+        case .notices: "教务通知"
+        case .todos: "教务待办"
+        case .courses: "学期课程"
+        case .calendar: "校历"
+        case .classmates: "同班同学"
+        case .program: "培养方案"
+        case .otherExams: "等级考试"
+        case .textbooks: "教材查询"
+        case .studentInfo: "学籍信息"
+        case .free, .roomOptions: "空教室查询"
+        case .rooms, .roomTable: "教室课表"
+        case .lessons: "全校开课"
+        case .classes, .classTable: "班级课表"
+        case .turns, .catalog, .plans: "选课查询"
+        case .refreshLog: "同步记录"
+        }
+    }
+}
+
 extension SchoolClient {
     func academic(_ request: AcademicRequest, term: Term, student: String) async throws -> JSON {
+        do {
+            return try await fetchAcademic(request, term: term, student: student)
+        } catch CampusError.server(let status, _) {
+            throw CampusError.schoolHTTP(status, feature: request.schoolTitle)
+        }
+    }
+
+    private func fetchAcademic(_ request: AcademicRequest, term: Term, student: String) async throws -> JSON {
         switch request {
         case .turns: return try await selectionTurns()
         case .catalog(let student, let turn, let scope):
@@ -35,8 +69,9 @@ extension SchoolClient {
         case .exams:
             return try AcademicParser.exams(await html("/student/for-std/exam-arrange"))
         case .grades(let id):
-            let pid = try await person()
-            let result = try await json("/student/for-std/grade/sheet/info/\(pid)", query: ["semester": "\(id)"])
+            let result = try await json(for: .grades) { studentID in
+                ("/student/for-std/grade/sheet/info/\(studentID)", ["semester": "\(id)"])
+            }
             return try AcademicParser.grades(result, semester: id)
         case .process(let id, let type):
             let result = try await json(
@@ -98,9 +133,9 @@ extension SchoolClient {
             }
             return ["rooms": .array(rooms)]
         case .textbooks(let sid):
-            let pid = try await person()
-            let data = try await json(
-                "/student/for-std/my-textbook/search", query: ["semesterAssoc": "\(sid)", "studentId": "\(pid)"])
+            let data = try await json(for: .textbooks) { studentID in
+                ("/student/for-std/my-textbook/search", ["semesterAssoc": "\(sid)", "studentId": "\(studentID)"])
+            }
             let books = data["data"].list.flatMap { $0["studentTextbooks"].list }.map { row -> JSON in
                 let book = row["textbook"]
                 return [
@@ -141,14 +176,19 @@ extension SchoolClient {
             let data = try await json(
                 "/student/for-std/adminclass-course-table/get-all-course-data",
                 query: ["semesterId": "\(sid)", "bizTypeId": "2", "adminclassId": "\(cid)"])
-            guard data["adminclass"]["id"].int == cid else { throw CampusError.invalid("学校返回的班级不一致。") }
+            // 教务有时只返回 lessons 和当前周次，adminclass 为 null。
+            guard data["lessons"].isArray else { throw CampusError.invalid("学校未返回班级课表。") }
+            guard data["adminclass"] == .null || data["adminclass"]["id"].int == cid else {
+                throw CampusError.invalid("学校返回的班级不一致。")
+            }
             let lessons = data["lessons"].list.map(AcademicParser.lesson)
             return ["activities": .array(lessons.flatMap(AcademicParser.activities)), "lessons": .array(lessons)]
         case .lessons(let sid, let query, let available, let noConflict):
-            let pid = try await person()
             var params = ["queryPage__": "1,100"]
             if !query.isEmpty { params["courseNameZhLike"] = query }
-            let data = try await json("/student/for-std/lesson-search/semester/\(sid)/search/\(pid)", query: params)
+            let data = try await json(for: .lessons) { studentID in
+                ("/student/for-std/lesson-search/semester/\(sid)/search/\(studentID)", params)
+            }
             guard data["data"].isArray else { throw CampusError.invalid("学校未返回开课列表。") }
             let lessons = data["data"].list.compactMap { item -> JSON? in
                 let row = AcademicParser.lesson(item)

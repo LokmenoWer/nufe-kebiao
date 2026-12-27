@@ -109,7 +109,13 @@ struct SessionCookie: Codable, Sendable, Hashable {
         return HTTPCookie(properties: properties)
     }
     var school: Bool {
-        [School.host, "." + School.host, School.auth, "." + School.auth, ".nufe.edu.cn"].contains(domain.lowercased())
+        if name == "CASTGC" { return isSchoolLogin }
+        return [School.host, "." + School.host, School.auth, "." + School.auth, ".nufe.edu.cn"].contains(
+            domain.lowercased())
+    }
+    var isSchoolLogin: Bool {
+        name == "CASTGC" && !value.isEmpty && (expires ?? .distantFuture) > .now
+            && [School.auth, "." + School.auth].contains(domain.lowercased())
     }
 }
 
@@ -130,8 +136,9 @@ final class Transport: Sendable {
     private let store: HTTPCookieStorage?
     private let delegate: RedirectPolicy
 
-    init(school: Bool = false, cookies: [SessionCookie] = []) {
+    init(school: Bool = false, cookies: [SessionCookie] = [], protocolClass: URLProtocol.Type? = nil) {
         let config = URLSessionConfiguration.ephemeral
+        if let protocolClass { config.protocolClasses = [protocolClass] }
         config.urlCache = nil
         config.urlCredentialStorage = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
