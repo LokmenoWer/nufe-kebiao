@@ -333,7 +333,7 @@ struct DayStrip: View {
                     .background(active ? Color.inkBlue : .clear, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ScheduleTapStyle(shape: .rect))
                 .accessibilityLabel("\(Campus.short(day))，\(Campus.weekdayText(day))，\(courses.count) 次课")
                 .accessibilityAddTraits(active ? .isSelected : [])
             }

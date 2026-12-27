@@ -13,6 +13,7 @@ struct CampusCard: View {
         let later = (next?.day ?? day) > day
         let today = day == Campus.day(now)
         let heading = active ? "正在上课" : (later ? "下次上课" : today ? "下一节课" : "第一节课")
+        let shape = RoundedRectangle(cornerRadius: 23, style: .continuous)
         Button(action: action) {
             HStack(spacing: 0) {
                 if !typeSize.isAccessibilitySize { Color.clear.frame(maxWidth: .infinity, maxHeight: 1) }
@@ -80,10 +81,12 @@ struct CampusCard: View {
                         ],
                         startPoint: .leading, endPoint: .trailing)
                 }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 23, style: .continuous))
+            .clipShape(shape)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ScheduleTapStyle(shape: shape))
         .accessibilityIdentifier("agenda.focus")
     }
 }
@@ -124,7 +127,9 @@ struct DayAgenda: View {
             } else {
                 VStack(spacing: 0) {
                     ForEach(meetings) { item in
-                        if item.id != meetings.first?.id { Divider().padding(.leading, 86) }
+                        let first = item.id == meetings.first?.id
+                        let last = item.id == meetings.last?.id
+                        if !first { Divider().padding(.leading, 86) }
                         Button {
                             model.modal = .meeting(item)
                         } label: {
@@ -132,7 +137,7 @@ struct DayAgenda: View {
                                 meeting: item, now: now, conflicts: !agenda.conflicts(with: item).isEmpty,
                                 showTeacher: showTeachers, note: model.notebook?.current.notes[item.course.identity] != nil)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(ScheduleTapStyle(top: first ? 20 : 0, bottom: last ? 20 : 0))
                         .accessibilityIdentifier("agenda.course")
                     }
                 }

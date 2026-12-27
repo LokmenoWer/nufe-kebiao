@@ -39,7 +39,7 @@ struct WeekGrid: View {
                                 CourseRow(
                                     meeting: row, now: now, conflicts: !agenda.conflicts(with: row).isEmpty,
                                     showTeacher: false, note: false)
-                            }.buttonStyle(.plain)
+                            }.buttonStyle(ScheduleTapStyle(bottom: row.id == rows.last?.id ? 18 : 0))
                         }
                     }
                     .background(Color.panel, in: RoundedRectangle(cornerRadius: 18))
@@ -96,7 +96,9 @@ struct WeekGrid: View {
                             .frame(width: width, height: header - 5)
                             .background(today ? Color.inkBlue : Color.clear, in: RoundedRectangle(cornerRadius: 11))
                             .contentShape(Rectangle())
-                        }.buttonStyle(.plain).frame(height: header).accessibilityLabel("查看\(Campus.short(day))")
+                        }
+                        .buttonStyle(ScheduleTapStyle(shape: .rect))
+                        .frame(height: header).accessibilityLabel("查看\(Campus.short(day))")
                         ZStack(alignment: .topLeading) {
                             Color.primary.opacity(day == selected ? 0.042 : 0.018)
                                 .clipShape(RoundedRectangle(cornerRadius: 9))
@@ -147,6 +149,7 @@ struct WeekGrid: View {
         let narrow = width < 65
         let room = narrow ? compactRoom(c.room) : c.room
         let textSize: CGFloat = min(max(11, width / 4.8), 14)
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         return Button {
             if group.meetings.count == 1 { open(item) } else { overlap = group }
         } label: {
@@ -171,10 +174,10 @@ struct WeekGrid: View {
             .foregroundStyle(active ? .white : Color.primary)
             .background(active ? tint : tint.opacity(scheme == .dark ? 0.32 : 0.145))
             .overlay(alignment: .top) { Capsule().fill(tint).frame(height: 3).padding(.horizontal, 3) }
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(shape)
             .opacity(past ? 0.72 : 1)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ScheduleTapStyle(shape: shape))
         .accessibilityLabel(
             [
                 Campus.weekdayText(item.day), c.units, c.name, c.clock, c.room,

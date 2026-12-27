@@ -52,6 +52,88 @@ final class KebiaoUITests: XCTestCase {
         XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
     }
 
+    // 固定到示例课表第 7 周的周一，避免当前时间、考试及周末有无课程影响测试。
+    private func openSampleMonday() {
+        launch(["-OfflinePreview"])
+        let monday = app.buttons.matching(NSPredicate(format: "label CONTAINS '周一' AND label CONTAINS '次课'"))
+        open(monday.firstMatch)
+        open(app.buttons["schedule.prev"])
+        XCTAssertTrue(app.buttons["schedule.date"].label.contains("第 7 周"))
+    }
+
+    private func drag(_ element: XCUIElement, dx: CGFloat = 0, dy: CGFloat = 0, hold: TimeInterval = 0.08) {
+        let start = element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(
+            forDuration: hold, thenDragTo: start.withOffset(CGVector(dx: dx, dy: dy)),
+            withVelocity: 650, thenHoldForDuration: 0.1)
+    }
+
+    private func assertNoDetail(file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertFalse(app.navigationBars["课程详情"].exists, file: file, line: line)
+    }
+
+    func testDayCardOnlyOpensInsideVisibleBounds() {
+        openSampleMonday()
+        let card = app.buttons["agenda.focus"]
+        let title = app.staticTexts["周一课程"]
+        let row = app.buttons.matching(identifier: "agenda.course").firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertLessThan(card.frame.maxY, title.frame.minY)
+        title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        assertNoDetail()
+        row.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: -8, dy: 28)).tap()
+        assertNoDetail()
+        row.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 2, dy: 2)).tap()
+        assertNoDetail()
+        open(card)
+        XCTAssertTrue(app.staticTexts["上课地点"].waitForExistence(timeout: 5))
+    }
+
+    func testDayCourseDragsChangeWeeksWithoutOpeningDetails() {
+        openSampleMonday()
+        let card = app.buttons["agenda.focus"]
+        let row = app.buttons.matching(identifier: "agenda.course").firstMatch
+        let date = app.buttons["schedule.date"]
+        card.press(forDuration: 0.75)
+        assertNoDetail()
+        drag(row, dx: 25)
+        assertNoDetail()
+        XCTAssertTrue(date.label.contains("第 7 周"))
+        drag(row, dx: -112)
+        assertNoDetail()
+        XCTAssertTrue(date.label.contains("第 8 周"))
+        drag(card, dx: 112)
+        assertNoDetail()
+        XCTAssertTrue(date.label.contains("第 7 周"))
+        open(row)
+        XCTAssertTrue(app.staticTexts["上课地点"].waitForExistence(timeout: 5))
+    }
+
+    func testWeekGridIgnoresEmptySlotsAndAllowsScrolling() {
+        launch(["-OfflinePreview", "-Week"])
+        let cell = app.buttons.matching(NSPredicate(format: "label CONTAINS '周四' AND label CONTAINS '宏观经济学'"))
+            .firstMatch
+        XCTAssertTrue(cell.waitForExistence(timeout: 6))
+        // 第一行卡片的圆角紧邻日期按钮，点空隙不能跳到日课表。
+        cell.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 1, dy: 1)).tap()
+        assertNoDetail()
+        XCTAssertTrue(app.staticTexts["节次"].exists)
+        // 周四第一节右侧是周五的空课时。
+        cell.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: 10, dy: 0)).tap()
+        assertNoDetail()
+        drag(cell, dx: 16)
+        assertNoDetail()
+        drag(cell, dx: -112)
+        assertNoDetail()
+        XCTAssertTrue(app.buttons["schedule.date"].label.contains("第 9 周"))
+        let before = cell.frame.midY
+        drag(cell, dy: -60, hold: 0.25)
+        assertNoDetail()
+        XCTAssertLessThan(cell.frame.midY, before - 10)
+        open(cell)
+        XCTAssertTrue(app.staticTexts["上课地点"].waitForExistence(timeout: 5))
+    }
+
     func testShareWeekPreview() {
         launch(["-OfflinePreview"])
         open(app.buttons["schedule.add"])
