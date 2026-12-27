@@ -166,9 +166,7 @@ final class AppModel {
         #endif
         if hasGroup {
             do {
-                let snapshot =
-                    book.preferences.widget
-                    ? WidgetSnapshot(agenda: book.primary.agenda, exams: book.exams, expired: requiresLogin) : nil
+                let snapshot = book.preferences.widget ? book.widgetSnapshot(expired: requiresLogin) : nil
                 try WidgetFile.write(snapshot)
                 widgetWarning = false
             } catch { widgetWarning = true }

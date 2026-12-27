@@ -5,6 +5,32 @@ struct ScheduleChange: Hashable, Codable, Identifiable, Sendable {
     var name: String
     var before: String
     var after: String
+    // 显示文案可能包含教师和私人备注，不能直接交给桌面。旧归档缺少这两个字段仍可解码。
+    var original: Placement?
+    var destination: Placement?
+
+    struct Placement: Hashable, Codable, Sendable {
+        var day: Date
+        var room: String
+        var start: Int?
+        var end: Int?
+        var units: ClosedRange<Int>?
+
+        init(day: Date, room: String, start: Int?, end: Int?, units: ClosedRange<Int>? = nil) {
+            self.day = day
+            self.room = room
+            self.start = start
+            self.end = end
+            self.units = units
+        }
+
+        init(_ meeting: Meeting) {
+            let course = meeting.course
+            self.init(
+                day: meeting.day, room: course.room, start: course.startMinute, end: course.endMinute,
+                units: course.periods)
+        }
+    }
     var id: String { [Campus.ymd(day), name, before, after].joined(separator: "|") }
     var kind: String { before.isEmpty ? "新增" : after.isEmpty ? "停课" : "调课" }
     var detail: String { [before, after].joinedNonempty(" → ") }
@@ -17,6 +43,7 @@ struct ScheduleChange: Hashable, Codable, Identifiable, Sendable {
         var teacher: String
         var remark: String
         var name: String
+        var placement: Placement
 
         init(_ meeting: Meeting) {
             day = meeting.day
@@ -26,6 +53,7 @@ struct ScheduleChange: Hashable, Codable, Identifiable, Sendable {
             location = meeting.course.location
             teacher = meeting.course.teachers
             remark = meeting.course.remark
+            placement = Placement(meeting)
         }
         var description: String { [Campus.numeric(day), time, location].joinedNonempty(" ") }
     }
@@ -54,13 +82,18 @@ struct ScheduleChange: Hashable, Codable, Identifiable, Sendable {
                 func describe(_ value: Slot) -> String {
                     [value.description, teacher ? value.teacher : "", remark ? value.remark.or("无备注") : ""].joinedNonempty()
                 }
-                changes.append(Self(day: target.day, name: row.name, before: describe(row), after: describe(target)))
+                changes.append(
+                    Self(
+                        day: target.day, name: target.name, before: describe(row), after: describe(target),
+                        original: row.placement, destination: target.placement))
             } else {
-                changes.append(Self(day: row.day, name: row.name, before: row.description, after: ""))
+                changes.append(
+                    Self(day: row.day, name: row.name, before: row.description, after: "", original: row.placement))
             }
         }
         for row in added.values.joined() {
-            changes.append(Self(day: row.day, name: row.name, before: "", after: row.description))
+            changes.append(
+                Self(day: row.day, name: row.name, before: "", after: row.description, destination: row.placement))
         }
         return changes.sorted { $0.id < $1.id }
     }

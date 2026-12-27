@@ -89,6 +89,11 @@ struct Preferences: Codable, Equatable, Sendable {
     var showTeachers = true
     var hideWeekend = false
     var widget = true
+    private var includeTeacherNames: Bool?
+    var widgetTeachers: Bool {
+        get { includeTeacherNames == true }
+        set { includeTeacherNames = newValue }
+    }
     var redactScores = true
     var reminders = Reminders()
     var background = true
@@ -115,6 +120,13 @@ struct Notebook: Codable, Sendable {
         set { books[selectedID] = newValue }
     }
     var primary: TermBook { books[primaryID]! }
+
+    func widgetSnapshot(expired: Bool, now: Date = .now) -> WidgetSnapshot {
+        WidgetSnapshot(
+            agenda: primary.agenda, exams: exams, expired: expired, now: now, changes: primary.changes,
+            teachers: preferences.widget && preferences.widgetTeachers, synced: kind.syncs,
+            failed: status == "error")
+    }
 
     init(_ imported: ImportedTerm, connection: Connection) {
         self.connection = connection

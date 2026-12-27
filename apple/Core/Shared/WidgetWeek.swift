@@ -1,31 +1,81 @@
 import Foundation
 
+enum WidgetScale: String, CaseIterable, Sendable {
+    case periods, duration
+    var title: String { self == .periods ? "按节次" : "按时长铺满" }
+}
+
 /// 桌面上手动翻周只在当天有效，隔天重新跟随课程。不能翻到共享文件未覆盖的历史周或订阅区间外。
 struct WidgetWeek {
     let monday: Date
     let number: Int
+    let title: String
     let current: Date
     let last: Date
     let grid: WidgetGrid
     let reminders: [WidgetItem]
-    let expired: Bool
+    let notice: String?
+    let countdown: String?
+    let empty: String
+    let hasChanges: Bool
+    let live: WidgetItem?
     var sunday: Date { Campus.adding(6, to: monday) }
     var previous: Date? { monday > current ? Campus.adding(-7, to: monday) : nil }
     var following: Date? { monday < last ? Campus.adding(7, to: monday) : nil }
 
-    init(_ snapshot: WidgetSnapshot, now: Date, selection: Date? = nil) {
+    init(_ snapshot: WidgetSnapshot, now: Date, selection: Date? = nil, scale: WidgetScale = .periods) {
         current = Campus.monday(now)
         last = Campus.monday(max(snapshot.lastDay ?? now, snapshot.entries.last?.start ?? now, now))
         let requested = selection.map(Campus.monday) ?? snapshot.suggestedMonday(now)
         monday = min(max(current, requested), last)
         number = Campus.week(monday, since: snapshot.firstMonday)
-        expired = snapshot.expired
+        title = monday > (snapshot.lastDay ?? .distantFuture) || number < 1 ? "一周课表" : "第 \(number) 周"
+        notice = snapshot.notice(at: now)
+        countdown = snapshot.beforeTerm(at: now)
+        empty = snapshot.emptyText(at: now, weekly: true)
         let items = snapshot.week(now, monday: monday)
-        let courses = items.filter { !$0.exam }
-        // 订阅有时只提供钟点。能统一用时间时按分钟排；遇到只有节次的课，单列无节次的安排。
-        let byTime = courses.contains { $0.unitRange == nil } && courses.allSatisfy(\.hasTime)
+        hasChanges = items.contains { $0.change != nil }
+        live = items.first { $0.active(at: now) }
+        var courses = items.filter { !$0.exam && ($0.hasTime || $0.unitRange != nil) }
+        if courses.contains(where: { $0.unitRange == nil }) { Self.fillUnits(&courses) }
+        // 课时缺失时不能按分钟臆测位置。反之，有准确时间且节次无法补齐时改用时间轴。
+        let byTime = courses.allSatisfy(\.hasTime) && (scale == .duration || Self.requiresClock(courses))
         grid = WidgetGrid(courses, monday: monday, byTime: byTime)
-        reminders = items.filter { $0.exam || (!byTime && $0.unitRange == nil) }
+        let inGrid = Set(grid.columns.joined().flatMap { $0.items.map(\.id) })
+        reminders = items.filter { !inGrid.contains($0.id) }
+    }
+
+    /// 同一天内两套作息有可能把不同时段标为同一节，或把同一时段标成相邻两节。
+    /// 如果按节次和按时间得到的冲突分组不同，以真实上课时间为准。
+    private static func requiresClock(_ courses: [WidgetItem]) -> Bool {
+        for column in Dictionary(grouping: courses, by: \.currentDate).values {
+            var end = Date.distantPast, lastUnit = 0, lastStart = 0
+            for item in column.sorted(by: { $0.start < $1.start }) {
+                guard let units = item.unitRange else { return true }
+                if units.lowerBound < lastStart || (item.start < end) != (units.lowerBound <= lastUnit) { return true }
+                lastStart = units.lowerBound
+                end = max(end, item.end)
+                lastUnit = max(lastUnit, units.upperBound)
+            }
+        }
+        return false
+    }
+
+    /// 仅在同周排课的起止钟点各自对应唯一节次时补齐，避免把两套不同的作息表强行合并。
+    private static func fillUnits(_ rows: inout [WidgetItem]) {
+        var starts: [Int: Set<Int>] = [:], ends: [Int: Set<Int>] = [:]
+        for row in rows where row.hasTime {
+            if let range = row.unitRange {
+                starts[Campus.minute(row.start), default: []].insert(range.lowerBound)
+                ends[Campus.minute(row.end), default: []].insert(range.upperBound)
+            }
+        }
+        for i in rows.indices where rows[i].hasTime && rows[i].unitRange == nil {
+            guard let a = starts[Campus.minute(rows[i].start)], a.count == 1, let start = a.first,
+                let b = ends[Campus.minute(rows[i].end)], b.count == 1, let end = b.first, end >= start
+            else { continue }
+            rows[i].periods = start...end
+        }
     }
 }
 
@@ -51,13 +101,12 @@ struct WidgetGrid {
     let byTime: Bool
     let columns: [[Block]]
     let bands: [Band]
-    let positions: [Int: Double]
 
     init(_ courses: [WidgetItem], monday: Date, byTime: Bool) {
         self.byTime = byTime
         let week = Campus.days(of: monday)
         let grouped = Dictionary(grouping: courses, by: \.currentDate)
-        days = grouped.keys.contains { Campus.weekday($0) > 5 } ? week : Array(week.prefix(5))
+        days = Array(week.prefix(max(5, grouped.keys.map(Campus.weekday).max() ?? 0)))
         var boundaries = Set<Int>()
         var starts: [Int: Set<String>] = [:], ends: [Int: Set<String>] = [:]
         var placed: [[Block]] = []
@@ -84,7 +133,7 @@ struct WidgetGrid {
                 spans.append(Block(top: top, bottom: bottom, items: [item]))
             }
             var blocks: [Block] = []
-            for span in spans.sorted(by: { $0.top < $1.top }) {
+            for span in spans.sorted(by: { ($0.top, $0.bottom) < ($1.top, $1.bottom) }) {
                 if let i = blocks.indices.last, span.top < blocks[i].bottom {
                     blocks[i].bottom = max(blocks[i].bottom, span.bottom)
                     blocks[i].items.append(contentsOf: span.items)
@@ -95,19 +144,11 @@ struct WidgetGrid {
             placed.append(blocks)
         }
         columns = placed
-        if !byTime && !boundaries.isEmpty {
-            boundaries.formUnion([1, 6, 11])
-        }
         let edges = boundaries.sorted()
         let blocks = placed.flatMap { $0 }
-        var rows: [Band] = [], offsets: [Int: Double] = [:]
-        var extent = 0.0
+        var rows: [Band] = []
         for (a, b) in zip(edges, edges.dropFirst()) {
             let empty = !blocks.contains { $0.top <= a && b <= $0.bottom }
-            let length = Double(b - a)
-            offsets[a] = extent
-            // 节次始终等高。纯钟点课表只压缩整周都空着的长空档。
-            extent += byTime && empty ? min(length, 35) : length
             let name = byTime ? Campus.clock(a) : (b == a + 1 ? "\(a)" : "\(a)–\(b - 1)")
             rows.append(
                 Band(
@@ -115,9 +156,7 @@ struct WidgetGrid {
                     startClock: starts[a]?.count == 1 ? starts[a]?.first ?? "" : "",
                     endClock: ends[b]?.count == 1 ? ends[b]?.first ?? "" : "", empty: empty))
         }
-        if let end = edges.last { offsets[end] = extent }
         bands = rows
-        positions = offsets.mapValues { $0 / max(extent, 1) }
     }
 }
 

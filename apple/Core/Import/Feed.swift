@@ -48,7 +48,9 @@ struct FeedImport: Sendable {
                     changes.append(
                         ScheduleChange(
                             day: date, name: course.name, before: item["was"].text,
-                            after: [course.clock, course.room].joinedNonempty()))
+                            after: [course.clock, course.room].joinedNonempty(),
+                            destination: .init(day: date, room: course.room, start: start, end: end, units: course.periods))
+                    )
                 }
             }
             for cancelled in value["cancelled"].list {
@@ -56,7 +58,11 @@ struct FeedImport: Sendable {
                     ScheduleChange(
                         day: date, name: cancelled["name"].text,
                         before: [cancelled["start"].text, cancelled["room"].text].joinedNonempty(),
-                        after: ""))
+                        after: "",
+                        original: .init(
+                            day: date, room: cancelled["room"].text,
+                            start: Campus.minute(cancelled["start"].text),
+                            end: Campus.minute(cancelled["end"].text))))
             }
         }
         let semester = Semester(id: json["semester_id"].int ?? 1, name: json["semester"].text.or("订阅课表"))

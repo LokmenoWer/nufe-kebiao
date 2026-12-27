@@ -277,7 +277,7 @@ struct ChangesView: View {
                 }.buttonStyle(.plain)
             }
             Button("标为已读") {
-                model.change({ $0.current.changes.removeAll() }, schedule: false)
+                model.change { $0.current.changes.removeAll() }
                 dismiss()
             }
         }.modifier(SheetTitle(title: "排课变动"))

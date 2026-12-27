@@ -16,6 +16,12 @@ private func snapshot(_ courses: [Course], exams: [Exam] = []) -> WidgetSnapshot
     return WidgetSnapshot(agenda: Agenda(term), exams: exams, expired: false, now: monday)
 }
 
+private func render(_ grid: WidgetGrid, width: CGFloat = 350, height: CGFloat = 330, compact: Bool = false)
+    -> WidgetBoardLayout
+{
+    WidgetBoardLayout(grid: grid, now: monday, width: width, height: height, compact: compact)
+}
+
 @Test func widgetPlacesAllClassesOnOneAxis() throws {
     let data = snapshot([
         slot(1, 1...2, 500..<585), slot(1, 3...5, 600..<735), slot(2, 3...4, 600..<685),
@@ -28,8 +34,11 @@ private func snapshot(_ courses: [Course], exams: [Exam] = []) -> WidgetSnapshot
     #expect(grid.columns[0][1].bottom == grid.columns[2][0].top)
     #expect(grid.columns[1][0].bottom == 5)
     #expect(grid.columns[3].first?.top == 11)
-    let y = grid.positions
-    #expect(y[1] == 0 && y[3] == 2.0 / 12 && y[6] == 5.0 / 12 && y[13] == 1)
+    let cells = render(grid).columns
+    #expect(cells[0][1].y == cells[1][0].y)
+    #expect(cells[0][1].height > 1.4 * cells[1][0].height)
+    #expect(cells[2][0].y > cells[0][1].y + cells[0][1].height)
+    #expect(cells[3][0].y - cells[2][0].y - cells[2][0].height <= 9)
     #expect(grid.bands.map(\.label) == ["1–2", "3–4", "5", "6–7", "8–10", "11–12"])
     #expect(grid.bands.first?.startClock == "08:20")
     #expect(grid.bands.first?.endClock == "09:45")
@@ -46,9 +55,10 @@ private func snapshot(_ courses: [Course], exams: [Exam] = []) -> WidgetSnapshot
     #expect(grid.columns[5].last?.bottom == 13)
     #expect(grid.columns[2][1].bottom == grid.columns[2][2].top)
     #expect(grid.columns.flatMap { $0 }.flatMap(\.items).count == 20)
-    #expect(grid.positions[3] == 2.0 / 12)
-    #expect(grid.positions[6] == 5.0 / 12)
-    #expect(grid.positions[11] == 10.0 / 12)
+    let cells = render(grid).columns
+    #expect(cells[1][0].y == cells[0][1].y)
+    #expect(cells[5][3].y == cells[1][2].y)
+    #expect(cells[2][1].y == cells[5][1].y)
     let next = WidgetWeek(data, now: monday, selection: Campus.adding(7, to: monday))
     #expect(next.grid.days.count == 5)
 }
@@ -59,8 +69,9 @@ private func snapshot(_ courses: [Course], exams: [Exam] = []) -> WidgetSnapshot
     #expect(grid.columns[5].count == 13)
     #expect(grid.columns[5].last?.bottom == 14)
     #expect(grid.bands.count == 13)
-    #expect(grid.positions.values.allSatisfy { (0...1).contains($0) })
-    #expect(Set(grid.positions.values).count == 14)
+    let cells = render(grid).columns[5]
+    #expect(cells.allSatisfy { $0.y >= 0 && $0.y + $0.height <= 307 })
+    #expect(Set(cells.map(\.y)).count == 13)
 }
 
 @Test func widgetHandlesLegacyUntimedAndMixedLessons() throws {
@@ -98,8 +109,11 @@ private func snapshot(_ courses: [Course], exams: [Exam] = []) -> WidgetSnapshot
     #expect(grid.columns[0].count == 2)
     #expect(grid.columns[0][1].top == 565)
     #expect(grid.columns[0][0].top == grid.columns[1][0].top)
-    #expect(grid.positions[515] == 0 && grid.positions[970] == 1)
-    let edges = try [515, 565, 630, 900, 970].map { try #require(grid.positions[$0]) }
+    let layout = render(grid)
+    let edges = layout.labels.map(\.y)
+    #expect(layout.labels.map(\.id) == [515, 565, 900])
+    #expect(edges.first == 0)
+    #expect(layout.labels.last?.gap == 6)
     #expect(edges.sorted() == edges)
     #expect(Set(edges).count == edges.count)
 }
@@ -157,4 +171,123 @@ private func snapshot(_ courses: [Course], exams: [Exam] = []) -> WidgetSnapshot
     #expect(tomorrow.date == Campus.adding(1, to: monday))
     #expect(tomorrow.items.count == 1)
     #expect(WidgetDay(data, from: Campus.adding(2, to: monday)) == nil)
+}
+
+@Test func widgetUsesOnlyUnambiguousPeriodInformation() {
+    let inferred = snapshot([slot(1, 3...4, 600..<685), slot(2, 0...0, 600..<685)])
+    let week = WidgetWeek(inferred, now: monday)
+    #expect(!week.grid.byTime)
+    #expect(week.grid.columns[1][0].top == 3)
+    #expect(week.grid.columns[1][0].bottom == 5)
+    let mixed = snapshot([slot(1, 3...4, 600..<685), slot(2, 4...5, 600..<685), slot(3, 0...0, 600..<685)])
+    #expect(WidgetWeek(mixed, now: monday).grid.byTime)
+    let split = snapshot([slot(2, 3...4, 600..<640), slot(2, 3...4, 645..<685)])
+    let precise = WidgetWeek(split, now: monday)
+    #expect(precise.grid.byTime && precise.grid.columns[1].count == 2)
+    let incomplete = snapshot([slot(2, 1...2), slot(2, 3...4, 600..<685)])
+    #expect(!WidgetWeek(incomplete, now: monday, scale: .duration).grid.byTime)
+}
+
+@Test func teachersAreOptInAndPrivateChangeDescriptionsStayInApp() throws {
+    var first = slot(1, 1...2, 500..<585, name: "数学", room: "德正楼 Z3-201")
+    first.teachers = "原教师"
+    first.remark = "内部备注"
+    let cancelled = slot(1, 3...4, 600..<685, name: "语文")
+    let old = Term(
+        semester: Semester(id: 8, name: "学期"), firstMonday: monday, weeks: 17,
+        courses: [first, cancelled], updated: monday)
+    var current = old
+    first.room = "德业楼 Z4-113"
+    first.teachers = "调整后教师"
+    first.remark = "内部教学说明"
+    current.courses = [first, slot(1, 6...7, 810..<895, name: "地理")]
+    var book = Notebook(ImportedTerm(term: old, student: Student(), semesters: []), connection: .file)
+    _ = try book.current.replace(current, now: monday)
+    let data = book.widgetSnapshot(expired: false, now: monday)
+    let moved = try #require(data.entries.first { $0.name == first.name })
+    #expect(moved.change == .moved && moved.former == "原 Z3-201")
+    #expect(data.entries.last?.change == .added)
+    let stop = try #require(data.entries.first { $0.name == cancelled.name })
+    #expect(stop.cancelled && stop.unitRange == 3...4 && stop.link.host == "changes")
+    let now = Campus.at(620, on: monday)
+    #expect(!stop.active(at: now))
+    #expect(WidgetDay(data, from: now)?.focus(at: now)?.name == "地理")
+    #expect(WidgetDay(data, from: now)?.remaining(at: now).count == 1)
+    #expect(data.next(now)?.name == "地理")
+    #expect(WidgetWeek(data, now: now).hasChanges)
+    #expect(WidgetWeek(data, now: Campus.at(700, on: monday)).grid.columns[0].count == 2)
+    let raw = String(decoding: try JSONEncoder().encode(data), as: UTF8.self)
+    #expect(!raw.contains("教师") && !raw.contains("内部"))
+    book.preferences.widgetTeachers = true
+    let allowed = book.widgetSnapshot(expired: false, now: monday)
+    #expect(allowed.entries.first?.teacher == "调整后教师")
+    #expect(allowed.entries.first?.spoken.contains("调整后教师") == true)
+    let json = String(decoding: try JSONEncoder().encode(allowed), as: UTF8.self)
+    #expect(!json.contains("原教师") && !json.contains("内部"))
+    book.preferences.widget = false
+    #expect(book.widgetSnapshot(expired: false, now: monday).entries.allSatisfy { $0.teacher == nil })
+    book.current.changes = []
+    let read = book.widgetSnapshot(expired: false, now: monday)
+    #expect(read.entries.count == 2 && !WidgetWeek(read, now: now).hasChanges)
+}
+
+@Test func legacyNotebookAndSubscriptionCancellationsDoNotInventTimes() throws {
+    let data = try JSONEncoder().encode(Preferences())
+    let legacy = try JSONDecoder().decode(Preferences.self, from: data)
+    #expect(!legacy.widgetTeachers)
+    let raw = ScheduleChange(day: monday, name: "实验课", before: "原教室 · 私人备注", after: "")
+    let term = Term(semester: Semester(id: 7, name: "学期"), firstMonday: monday, weeks: 17, courses: [], updated: monday)
+    let snapshot = WidgetSnapshot(agenda: Agenda(term), exams: [], expired: false, now: monday, changes: [raw])
+    let item = try #require(snapshot.entries.first)
+    #expect(item.cancelled && !item.hasTime)
+    #expect(!item.spoken.contains("00:00") && !item.spoken.contains("私人"))
+    #expect(snapshot.next(monday) == nil)
+    #expect(WidgetWeek(snapshot, now: monday).reminders.first?.cancelled == true)
+}
+
+@Test func widgetDaySelectionAndStatusUseCampusTime() {
+    let data = snapshot([
+        slot(1, 1...2, 500..<585, name: "早课"), slot(1, 3...4, 600..<685, name: "第二节"),
+        slot(3, 6...7, 810..<895, name: "周三课"),
+    ])
+    let today = WidgetDay(data, from: monday)
+    #expect(today?.remaining(at: monday).count == 2)
+    let tomorrow = WidgetDay(data, from: monday, mode: .tomorrow)
+    #expect(tomorrow?.note == "明天没课" && tomorrow?.date == Campus.adding(2, to: monday))
+    #expect(WidgetDay(data, from: Campus.at(700, on: monday))?.note == "今天已结束")
+    #expect(WidgetDay(data, from: Campus.adding(1, to: monday))?.note == "今天没课")
+    #expect(data.emptyText(at: Campus.adding(-3, to: monday)) == "距开学还有 3 天")
+    #expect(data.emptyText(at: Campus.adding(130, to: monday)) == "本学期已结束")
+    #expect(data.notice(at: Campus.adding(5, to: monday)) == nil)
+    var sync = data
+    sync.synced = true
+    #expect(sync.notice(at: Campus.adding(3, to: monday)) == "3 天未更新")
+    sync.expired = true
+    #expect(sync.notice(at: Campus.adding(3, to: monday)) == "需重新登录")
+}
+
+@Test func tomorrowAndLockScreenDoNotConfuseDifferentDates() throws {
+    let day = snapshot([slot(1, 1...2, 500..<585, name: "数学")])
+    let row = try #require(day.entries.first)
+    let next = WidgetGlance(row, now: monday)
+    #expect(next.label == "上课" && next.time == "08:20" && next.countdown?.upperBound == row.start)
+    let live = WidgetGlance(row, now: Campus.at(510, on: monday))
+    #expect(live.label == "下课" && live.time == "09:45" && live.countdown?.upperBound == row.end)
+    let future = WidgetGlance(row, now: Campus.adding(-1, to: monday))
+    #expect(future.label == "明天" && future.countdown == nil)
+    #expect(WidgetDay(day, from: monday, mode: .tomorrow) == nil)
+    #expect(day.emptyText(at: monday, mode: .tomorrow) == "明天没课")
+    #expect(day.emptyText(at: Campus.at(600, on: monday)) == "今天的课都上完了")
+}
+
+@Test func cancellationWithOneMissingTimeHasNoTimer() {
+    for (start, end) in [(nil, 585), (500, nil), (585, 500)] as [(Int?, Int?)] {
+        let change = ScheduleChange(
+            day: monday, name: "英语", before: "英语课", after: "",
+            original: .init(day: monday, room: "", start: start, end: end))
+        let row = WidgetItem.cancellation(change, index: 1)
+        let info = WidgetGlance(row, now: monday)
+        #expect(!row.hasTime && row.currentDate == monday)
+        #expect(info.countdown == nil && info.label == "停课" && info.time == "待定")
+    }
 }

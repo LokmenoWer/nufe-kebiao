@@ -1,7 +1,12 @@
 import Foundation
 
-/// 扩展只需要公开给桌面展示的字段，不传教师、备注、学号、考试座位或会话。
+/// 仅携带桌面展示所需字段。教师名需另行开启，不传变动原文、备注、学号、考试座位或会话。
 struct WidgetItem: Identifiable, Codable, Hashable, Sendable {
+    enum Change: String, Codable, Sendable {
+        case added = "新增"
+        case moved = "调课"
+        case cancelled = "停课"
+    }
     var id: String
     var name: String
     var room: String
@@ -11,6 +16,10 @@ struct WidgetItem: Identifiable, Codable, Hashable, Sendable {
     var exam: Bool
     var units: String
     var periods: ClosedRange<Int>?
+    var teacher: String?
+    var change: Change?
+    var former: String?
+    var cancelled: Bool { change == .cancelled }
     var currentDate: Date { Campus.day(start) }
     var hasTime: Bool { end > start }
 
@@ -24,14 +33,53 @@ struct WidgetItem: Identifiable, Codable, Hashable, Sendable {
     }
 
     var roomCode: String {
-        let last = room.split { $0.isWhitespace || $0 == "楼" }.last.map(String.init) ?? ""
-        guard last.contains(where: \.isNumber), last.contains(where: { $0.isASCII && $0.isLetter }) else {
-            return room
-        }
-        return last
+        Self.shortRoom(room)
     }
 
-    func active(at now: Date) -> Bool { start <= now && now < end }
+    static func shortRoom(_ room: String) -> String {
+        // “德业楼 Z4-102”可简写。“食工楼203”没有楼号前缀，单独写“203”会让人找错楼。
+        let code = room.reversed().prefix { $0.isASCII && ($0.isLetter || $0.isNumber || "-_".contains($0)) }
+        guard code.contains(where: \.isNumber), code.contains(where: \.isLetter) else { return room }
+        return String(code.reversed())
+    }
+
+    func active(at now: Date) -> Bool { !cancelled && start <= now && now < end }
+    func pending(at now: Date) -> Bool {
+        hasTime ? end > now : currentDate >= Campus.day(now)
+    }
+
+    mutating func mark(_ edit: ScheduleChange) {
+        change = edit.before.isEmpty ? .added : .moved
+        if let old = edit.original {
+            if old.day != currentDate {
+                former = "原 " + Campus.numeric(old.day)
+            } else if let time = old.start, time != Campus.minute(start) {
+                former = "原 " + Campus.clock(time)
+            } else if old.room != room && !old.room.isEmpty {
+                former = "原 " + Self.shortRoom(old.room)
+            }
+        }
+    }
+
+    static func cancellation(_ edit: ScheduleChange, index: Int) -> Self {
+        let slot = edit.original
+        let periods = slot?.units
+        let units =
+            periods.map {
+                $0.lowerBound == $0.upperBound ? "第 \($0.lowerBound) 节" : "第 \($0.lowerBound)–\($0.upperBound) 节"
+            } ?? ""
+        let start: Date, end: Date
+        if let a = slot?.start, let b = slot?.end, b > a {
+            start = Campus.at(a, on: edit.day)
+            end = Campus.at(b, on: edit.day)
+        } else {
+            start = edit.day
+            end = edit.day
+        }
+        return Self(
+            id: "cancel-\(index)", name: edit.name, room: slot?.room ?? "", start: start, end: end,
+            color: 0xd85f1d, exam: false, units: units, periods: periods, change: .cancelled)
+    }
 }
 
 struct WidgetSnapshot: Codable, Sendable {
@@ -40,24 +88,45 @@ struct WidgetSnapshot: Codable, Sendable {
     var updated: Date
     var expired: Bool
     var lastDay: Date?
+    var synced: Bool?
+    var failed: Bool?
+    var subscription: Bool?
 
-    init(agenda: Agenda, exams: [Exam], expired: Bool, now: Date = .now) {
+    init(
+        agenda: Agenda, exams: [Exam], expired: Bool, now: Date = .now, changes: [ScheduleChange] = [],
+        teachers: Bool = false, synced: Bool = false, failed: Bool = false
+    ) {
         firstMonday = agenda.term.firstMonday
         lastDay = agenda.term.range?.upperBound ?? agenda.term.lastDay
         updated = agenda.term.updated
         self.expired = expired
+        self.synced = synced ? true : nil
+        self.failed = failed ? true : nil
+        subscription = agenda.term.range == nil ? nil : true
         let cutoff = Campus.monday(now)
+        let edits = Dictionary(grouping: changes.filter { !$0.after.isEmpty }, by: \.day)
         var items = agenda.meetings.compactMap { item -> WidgetItem? in
             guard item.day >= cutoff else { return nil }
             let c = item.course
-            let units = c.startUnit > 0 && c.endUnit >= c.startUnit ? c.startUnit...c.endUnit : nil
+            let units = c.periods
             guard item.hasTime || units != nil else { return nil }
             // 仅有节次时用相同的日期边界标记未定时，不猜测钟点或生成倒计时。
             let start = item.hasTime ? item.start ?? item.day : item.day
             let end = item.hasTime ? item.end ?? item.day : item.day
-            return WidgetItem(
+            var row = WidgetItem(
                 id: item.id, name: c.name, room: c.room, start: start, end: end, color: item.color,
-                exam: false, units: c.units, periods: units)
+                exam: false, units: c.units, periods: units, teacher: teachers && !c.teachers.isEmpty ? c.teachers : nil)
+            if !c.custom,
+                let edit = edits[item.day]?.first(where: {
+                    $0.name == c.name && ($0.destination == nil || $0.destination == .init(item))
+                })
+            {
+                row.mark(edit)
+            }
+            return row
+        }
+        for (index, edit) in changes.enumerated() where edit.after.isEmpty && edit.day >= Campus.day(now) {
+            items.append(.cancellation(edit, index: index))
         }
         for exam in exams where exam.end > cutoff {
             items.append(
@@ -68,18 +137,46 @@ struct WidgetSnapshot: Codable, Sendable {
         entries = items.sorted { $0.start < $1.start }
     }
 
-    func next(_ now: Date) -> WidgetItem? { entries.first { $0.hasTime && $0.end > now } }
+    func next(_ now: Date) -> WidgetItem? { entries.first { !$0.cancelled && $0.hasTime && $0.end > now } }
+
+    func notice(at now: Date) -> String? {
+        if expired { return "需重新登录" }
+        if failed == true { return "同步失败" }
+        if subscription == true, let lastDay, Campus.day(now) > lastDay { return "订阅待刷新" }
+        if synced == true, now.timeIntervalSince(updated) >= 2 * 86400 {
+            return "\(Campus.distance(updated, now)) 天未更新"
+        }
+        return nil
+    }
+
+    func beforeTerm(at now: Date) -> String? {
+        let days = Campus.distance(now, firstMonday)
+        return subscription != true && days > 0 ? "距开学还有 \(days) 天" : nil
+    }
+
+    func emptyText(at now: Date, weekly: Bool = false, mode: WidgetDayMode = .upcoming) -> String {
+        if subscription != true {
+            if let note = beforeTerm(at: now) { return note }
+            if let lastDay, Campus.day(now) > lastDay { return "本学期已结束" }
+        }
+        if weekly { return "这周没有排课" }
+        if mode == .tomorrow { return "明天没课" }
+        let today = entries.filter { $0.currentDate == Campus.day(now) && !$0.cancelled }
+        if !today.isEmpty && !today.contains(where: { $0.pending(at: now) }) {
+            return "今天的课都上完了"
+        }
+        return "暂无后续安排"
+    }
 
     func suggestedMonday(_ now: Date) -> Date {
-        let today = Campus.day(now)
-        let next = entries.first { $0.hasTime ? $0.end > now : $0.currentDate >= today }
+        let next = entries.first { $0.pending(at: now) }
         return Campus.monday(next?.start ?? now)
     }
 
     func week(_ now: Date, monday: Date? = nil) -> [WidgetItem] {
         let start = monday ?? suggestedMonday(now)
         let range = start..<Campus.adding(7, to: start)
-        return entries.filter { range.contains($0.start) }
+        return entries.filter { range.contains($0.start) && (!$0.cancelled || $0.pending(at: now)) }
     }
     func timeline(from now: Date) -> [Date] {
         let end = Campus.adding(7, to: now)

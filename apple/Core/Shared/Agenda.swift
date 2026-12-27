@@ -49,6 +49,10 @@ struct Course: Identifiable, Codable, Hashable, Sendable {
     var custom = false
     var tint: UInt32?
 
+    var periods: ClosedRange<Int>? {
+        startUnit > 0 && endUnit >= startUnit ? startUnit...endUnit : nil
+    }
+
     var units: String {
         guard startUnit > 0 else { return "" }
         return startUnit == endUnit ? "第 \(startUnit) 节" : "第 \(startUnit)–\(endUnit) 节"
