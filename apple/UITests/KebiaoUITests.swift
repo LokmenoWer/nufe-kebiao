@@ -195,6 +195,53 @@ final class KebiaoUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["当天没有排课"].waitForExistence(timeout: 5))
     }
 
+    func testSavedCourseColorAndNote() {
+        newSchedule()
+        open(app.buttons["加课"])
+        let name = app.textFields["course.name"]
+        open(name)
+        name.typeText("Calculus\n")
+        let room = app.textFields["course.room"]
+        room.typeText("Z3-210\n")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        open(app.buttons["course.save"])
+        let course = app.buttons.matching(identifier: "agenda.course").firstMatch
+        open(course)
+        let color = app.buttons["course.tint"]
+        XCTAssertTrue(color.waitForExistence(timeout: 6))
+        let original = color.value as? String
+        let chosen = original == "石墨灰" ? "葡萄紫" : "石墨灰"
+        open(color)
+        open(app.buttons[chosen])
+        #if NUFE_DEMO_TESTS
+        evidence("course-swatches")
+        #endif
+        open(app.buttons["tint.apply"])
+        XCTAssertTrue(app.buttons["tint.apply"].waitForNonExistence(timeout: 5))
+        XCTAssertEqual(color.value as? String, chosen)
+        let note = app.descendants(matching: .any).matching(identifier: "course.note").firstMatch
+        open(note)
+        note.typeText("Bring notes")
+        open(app.buttons["完成"].firstMatch)
+        XCTAssertTrue(color.waitForNonExistence(timeout: 6))
+        app.terminate()
+        launch(["-UITestContainer"])
+        open(course)
+        XCTAssertTrue(color.waitForExistence(timeout: 6))
+        XCTAssertEqual(color.value as? String, chosen)
+        XCTAssertEqual(note.value as? String, "Bring notes")
+        #if NUFE_DEMO_TESTS
+        evidence("course-personal")
+        #endif
+        open(color)
+        open(app.buttons["靛蓝"].firstMatch)
+        open(app.buttons["取消"].firstMatch)
+        XCTAssertTrue(app.buttons["tint.apply"].waitForNonExistence(timeout: 5))
+        XCTAssertEqual(color.value as? String, chosen)
+        open(app.buttons["恢复默认配色"].firstMatch)
+        XCTAssertEqual(color.value as? String, original)
+    }
+
     func testCreateAndSelectLocalTerm() {
         newSchedule()
         navigate(to: "我的")

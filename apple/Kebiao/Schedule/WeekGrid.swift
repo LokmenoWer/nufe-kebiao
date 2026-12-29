@@ -149,6 +149,7 @@ struct WeekGrid: View {
         let gray = CompletedPalette(scheme)
         let c = item.course
         let tint = past ? gray.accent : Color(rgb: item.color)
+        let activeText: Color = CourseColors.darkText(on: item.color) ? .black : .white
         let narrow = width < 65
         let room = narrow ? compactRoom(c.room) : c.room
         let textSize: CGFloat = min(max(11, width / 4.8), 14)
@@ -175,7 +176,7 @@ struct WeekGrid: View {
             }
             .padding(.horizontal, narrow ? 4 : 6).padding(.vertical, 6)
             .frame(width: width, height: height, alignment: .topLeading)
-            .foregroundStyle(past ? gray.text : active ? .white : Color.primary)
+            .foregroundStyle(past ? gray.text : active ? activeText : Color.primary)
             .background(past ? gray.background : active ? tint : tint.opacity(scheme == .dark ? 0.32 : 0.145))
             .overlay(alignment: .top) { Capsule().fill(tint).frame(height: 3).padding(.horizontal, 3) }
             .clipShape(shape)

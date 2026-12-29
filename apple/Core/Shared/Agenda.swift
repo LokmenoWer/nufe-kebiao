@@ -8,6 +8,35 @@ enum CourseColors {
         0x3b5bdb, 0x1098ad, 0x74b816, 0xf08c00, 0x9c36b5, 0x495057,
     ]
 
+    static let names = [
+        "靛蓝", "青绿", "草绿", "橘红", "兰紫", "湖蓝", "玫红",
+        "橄榄绿", "橙黄", "紫罗兰", "孔雀蓝", "朱红", "松绿", "酒红",
+        "宝蓝", "青蓝", "黄绿", "琥珀", "葡萄紫", "石墨灰",
+    ]
+
+    static func name(_ value: UInt32) -> String {
+        if let index = palette.firstIndex(of: value), index < names.count { return names[index] }
+        return String(format: "#%06X", value & 0xffffff)
+    }
+
+    static func rgb(_ red: Float, _ green: Float, _ blue: Float) -> UInt32 {
+        func byte(_ channel: Float) -> UInt32 {
+            guard channel.isFinite else { return 0 }
+            return UInt32((min(1, max(0, channel)) * 255).rounded())
+        }
+        return (byte(red) << 16) | (byte(green) << 8) | byte(blue)
+    }
+
+    /// 实色底上按相对亮度选择对比度较高的黑字或白字。课表使用用户选色，包含白色和浅黄。
+    static func darkText(on value: UInt32) -> Bool {
+        func intensity(_ shift: Int) -> Double {
+            let c = Double((value >> shift) & 255) / 255
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        let light = 0.2126 * intensity(16) + 0.7152 * intensity(8) + 0.0722 * intensity(0)
+        return (light + 0.05) / 0.05 > 1.05 / (light + 0.05)
+    }
+
     static func map(_ names: [String]) -> [String: UInt32] {
         var result: [String: UInt32] = [:]
         var taken = Set<Int>()

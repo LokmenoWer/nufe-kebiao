@@ -185,3 +185,34 @@ import Testing
     let auto: JSON = ["status": "scheduled", "auto_drop": true, "lessons": [a]]
     #expect(auto.planLocked)
 }
+
+@Test func courseTintsIdentifyEveryPresetAndKeepLightOrDarkTextLegible() {
+    #expect(Set(CourseColors.names).count == CourseColors.palette.count)
+    #expect(CourseColors.name(0xfe2301) == "#FE2301")
+    #expect(CourseColors.darkText(on: 0xffff00))
+    #expect(CourseColors.darkText(on: 0xffffff))
+    #expect(!CourseColors.darkText(on: 0))
+    #expect(!CourseColors.darkText(on: 0x290b67))
+    #expect(CourseColors.rgb(-1, .nan, 2) == 255)
+    for item in CourseColors.palette {
+        let components = [16, 8, 0].map { Float((item >> $0) & 255) / 255 }
+        #expect(CourseColors.rgb(components[0], components[1], components[2]) == item)
+        #expect(!CourseColors.name(item).contains("#"))
+    }
+}
+
+@Test func menuDaySeparatesNextExamFromSelectedDateAndCompletedTasks() throws {
+    var book = Sample.notebook(now: monday)
+    let today = MenuDay(book, selection: nil, now: monday)
+    #expect(today.exams.count == 1 && today.tasks.count == 2)
+    let next = Campus.adding(1, to: monday)
+    let tomorrow = MenuDay(book, selection: next, now: monday)
+    #expect(tomorrow.exams.isEmpty && tomorrow.next == nil)
+    #expect(tomorrow.totalPending == 2 && tomorrow.tasks.count == 1)
+    #expect(tomorrow.tasks.first?.day == next && tomorrow.lessons.allSatisfy { $0.day == next })
+    book.assignments[1].done = true
+    #expect(MenuDay(book, selection: next, now: monday).tasks.isEmpty)
+    let exam = try #require(book.exams.first)
+    #expect(MenuDay(book, selection: exam.start, now: monday).exams == [exam])
+    #expect(MenuDay(book, selection: exam.start, now: exam.end).exams.first?.name == book.exams.last?.name)
+}

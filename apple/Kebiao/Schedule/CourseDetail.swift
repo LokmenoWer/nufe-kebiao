@@ -10,6 +10,7 @@ struct CourseDetail: View {
     @State private var beganEditing = false
     @State private var original = ""
     @State private var editing = false
+    @State private var choosingColor = false
     @State private var addingTask = false
     @State private var editingTask: Assignment?
     private var linkedCourse: TaskCourse { TaskCourse(c, term: agenda.term.id) }
@@ -23,7 +24,8 @@ struct CourseDetail: View {
 
     var body: some View {
         let entry = model.notebook?.books[agenda.term.id]
-        let color = entry?.colors[c.identity] ?? c.tint ?? agenda.colors[c.name] ?? meeting.color
+        let suggested = c.tint ?? agenda.colors[c.name] ?? meeting.color
+        let color = entry?.colors[c.identity] ?? suggested
         Form {
             Section {
                 VStack(alignment: .leading, spacing: 9) {
@@ -62,28 +64,26 @@ struct CourseDetail: View {
             }
             Section("个人记录") {
                 TextField("添加课程备注", text: $note, axis: .vertical).lineLimit(2...5)
+                    .accessibilityIdentifier("course.note")
                 if note.trimmed != (entry?.notes[c.identity] ?? "") {
                     Button("保存备注") { saveNote() }
                 }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(CourseColors.palette, id: \.self) { tint in
-                            Button {
-                                model.change { $0.books[agenda.term.id]?.colors[c.identity] = tint }
-                            } label: {
-                                Circle().fill(Color(rgb: tint)).frame(width: 29, height: 29)
-                                    .overlay {
-                                        if color == tint { Image(systemName: "checkmark").foregroundStyle(.white).bold() }
-                                    }
-                            }
-                            .frame(width: 40, height: 44).contentShape(Rectangle())
-                            .buttonStyle(.plain).accessibilityLabel(
-                                "颜色 \(1 + (CourseColors.palette.firstIndex(of: tint) ?? 0))"
-                            )
-                            .accessibilityAddTraits(color == tint ? .isSelected : [])
-                        }
-                    }.padding(.vertical, 4)
+                Button {
+                    choosingColor = true
+                } label: {
+                    HStack {
+                        Label("课程配色", systemImage: "paintpalette")
+                        Spacer()
+                        Circle().fill(Color(rgb: color)).frame(width: 22, height: 22)
+                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.16)))
+                        Text(CourseColors.name(color)).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right").font(.caption.weight(.medium)).foregroundStyle(.tertiary)
+                    }.contentShape(Rectangle()).frame(minHeight: 38)
                 }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("course.tint")
+                .accessibilityLabel("课程配色")
+                .accessibilityValue(CourseColors.name(color))
             }
             if entry?.colors[c.identity] != nil {
                 Button("恢复默认配色", systemImage: "arrow.counterclockwise") {
@@ -179,6 +179,19 @@ struct CourseDetail: View {
             }
         } message: {
             Text("关联待办将保留，并解除与这门课程的关联。")
+        }
+        .sheet(isPresented: $choosingColor) {
+            NavigationStack {
+                CourseTint(meeting: meeting, color: color, suggested: suggested) { tint in
+                    guard let current = model.notebook?.books[agenda.term.id],
+                        (current.term.courses + current.additions).contains(where: { $0.identity == c.identity })
+                    else { return false }
+                    return model.change { $0.books[agenda.term.id]?.colors[c.identity] = tint }
+                }
+            }.modalSize(width: 470, height: 580)
+                #if os(iOS)
+            .presentationDetents([.height(580), .large])
+                #endif
         }
         .sheet(isPresented: $editing) {
             NavigationStack {
