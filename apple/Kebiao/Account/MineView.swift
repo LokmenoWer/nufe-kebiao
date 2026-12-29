@@ -170,10 +170,10 @@ struct MineView: View {
             }
             Section {
                 NavigationLink {
-                    PrivacyInfo()
+                    PrivacyInfo(allowActions: true)
                 } label: {
                     Label("使用说明与隐私", systemImage: "hand.raised")
-                }
+                }.accessibilityIdentifier("account.info")
                 LabeledContent(
                     "南财课表 · 非官方",
                     value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")

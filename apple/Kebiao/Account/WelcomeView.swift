@@ -153,9 +153,16 @@ struct WelcomeView: View {
 }
 
 struct PrivacyInfo: View {
+    var allowActions = false
+
     var body: some View {
         List {
             Section("关于南财课表") {
+                NavigationLink {
+                    HelpCenter(allowActions: allowActions)
+                } label: {
+                    Label("使用指南与常见问题", systemImage: "questionmark.circle")
+                }.accessibilityIdentifier("help.center")
                 Text("本应用由第三方开发，与南京财经大学无隶属关系。排课、考试、成绩和选课结果以学校教务系统为准。使用前请确认符合学校信息系统使用规定。")
             }
             Section("学校直连") {
@@ -169,6 +176,7 @@ struct PrivacyInfo: View {
                 Text("课表与会话保存在本机加密文件中。通知、实时活动和桌面小组件可能在锁屏或共享屏幕上显示课程、时间及地点，可在设置中关闭。")
                 Text("提醒事项和日历默认关闭。开启后，专用清单会双向同步待办（含备注），专用日历会接收常用学期课程和考试。内容可能随系统账户传到其他设备。暂停或退出时系统记录会保留。")
                 Text("小组件显示待办需另外开启。只共享前八条未完成事项的标题、截止时间和优先级，不共享备注。")
+                Text("选课预览可在本机连接记录中关闭和清除。批次最多预览 7 天，课程和余量最多 24 小时。故障摘要只含来源类型、时间、功能和结果。")
                 Text("名单仅在查看时读取。导出的文件由你保管。退出后本机课表、待办、登录信息、通知和小组件快照会一同清除。")
             }
         }

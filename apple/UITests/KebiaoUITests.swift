@@ -714,6 +714,29 @@ final class KebiaoUITests: XCTestCase {
         XCTAssertTrue(textContaining("中选择此加密备份").waitForExistence(timeout: 6))
     }
 
+    func testUsageGuideRoutesAndPrivacy() throws {
+        launch(["-OfflinePreview", "-Account"])
+        let info = app.buttons["account.info"]
+        for _ in 0..<3 {
+            if info.exists && info.isHittable { break }
+            app.swipeUp()
+        }
+        open(info)
+        open(app.buttons["help.center"])
+        let field = app.searchFields.firstMatch
+        if !field.waitForExistence(timeout: 3) { app.swipeDown() }
+        open(field)
+        field.typeText("500\n")
+        XCTAssertTrue(textContaining("429").waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["help.network"].exists)
+        evidence("help-search")
+        let clear = field.buttons.firstMatch
+        open(clear)
+        field.typeText("Scriptable\n")
+        open(app.buttons["help.alarm"])
+        XCTAssertTrue(app.switches["alerts.lessons"].waitForExistence(timeout: 5))
+    }
+
     func testShortcutGuide() throws {
         launch(["-OfflinePreview", "-Account"])
         let guide = app.buttons["shortcuts.guide"]
@@ -723,7 +746,9 @@ final class KebiaoUITests: XCTestCase {
         XCTAssertTrue(
             textContaining("常用学期").waitForExistence(timeout: 2) || textContaining("试查日期").exists
                 || app.datePickers.firstMatch.exists)
-        XCTAssertTrue(textContaining("前三项").exists)
+        let tasks = textContaining("前三项")
+        if !tasks.exists { app.swipeUp() }
+        XCTAssertTrue(tasks.waitForExistence(timeout: 5))
         evidence("shortcuts-guide")
     }
 
