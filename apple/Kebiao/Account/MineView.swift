@@ -14,6 +14,14 @@ struct MineView: View {
     @State private var error = ""
     @State private var performing = false
 
+    private var isPhonePlatform: Bool {
+        #if os(iOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         Form {
             Section {
@@ -44,14 +52,26 @@ struct MineView: View {
                     }
                     Button("刷新课表", systemImage: "arrow.clockwise") { Task { await model.refresh() } }.disabled(
                         model.loading)
-                    Toggle("自动刷新", isOn: model.setting(\.background))
                 } else if model.demo {
                     Button("连接自己的课表", systemImage: "person.crop.circle.badge.plus") { model.modal = .connect }
                 }
-            } footer: {
-                if model.canSync {
-                    Text("打开应用时检查更新。系统允许后台刷新时也会尝试同步，实际时间由系统决定。")
+                if model.canSync || (isPhonePlatform && book.hasSystemSync) {
+                    Toggle(model.canSync ? "自动刷新" : "后台同步系统安排", isOn: model.setting(\.background, schedule: true))
+                    #if os(iOS)
+                    if let warning = model.backgroundIssue, model.prefs.background {
+                        NoteBox(message: warning, color: .orange)
+                        if let url = URL(string: UIApplication.openSettingsURLString) { Link("打开系统设置", destination: url) }
+                    }
+                    #endif
                 }
+            } footer: {
+                #if os(iOS)
+                if model.canSync || book.hasSystemSync {
+                    Text("开启后，系统允许时会在后台尝试刷新，时间由系统决定。连接的日历和提醒事项在打开应用时都会核对。")
+                }
+                #else
+                if model.canSync { Text("打开应用和返回前台时检查更新。系统日历和提醒事项的同步开关独立管理。") }
+                #endif
             }
 
             if case .web(let credentials) = book.connection {
@@ -81,7 +101,13 @@ struct MineView: View {
                     ReminderSettings()
                 } label: {
                     Label("通知与提醒", systemImage: "bell.badge")
-                }
+                }.accessibilityIdentifier("alerts.settings")
+                if let warning = model.reminderError { NoteBox(message: warning, color: .orange) }
+                NavigationLink {
+                    ShortcutGuide()
+                } label: {
+                    Label("快捷指令与 Siri", systemImage: "square.stack.3d.up")
+                }.accessibilityIdentifier("shortcuts.guide")
                 Picker("外观", selection: model.setting(\.appearance)) {
                     ForEach(["系统", "浅色", "深色"], id: \.self) { Text($0) }
                 }

@@ -233,7 +233,7 @@ struct ScheduleView: View {
     @ViewBuilder private func dayContent(_ now: Date, wide: Bool) -> some View {
         let day = model.selectedDay
         let list = agenda.on(day)
-        let next = day == Campus.day(now) ? agenda.next(after: now) : list.first
+        let next = agenda.focus(on: day, at: now)
         let exams = book.exams.filter { $0.shows(on: day, at: now) }.sorted { $0.start < $1.start }
         VStack(alignment: .leading, spacing: 18) {
             if wide { DayStrip(agenda: agenda, book: book, date: day, now: now, onSelect: select) }
@@ -254,7 +254,12 @@ struct ScheduleView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text([exam.phase(at: now) == .active ? "考试中" : exam.kind, exam.name].joinedNonempty()).font(
                                     .headline)
-                                Text([Campus.interval(exam.start, exam.end), exam.detail].joinedNonempty()).font(
+                                Text(
+                                    [
+                                        Campus.day(exam.start) == Campus.day(exam.end)
+                                            ? Campus.interval(exam.start, exam.end) : exam.timeText, exam.detail,
+                                    ].joinedNonempty()
+                                ).font(
                                     .subheadline)
                             }
                             Spacer()

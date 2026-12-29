@@ -169,6 +169,12 @@ final class SystemPlanner {
 
     func waitForPendingWrites() async { await running?.value }
 
+    func refreshTasks(_ model: AppModel) async {
+        guard model.notebook?.taskList?.list.enabled == true else { return }
+        request(model, areas: [.reminders])
+        await waitForPendingWrites()
+    }
+
     func refresh(_ model: AppModel) async {
         request(model)
         await running?.value

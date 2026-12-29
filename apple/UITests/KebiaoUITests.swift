@@ -338,6 +338,19 @@ final class KebiaoUITests: XCTestCase {
         open(item)
     }
 
+    func testShortcutGuide() throws {
+        launch(["-OfflinePreview", "-Account"])
+        let guide = app.buttons["shortcuts.guide"]
+        XCTAssertTrue(guide.waitForExistence(timeout: 5))
+        if !guide.isHittable { app.swipeUp() }
+        open(guide)
+        XCTAssertTrue(
+            textContaining("常用学期").waitForExistence(timeout: 2) || textContaining("试查日期").exists
+                || app.datePickers.firstMatch.exists)
+        XCTAssertTrue(textContaining("前三项").exists)
+        evidence("shortcuts-guide")
+    }
+
     func testServiceGradeDetailsAndTrend() throws {
         try enterDemoService()
         studyItem("成绩中心")
@@ -469,6 +482,42 @@ final class KebiaoUITests: XCTestCase {
         open(app.buttons["确认取消计划"])
         app.swipeDown()
         XCTAssertTrue(textContaining("已取消").waitForExistence(timeout: 8))
+    }
+
+    func testSemesterCalendarAndSchoolTasks() throws {
+        try enterDemoService()
+        open(textContaining("学期总览"))
+        XCTAssertTrue(textContaining("移动教务课次与调课记录").waitForExistence(timeout: 6))
+        open(app.buttons["校历"])
+        XCTAssertTrue(textContaining("教学实践周").waitForExistence(timeout: 6))
+        evidence("campus-calendar")
+        open(app.buttons["教务待办"])
+        XCTAssertTrue(textContaining("总结性评教").waitForExistence(timeout: 6))
+        open(app.buttons["添加待办"])
+        XCTAssertTrue(app.textFields["task.title"].waitForExistence(timeout: 6))
+        XCTAssertEqual(app.textFields["task.title"].value as? String, "总结性评教")
+        open(app.buttons["取消"])
+        open(app.buttons["课程"])
+        XCTAssertTrue(textContaining("移动教务课次与调课记录").waitForExistence(timeout: 5))
+    }
+
+    func testLiveLessonStartAndStop() throws {
+        #if targetEnvironment(simulator)
+        try XCTSkipUnless(Bundle(for: Self.self).bundleIdentifier == "wiki.nufe.kebiao.qa.uitests")
+        launch(["-OfflinePreview", "-LiveFixture"])
+        let start = app.buttons["在锁屏显示下课倒计时"]
+        if !start.waitForExistence(timeout: 3) || !start.isHittable { app.swipeUp() }
+        open(start)
+        let stop = app.buttons["结束实时活动"]
+        if !stop.waitForExistence(timeout: 5) {
+            evidence("activity-start-issue")
+            XCTFail("模拟器没有返回活动状态")
+            return
+        }
+        evidence("live-lesson")
+        open(stop)
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        #endif
     }
 
     func testServiceClassTable() throws {

@@ -57,7 +57,7 @@ struct CourseSearch: View {
     @State private var upcomingOnly = false
     var body: some View {
         let results = agenda.meetings.filter { item in
-            if upcomingOnly && (item.end ?? item.day) < .now { return false }
+            if upcomingOnly && item.phase(at: .now) == .finished { return false }
             let c = item.course
             let notes = model.notebook?.current.notes[c.identity] ?? ""
             return text.trimmed.isEmpty
@@ -99,10 +99,27 @@ struct SemesterView: View {
     @State private var issue = ""
     @State private var page = 0
     @State private var busy = false
-    @State private var mobileCourses: [JSON] = []
+    private struct ToDo: Identifiable {
+        let id = UUID()
+        let name: String
+        let count: String
+    }
+    @State private var revision = UUID()
+    @State private var loaded: AcademicRequest?
+    @State private var data: JSON?
+    @State private var adding: ToDo?
+    private var request: AcademicRequest {
+        switch page {
+        case 0: .courses(book.selectedID)
+        case 1: .calendar(book.selectedID)
+        default: .todos
+        }
+    }
+    private var result: JSON { loaded == request ? data ?? .null : .null }
+    private var mobileCourses: [JSON] { result["courses"].list }
+    private var events: [JSON] { result["events"].list }
+    private var todos: [JSON] { result["todos"].list }
     private var unarranged: [JSON] { mobileCourses.filter { $0["unpublished"].yes || $0["meetings"].list.isEmpty } }
-    @State private var events: [JSON] = []
-    @State private var todos: [JSON] = []
 
     var body: some View {
         let term = book.current.term
@@ -123,6 +140,14 @@ struct SemesterView: View {
                 }
                 LabeledContent("第 1 周周一", value: Campus.ymd(term.firstMonday))
                 LabeledContent("课表范围", value: book.current.term.range != nil ? "订阅覆盖的两周" : "共 \(term.weeks) 周")
+                if !book.current.history(at: .now).isEmpty {
+                    NavigationLink {
+                        ChangesView(book: book)
+                    } label: {
+                        LabeledContent(
+                            "排课变动", value: book.current.changes.isEmpty ? "最近 7 天" : "\(book.current.changes.count) 条未读")
+                    }
+                }
                 if model.loading { ProgressView() }
                 if book.selectedID != book.primaryID {
                     NoteBox(message: "正在查看其他学期。提醒和小组件仍使用 \(book.primary.term.name)。")
@@ -135,7 +160,18 @@ struct SemesterView: View {
                 if book.supports(.todos) { Text("教务待办").tag(2) }
             }.pickerStyle(.segmented)
             if busy { ProgressView() }
-            if !issue.isEmpty { NoteBox(message: issue, color: .orange) }
+            if !issue.isEmpty {
+                Section {
+                    NoteBox(message: issue, color: .orange)
+                    Button("重试本页", systemImage: "arrow.clockwise") { Task { await fetch(force: true) } }.disabled(busy)
+                }
+            }
+            if result["stale"].yes {
+                NoteBox(message: "本页为服务缓存，请刷新核对最新信息。", color: .orange)
+            }
+            if let item = model.cached(request), loaded == request {
+                Text("本页教务信息更新于 " + Campus.stamp(item.sourceDate)).font(.footnote).foregroundStyle(.secondary)
+            }
             switch page {
             case 0:
                 if !mobileCourses.isEmpty {
@@ -146,6 +182,9 @@ struct SemesterView: View {
                     }
                 }
                 Section("\(groups.count) 门课程 · \(agenda.meetings.count) 次安排") {
+                    if groups.isEmpty {
+                        Text(book.kind == .manual ? "本学期尚未添加课程。" : "个人课表暂无已排课次。").foregroundStyle(.secondary)
+                    }
                     ForEach(keys, id: \.self) { key in
                         if let list = groups[key], let first = list.first {
                             DisclosureGroup {
@@ -188,11 +227,39 @@ struct SemesterView: View {
                     }
                 }
             case 1:
+                if let start = Campus.date(result["start"].text), let end = Campus.date(result["end"].text) {
+                    Section("学校校历") {
+                        LabeledContent("学期起止", value: Campus.ymd(start) + " – " + Campus.ymd(end))
+                        if let weeks = result["weeks"].int { LabeledContent("校历周数", value: "\(weeks) 周") }
+                        if result["sunday_first"].yes {
+                            Text("学校校历从周日开始，课表按周一到周日排列。").font(.footnote).foregroundStyle(.secondary)
+                        }
+                        if events.isEmpty { Text("本次未返回节假日或校历事件。").foregroundStyle(.secondary) }
+                    }
+                }
                 if !events.isEmpty {
                     Section("校历事件") {
                         ForEach(Array(events.enumerated()), id: \.offset) { _, item in
-                            LabeledContent(
-                                item["name"].text, value: [item["start"].text, item["end"].text].joinedNonempty(" – "))
+                            let start = Campus.date(item["start"].text)
+                            let end = Campus.date(item["end"].text)
+                            let range = book.current.termBounds
+                            let anchor = max(start ?? .distantPast, range.lowerBound)
+                            let canShow = start != nil && anchor <= range.upperBound && (end ?? anchor) >= anchor
+                            Button {
+                                if canShow { show(anchor) }
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(item["name"].text).font(.headline)
+                                        Text(
+                                            [item["start"].text, start == end ? "" : item["end"].text].joinedNonempty(" – ")
+                                        )
+                                        .font(.footnote).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if canShow { Image(systemName: "calendar").foregroundStyle(Color.brand) }
+                                }.interactiveArea()
+                            }.buttonStyle(.plain).disabled(!canShow)
                         }
                     }
                 }
@@ -217,35 +284,72 @@ struct SemesterView: View {
                     }
                 }
             default:
-                Section("待办事项需前往学校官网办理") {
-                    if !busy && todos.isEmpty { Text("暂无教务待办").foregroundStyle(.secondary) }
+                Section {
+                    if !busy && todos.isEmpty && issue.isEmpty && result["todos"].isArray {
+                        Text("暂无教务待办").foregroundStyle(.secondary)
+                    }
                     ForEach(Array(todos.enumerated()), id: \.offset) { _, item in
-                        LabeledContent(item["name"].text, value: item["count"].text)
+                        let name = item["name"].text.or("教务事项")
+                        let count = item["count"].text
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(name).font(.headline)
+                                if !count.isEmpty { Text("待处理 \(count) 项").font(.footnote).foregroundStyle(.secondary) }
+                            }
+                            Spacer()
+                            Button("添加待办") { adding = ToDo(name: name, count: count) }.buttonStyle(.borderless)
+                        }
                     }
                     Link("打开教务系统", destination: School.sso)
+                } footer: {
+                    Text("这里显示学校账号的待办。可添加到个人待办提醒自己，办结仍需到学校教务系统。")
                 }
             }
         }
         .modifier(SheetTitle(title: "学期总览"))
-        .task(id: "\(book.selectedID)-\(page)") {
-            guard book.supports(.courses(term.id)) else { return }
-            issue = ""
-            busy = true
-            defer { if !Task.isCancelled { busy = false } }
-            do {
-                switch page {
-                case 0:
-                    mobileCourses = model.cached(.courses(term.id))?.value["courses"].list ?? []
-                    let data = try await model.academic(.courses(term.id))
-                    mobileCourses = data["courses"].list
-                case 1:
-                    events = model.cached(.calendar(term.id))?.value["events"].list ?? []
-                    events = try await model.academic(.calendar(term.id))["events"].list
-                default:
-                    todos = []
-                    todos = try await model.academic(.todos)["todos"].list
+        .task(id: "\(book.selectedID)-\(page)") { await fetch(force: false) }
+        .refreshable { await fetch(force: true) }
+        .toolbar {
+            if book.supports(request) {
+                ToolbarItem(placement: .automatic) {
+                    Button("刷新本页", systemImage: "arrow.clockwise") { Task { await fetch(force: true) } }
+                        .disabled(busy || model.loading)
                 }
-            } catch { if !Task.isCancelled { issue = error.localizedDescription } }
+            }
+        }
+        .sheet(item: $adding) { action in
+            NavigationStack {
+                TaskEditor(
+                    value: nil, suggestedTitle: action.name,
+                    suggestedNote: "在学校教务系统办理" + (action.count.isEmpty ? "" : "，共 \(action.count) 项"))
+            }.modalSize()
+        }
+    }
+
+    private func show(_ day: Date) {
+        model.tab = .schedule
+        model.selectedDay = day
+        model.mode = .day
+        dismiss()
+    }
+
+    private func fetch(force: Bool) async {
+        let token = UUID(), term = book.selectedID
+        let key = request
+        revision = token
+        busy = false
+        issue = ""
+        if loaded != key { data = model.cached(key)?.value; loaded = key }
+        guard book.supports(key) else { return }
+        busy = true
+        defer { if token == revision { busy = false } }
+        do {
+            let value = try await model.academic(key, force: force)
+            guard revision == token, !Task.isCancelled, term == model.notebook?.selectedID else { return }
+            data = value
+        } catch {
+            guard revision == token, !Task.isCancelled else { return }
+            issue = error.localizedDescription + (data == nil ? "" : " 正在显示上次记录。")
         }
     }
 
@@ -260,31 +364,71 @@ struct SemesterView: View {
 
 struct ChangesView: View {
     @Environment(AppModel.self) var model
-    @Environment(\.dismiss) var dismiss
     var book: Notebook
+    @State private var unread = false
+
     var body: some View {
+        let current = model.notebook?.current ?? book.current
+        let pending = Set(current.changes.map(\.id))
+        let items = current.history(at: .now).filter { !unread || pending.contains($0.id) }
         List {
-            ForEach(book.current.changes) { item in
-                Button {
-                    model.selectedDay = book.current.term.closestDay(to: item.day)
-                    model.mode = .day
-                    dismiss()
-                } label: {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text([item.kind, item.name].joinedNonempty()).font(.headline)
-                        Text(item.detail).font(.callout).foregroundStyle(.secondary)
-                    }.interactiveArea()
-                }.buttonStyle(.plain)
+            Section {
+                Toggle("只看未读（\(pending.count)）", isOn: $unread)
+                if !pending.isEmpty { Button("全部标为已读") { model.change { $0.current.markRead() } } }
+            } footer: {
+                Text("保留最近 7 天的变动。已被后续调整替代的记录自动归入历史。")
             }
-            Button("标为已读") {
-                model.change { $0.current.changes.removeAll() }
-                dismiss()
+            if items.isEmpty {
+                ContentUnavailableView(unread ? "变动都看过了" : "最近没有变动", systemImage: "calendar.badge.checkmark")
+            }
+            ForEach(items) { entry in
+                let item = entry.change
+                let isUnread = pending.contains(entry.id)
+                Section {
+                    HStack {
+                        if isUnread { Circle().fill(Color.brand).frame(width: 8, height: 8).accessibilityLabel("未读") }
+                        Text([item.kind, item.name].joinedNonempty()).font(.headline)
+                        Spacer()
+                        if isUnread {
+                            Button("已读") { model.change { $0.current.markRead(entry.id) } }.buttonStyle(.borderless)
+                        }
+                    }
+                    if !item.before.isEmpty {
+                        line(item, day: item.original?.day ?? item.day, label: "原安排", text: item.before)
+                    }
+                    if !item.after.isEmpty {
+                        line(item, day: item.destination?.day ?? item.day, label: "新安排", text: item.after)
+                    }
+                } footer: {
+                    Text("记录于 " + Campus.stamp(entry.recorded))
+                }
             }
         }.modifier(SheetTitle(title: "排课变动"))
+    }
+
+    private func line(_ item: ScheduleChange, day: Date, label: String, text: String) -> some View {
+        Button {
+            guard let term = model.notebook?.current.term, term.closestDay(to: day) == Campus.day(day) else { return }
+            guard model.change({ $0.current.markRead(item.id) }) else { return }
+            model.selectedDay = day
+            model.mode = .day
+            model.tab = .schedule
+            model.modal = nil
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(label).font(.caption).foregroundStyle(.secondary)
+                    Text(text).font(.body).multilineTextAlignment(.leading)
+                }
+                Spacer()
+                Image(systemName: "calendar").foregroundStyle(Color.brand)
+            }.interactiveArea()
+        }.buttonStyle(.plain).disabled(!book.current.termBounds.contains(Campus.day(day)))
     }
 }
 
 private struct MobileSemesterView: View {
+    @Environment(AppModel.self) private var model
     let semester: Semester
     let courses: [JSON]
     @State private var query = ""
@@ -296,6 +440,9 @@ private struct MobileSemesterView: View {
             let matching = courses.filter { row in
                 let hit =
                     row.contains(query, keys: ["name", "code", "course_type"])
+                    || row["meetings"].list.contains {
+                        $0.contains(query, keys: ["date", "original_date", "teacher", "room"])
+                    }
                     || row["teachers"].strings.contains { $0.localizedCaseInsensitiveContains(query.trimmed) }
                 return hit && (!changesOnly || row["meetings"].list.contains { !$0["original_date"].text.isEmpty })
             }
@@ -320,6 +467,16 @@ private struct MobileSemesterView: View {
                                 ).font(.subheadline.weight(.medium))
                                 Text([item["room"].text, item["teacher"].text].joinedNonempty())
                                     .font(.footnote).foregroundStyle(.secondary)
+                                if let date = Campus.date(item["date"].text),
+                                    model.notebook?.current.termBounds.contains(date) == true
+                                {
+                                    Button("查看当天课表", systemImage: "calendar") {
+                                        model.selectedDay = date
+                                        model.mode = .day
+                                        model.tab = .schedule
+                                        model.modal = nil
+                                    }.buttonStyle(.borderless)
+                                }
                                 if !item["original_date"].text.isEmpty {
                                     Label("原定 " + item["original_date"].text, systemImage: "arrow.left.arrow.right")
                                         .font(.footnote).foregroundStyle(.orange)
@@ -335,6 +492,6 @@ private struct MobileSemesterView: View {
                     }
                 }
             }
-        }.navigationTitle("移动教务课次").compactTitle().searchable(text: $query, prompt: "课程、代码或教师")
+        }.navigationTitle("移动教务课次").compactTitle().searchable(text: $query, prompt: "课程、代码、教师、地点或日期")
     }
 }

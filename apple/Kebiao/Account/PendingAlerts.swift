@@ -30,6 +30,10 @@ struct PendingAlerts: View {
                 if let issue = model.reminderError { NoteBox(message: issue, color: .orange) }
                 if !model.allowsSystemWrites { NoteBox(message: "隔离预览不安排系统通知。") }
                 LabeledContent("本机通知", value: "\(active.count) / 60")
+                if model.reminderOverflow > 0 {
+                    Text("另有 \(model.reminderOverflow) 条较晚的提醒等待补排。打开应用或刷新后，会按时间补入空位。").font(.footnote).foregroundStyle(
+                        .secondary)
+                }
                 if !active.isEmpty, let last = active.last {
                     LabeledContent("最后一条", value: Campus.stamp(last.at))
                 }
@@ -40,11 +44,15 @@ struct PendingAlerts: View {
             if !system.isEmpty {
                 Section("系统提醒事项") {
                     ForEach(system) { task in
-                        Label {
-                            LabeledContent(task.title, value: Campus.stamp(task.due))
-                        } icon: {
-                            Image(systemName: "checklist").foregroundStyle(.teal)
-                        }
+                        Button {
+                            model.open(task.url)
+                        } label: {
+                            Label {
+                                LabeledContent(task.title, value: Campus.stamp(task.due))
+                            } icon: {
+                                Image(systemName: "checklist").foregroundStyle(.teal)
+                            }
+                        }.buttonStyle(.plain)
                     }
                 }
             }
@@ -55,18 +63,34 @@ struct PendingAlerts: View {
             ForEach(days.keys.sorted(), id: \.self) { day in
                 Section(Campus.ymd(day) + " " + Campus.weekdayText(day)) {
                     ForEach(days[day] ?? []) { event in
-                        HStack(alignment: .firstTextBaseline, spacing: 12) {
-                            Text(Campus.clock(event.at)).font(.callout.monospacedDigit().weight(.medium))
-                                .foregroundStyle(Color.brand)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(event.title).font(.body.weight(.medium))
-                                if !event.body.isEmpty { Text(event.body).font(.footnote).foregroundStyle(.secondary) }
-                            }
-                        }
+                        alertRow(event)
                     }
                 }
             }
         }.refreshable { await refresh() }.privacySensitive()
+    }
+
+    private func alertRow(_ event: ReminderPlan) -> some View {
+        Button {
+            open(event)
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(Campus.clock(event.at)).font(.callout.monospacedDigit().weight(.medium))
+                    .foregroundStyle(Color.brand)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(event.title).font(.body.weight(.medium))
+                    if !event.body.isEmpty { Text(event.body).font(.footnote).foregroundStyle(.secondary) }
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 3).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private func open(_ item: ReminderPlan) {
+        if let id = item.taskID, let task = model.notebook?.assignments.first(where: { $0.id == id }) {
+            model.open(task.url)
+        } else if let url = URL(string: "nufetimetable://\(item.target)?date=\(Campus.ymd(item.day))") {
+            model.open(url)
+        }
     }
 
     private func refresh() async {

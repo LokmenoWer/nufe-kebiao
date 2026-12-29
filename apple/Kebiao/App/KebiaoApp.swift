@@ -33,8 +33,8 @@ struct KebiaoApp: App {
         .defaultSize(width: 1160, height: 800)
         .commands { ScheduleCommands(model: model) }
         MenuBarExtra("南财课表", systemImage: "calendar", isInserted: $showMenuBar) {
-            MenuSchedule().environment(model)
-        }
+            MenuSchedule().environment(model).preferredColorScheme(model.prefs.scheme)
+        }.menuBarExtraStyle(.window)
         #endif
     }
 }
@@ -67,7 +67,7 @@ private struct AppWindow: View {
                     }
                 }
                 #if os(iOS)
-                if next == .background { BackgroundRefresh.schedule(model) }
+                if next == .background || next == .active { BackgroundRefresh.schedule(model) }
                 #endif
             }
     }
@@ -79,23 +79,45 @@ private struct ScheduleCommands: Commands {
     let model: AppModel
     var body: some Commands {
         CommandMenu("课表") {
-            Button("回到今天") { model.open(URL(string: "nufetimetable://day")!) }
-                .keyboardShortcut("t", modifiers: .command)
-            Button("本周课表") {
-                model.open(URL(string: "nufetimetable://day")!); model.mode = .week
-            }
-            .keyboardShortcut("2", modifiers: .command)
-            Divider()
-            Button("查找课程") { model.modal = .search }.keyboardShortcut("f", modifiers: .command)
-            Button("新建课程") { model.modal = .course(nil) }.keyboardShortcut("n", modifiers: .command)
-                .disabled(model.notebook == nil || model.notebook?.current.term.range != nil)
-            Button("新建待办") { model.modal = .assignment(nil) }
-                .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(model.notebook == nil)
-            Button("待办事项") { model.modal = .tasks }
-                .keyboardShortcut("3", modifiers: .command).disabled(model.notebook == nil)
-            Button("刷新课表") { Task { await model.refresh() } }.keyboardShortcut("r", modifiers: .command)
-                .disabled(!model.canRefreshSchedule || model.loading)
+            Group {
+                Button("回到今天") { model.open(URL(string: "nufetimetable://day")!) }
+                    .keyboardShortcut("t", modifiers: .command)
+                Button("本周课表") {
+                    model.open(URL(string: "nufetimetable://day")!); model.mode = .week
+                }
+                .keyboardShortcut("2", modifiers: .command)
+                Divider()
+                Button("上一天") { move(-1) }.keyboardShortcut(.leftArrow, modifiers: [.command, .option]).disabled(
+                    !canMove(-1))
+                Button("下一天") { move(1) }.keyboardShortcut(.rightArrow, modifiers: [.command, .option]).disabled(
+                    !canMove(1))
+                Button("上一周") { move(-7) }.keyboardShortcut(.upArrow, modifiers: [.command, .option]).disabled(!canMove(-7))
+                Button("下一周") { move(7) }.keyboardShortcut(.downArrow, modifiers: [.command, .option]).disabled(!canMove(7))
+                Divider()
+                Button("查找课程") { model.modal = .search }.keyboardShortcut("f", modifiers: .command)
+                Button("新建课程") { model.modal = .course(nil) }.keyboardShortcut("n", modifiers: .command)
+                    .disabled(model.notebook == nil || model.notebook?.current.term.range != nil)
+                Button("新建待办") { model.modal = .assignment(nil) }
+                    .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(model.notebook == nil)
+                Button("待办事项") { model.modal = .tasks }
+                    .keyboardShortcut("3", modifiers: .command).disabled(model.notebook == nil)
+                Button("考试安排") { model.modal = .exams }.keyboardShortcut("4", modifiers: .command)
+                Button("查看课表变动") { model.modal = .changes }.keyboardShortcut("5", modifiers: .command)
+                Button("学期总览") { model.modal = .semester }.keyboardShortcut("6", modifiers: .command)
+                Button("分享周课表") { model.modal = .shareWeek }.keyboardShortcut("s", modifiers: [.command, .shift])
+                Button("刷新课表") { Task { await model.refresh() } }.keyboardShortcut("r", modifiers: .command)
+                    .disabled(!model.canRefreshSchedule || model.loading)
+            }.disabled(model.notebook == nil || model.modal != nil)
         }
+    }
+    private func canMove(_ days: Int) -> Bool {
+        guard let bounds = model.notebook?.current.termBounds else { return false }
+        return bounds.contains(Campus.adding(days, to: model.selectedDay))
+    }
+    private func move(_ days: Int) {
+        guard canMove(days) else { return }
+        model.tab = .schedule
+        model.selectedDay = Campus.adding(days, to: model.selectedDay)
     }
 }
 #endif
@@ -105,12 +127,20 @@ enum BackgroundRefresh {
     static let identifier = (Bundle.main.bundleIdentifier ?? "wiki.nufe.kebiao.apple") + ".refresh"
 
     @MainActor static func schedule(_ model: AppModel) {
+        model.backgroundIssue = nil
+        guard model.allowsSystemWrites else { return }
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
         guard model.prefs.background, (model.canSync && !model.requiresLogin) || model.notebook?.hasSystemSync == true
         else { return }
         let request = BGAppRefreshTaskRequest(identifier: identifier)
         request.earliestBeginDate = Date(timeIntervalSinceNow: 30 * 60)
-        try? BGTaskScheduler.shared.submit(request)
+        guard UIApplication.shared.backgroundRefreshStatus == .available else {
+            model.backgroundIssue = "系统后台刷新不可用。打开应用仍会检查更新，请检查低电量模式和「设置 → 通用 → 后台 App 刷新」。"
+            return
+        }
+        do { try BGTaskScheduler.shared.submit(request) } catch {
+            model.backgroundIssue = "系统暂未接受后台刷新请求。打开应用可手动刷新，稍后将重试。"
+        }
     }
 
     @MainActor static func perform(_ model: AppModel) async {
@@ -118,60 +148,6 @@ enum BackgroundRefresh {
         schedule(model)
         await model.refreshIfNeeded(background: true)
         await model.finishBackgroundUpdate()
-    }
-}
-#else
-private struct MenuSchedule: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        if let book = model.notebook {
-            let now = Date()
-            let agenda = book.primary.agenda
-            Text("\(Campus.short(now)) \(Campus.weekdayText(now))  ·  \(agenda.term.label(for: now))")
-            Divider()
-            let upcoming = agenda.meetings.filter { ($0.end ?? .distantPast) > now }.prefix(5)
-            if upcoming.isEmpty { Text("暂无后续安排") }
-            ForEach(upcoming) { item in
-                Button([Campus.relative(item.day), item.course.clock, item.course.name, item.course.room].joinedNonempty())
-                {
-                    showMain()
-                    model.open(URL(string: "nufetimetable://day?date=\(Campus.ymd(item.day))")!)
-                }
-            }
-            if let exam = book.exams.pending(at: now).first {
-                Divider()
-                Button(
-                    ["考试", Campus.relative(exam.start), Campus.clock(exam.start), exam.name, exam.room].joinedNonempty()
-                ) {
-                    showMain()
-                    model.modal = .exams
-                }
-            }
-            Divider()
-            let tasks = book.assignments.pendingTasks()
-            Button("待办事项 · \(tasks.count)") {
-                showMain(); model.modal = .tasks
-            }
-            ForEach(tasks.prefix(3)) { task in
-                Button([task.dueText(at: now), task.title].joinedNonempty()) {
-                    showMain()
-                    model.open(task.url)
-                }
-            }
-            Button("新建待办") {
-                showMain(); model.modal = .assignment(nil)
-            }
-            Divider()
-        }
-        Button("打开南财课表") { showMain() }
-        Button("退出") { NSApp.terminate(nil) }.keyboardShortcut("q")
-    }
-
-    private func showMain() {
-        openWindow(id: "main")
-        NSApp.activate(ignoringOtherApps: true)
     }
 }
 #endif

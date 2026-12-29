@@ -25,7 +25,12 @@ final class ReminderService: NSObject, UNUserNotificationCenterDelegate {
         if !granted { throw CampusError.invalid("通知权限未开启，请在系统设置中允许南财课表发送通知。") }
     }
 
-    func schedule(_ reminders: [ReminderPlan]) async throws -> Int {
+    func allowed() async -> Bool {
+        let status = await center.notificationSettings().authorizationStatus
+        return status == .authorized || status == .provisional
+    }
+
+    func schedule(_ reminders: [ReminderPlan], needsPermission: Bool) async throws -> Int {
         generation += 1
         let revision = generation
         let pending = await center.pendingNotificationRequests()
@@ -36,11 +41,13 @@ final class ReminderService: NSObject, UNUserNotificationCenterDelegate {
                 .map { ($0.identifier, $0.content) }, uniquingKeysWith: { first, _ in first })
         let active = Set(reminders.map(\.id))
         center.removePendingNotificationRequests(withIdentifiers: current.keys.filter { !active.contains($0) })
-        if !reminders.isEmpty {
-            let status = await center.notificationSettings().authorizationStatus
-            guard status == .authorized || status == .provisional else {
-                if status == .denied { throw CampusError.invalid("通知权限已关闭。") }
-                return 0
+        if needsPermission || !reminders.isEmpty {
+            let granted = await allowed()
+            guard revision == generation else { throw CancellationError() }
+            try Task.checkCancellation()
+            if !granted {
+                center.removePendingNotificationRequests(withIdentifiers: Array(current.keys))
+                throw CampusError.invalid("本机提醒未开启。请在「通知与提醒」中允许系统通知。")
             }
         }
         for event in reminders {
@@ -70,7 +77,10 @@ final class ReminderService: NSObject, UNUserNotificationCenterDelegate {
                 throw CancellationError()
             }
         }
-        return reminders.count
+        guard !reminders.isEmpty else { return 0 }
+        let queued = await self.pending()
+        guard revision == generation else { throw CancellationError() }
+        return queued.filter { active.contains($0.id) }.count
     }
 
     /// 从系统读取真实的通知队列，避免把准备排期但未获权限的条目显示为已安排。
@@ -89,6 +99,8 @@ final class ReminderService: NSObject, UNUserNotificationCenterDelegate {
         }.sorted { ($0.at, $0.id) < ($1.at, $1.id) }
     }
 
+    func hideDelivered() { center.removeAllDeliveredNotifications() }
+
     func clear() {
         generation += 1
         cleared = generation
@@ -96,16 +108,18 @@ final class ReminderService: NSObject, UNUserNotificationCenterDelegate {
         center.removeAllDeliveredNotifications()
     }
 
-    func announce(title: String, body: String, target: String) async {
+    func announce(title: String, body: String, target: String, semester: Int? = nil, privateText: Bool) async throws {
         let revision = generation
-        let settings = await center.notificationSettings()
-        guard cleared <= revision, !Task.isCancelled, settings.authorizationStatus == .authorized else { return }
+        guard await allowed(), cleared <= revision, !Task.isCancelled else { return }
         let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
+        content.title = privateText ? "南财课表" : title
+        content.body = privateText ? "有新的更新，请打开应用查看。" : body
         content.sound = .default
         content.userInfo = ["target": target]
-        try? await center.add(UNNotificationRequest(identifier: "nufe.update.\(target)", content: content, trigger: nil))
+        if let semester { content.userInfo["semester"] = semester }
+        let identifier = "nufe.update.\(target)" + (semester.map { ".\($0)" } ?? "")
+        try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+        if cleared > revision { center.removeDeliveredNotifications(withIdentifiers: [identifier]) }
     }
 
     // 显式在主线程完成通知回调。异步代理的桥接层可能在后台线程调用系统的界面恢复逻辑。
@@ -123,6 +137,7 @@ final class ReminderService: NSObject, UNUserNotificationCenterDelegate {
         let values = response.notification.request.content.userInfo
         let target = values["target"] as? String ?? "day"
         let date = values["date"] as? String ?? ""
+        let semester = values["semester"] as? Int
         let task = (values["task"] as? String).flatMap(UUID.init(uuidString:))
         let time = values["due"] as? Double
         let action = response.actionIdentifier
@@ -133,7 +148,7 @@ final class ReminderService: NSObject, UNUserNotificationCenterDelegate {
                 return
             }
             guard action == UNNotificationDefaultActionIdentifier else { return }
-            let suffix = task.map { "&task=\($0.uuidString)" } ?? ""
+            let suffix = (task.map { "&task=\($0.uuidString)" } ?? "") + (semester.map { "&semester=\($0)" } ?? "")
             guard let url = URL(string: "nufetimetable://\(target)?date=\(date)\(suffix)") else { return }
             self.onOpen?(url)
         }

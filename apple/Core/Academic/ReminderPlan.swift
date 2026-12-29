@@ -21,10 +21,11 @@ struct ReminderPlan: Sendable, Identifiable, Equatable {
     let target: String
     var taskID: UUID?
 
+    static let capacity = 60
     static let prefix = "nufe.scheduled."
     static func build(
         now: Date, agenda: Agenda, exams: [Exam], tasks: [Assignment], preferences p: Reminders,
-        limit: Int = 60
+        limit: Int = Self.capacity
     ) -> [Self] {
         var events: [Self] = []
         var ids = Set<String>()

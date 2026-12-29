@@ -176,7 +176,10 @@ struct Agenda: Sendable {
         }
         meetings = rows.sorted { a, b in
             if a.day != b.day { return a.day < b.day }
-            if let m = a.course.startMinute, let n = b.course.startMinute, m != n { return m < n }
+            // 缺钟点时只用节次作为排序线索，不给提醒或小组件虚构上课时间。
+            let m = a.course.startMinute ?? (420 + a.course.startUnit * 60)
+            let n = b.course.startMinute ?? (420 + b.course.startUnit * 60)
+            if m != n { return m < n }
             if a.course.startUnit != b.course.startUnit { return a.course.startUnit < b.course.startUnit }
             return a.course.name < b.course.name
         }
@@ -189,6 +192,16 @@ struct Agenda: Sendable {
         let today = Campus.day(date)
         return meetings.first { $0.day >= today && $0.hasTime && ($0.end ?? .distantPast) > date }
     }
+    func focus(on day: Date, at now: Date) -> Meeting? {
+        let today = Campus.day(now)
+        let local = on(day)
+        guard Campus.day(day) == today else { return local.first }
+        if let current = local.first(where: { $0.isCurrent(now) }) { return current }
+        if let later = local.first(where: { $0.hasTime && ($0.start ?? .distantPast) > now }) { return later }
+        if let untimed = local.first(where: { !$0.hasTime }) { return untimed }
+        return next(after: now)
+    }
+
     func conflicts(with row: Meeting) -> [Meeting] { on(row.day).filter(row.overlaps) }
     var names: [String] { colors.keys.sorted() }
 }

@@ -2,6 +2,7 @@
 import SwiftUI
 import WidgetKit
 import ActivityKit
+import AppIntents
 
 struct LessonLiveActivity: Widget {
     var body: some WidgetConfiguration {
@@ -10,17 +11,20 @@ struct LessonLiveActivity: Widget {
             HStack(spacing: 16) {
                 RoundedRectangle(cornerRadius: 3).fill(Color(rgb: row.color)).frame(width: 5)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(row.name).font(.headline)
-                    Text([Campus.interval(row.start, row.end), row.room].joinedNonempty()).font(.subheadline)
+                    Text(row.name).font(.headline).lineLimit(2)
+                    Text([Campus.interval(row.start, row.end), row.room].joinedNonempty()).font(.subheadline).lineLimit(2)
                 }
                 Spacer()
                 ActivityClock(item: row, stale: context.isStale)
+                Button(intent: EndLessonActivity(id: context.activityID)) {
+                    Image(systemName: "xmark").font(.caption.bold()).frame(minWidth: 24, minHeight: 32)
+                }.buttonStyle(.bordered).buttonBorderShape(.circle).accessibilityLabel("结束实时活动")
             }
             .padding()
             .activityBackgroundTint(Color.black.opacity(0.87))
             .activitySystemActionForegroundColor(.white)
             .foregroundStyle(.white)
-            .widgetURL(URL(string: "nufetimetable://day"))
+            .widgetURL(row.lessonURL)
         } dynamicIsland: { context in
             let row = context.state.item
             return DynamicIsland {
@@ -31,7 +35,7 @@ struct LessonLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(spacing: 10) {
                         HStack {
-                            Text(row.room)
+                            Text(row.room.or("地点待定")).lineLimit(1)
                             Spacer()
                             Text(Campus.interval(row.start, row.end))
                         }.font(.subheadline)
@@ -40,7 +44,7 @@ struct LessonLiveActivity: Widget {
                     }
                 }
             } compactLeading: {
-                Image(systemName: "book.closed.fill").foregroundStyle(.mint)
+                Image(systemName: context.isStale ? "checkmark.circle" : "book.closed.fill").foregroundStyle(.mint)
             } compactTrailing: {
                 if context.isStale {
                     Text("已下课").font(.caption2)
@@ -49,9 +53,9 @@ struct LessonLiveActivity: Widget {
                         .monospacedDigit().font(.caption2).frame(maxWidth: 55)
                 }
             } minimal: {
-                Image(systemName: "book.closed.fill").foregroundStyle(.mint)
+                Image(systemName: context.isStale ? "checkmark.circle" : "book.closed.fill").foregroundStyle(.mint)
             }
-            .widgetURL(URL(string: "nufetimetable://day"))
+            .widgetURL(row.lessonURL)
             .keylineTint(.mint)
         }
     }

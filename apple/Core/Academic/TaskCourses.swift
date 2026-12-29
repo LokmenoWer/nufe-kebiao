@@ -23,6 +23,23 @@ extension Notebook {
         updateLinks { link in link.term == term && link.identity == course.identity ? nil : link }
     }
 
+    /// 删除同一课程的一个课次保留稳定标识，最后一次才按整门课清理。
+    @discardableResult
+    mutating func removeOccurrence(_ meeting: Meeting, term: Int) -> Bool {
+        guard term == selectedID, meeting.course.custom,
+            let index = current.additions.firstIndex(where: { $0.id == meeting.course.id })
+        else { return false }
+        let week = current.term.week(meeting.day)
+        let course = current.additions[index]
+        guard course.weekday == Campus.weekday(meeting.day), course.weeks.contains(week) else { return false }
+        if course.weeks.count == 1 {
+            removeCustomCourse(course)
+        } else {
+            current.additions[index].weeks.removeAll { $0 == week }
+        }
+        return true
+    }
+
     mutating func unlinkTasks(from term: Int) {
         updateLinks { $0.term == term ? nil : $0 }
     }

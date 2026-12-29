@@ -41,6 +41,9 @@ final class AppModel {
     var widgetWarning = false
     var scheduledCount = 0
     var reminderError: String?
+    var reminderOverflow = 0
+    var announcementError: String?
+    var backgroundIssue: String?
 
     @ObservationIgnored private let vault = LocalStore()
     @ObservationIgnored let reminders = ReminderService()
@@ -50,6 +53,15 @@ final class AppModel {
         if ProcessInfo.processInfo.arguments.contains("-UITestContainer") { return false }
         #endif
         return !preview
+    }
+    var allowsLiveActivity: Bool {
+        #if DEBUG && os(iOS) && targetEnvironment(simulator)
+        if Bundle.main.bundleIdentifier == "wiki.nufe.kebiao.qa", ProcessInfo.processInfo.arguments.contains("-LiveFixture")
+        {
+            return true
+        }
+        #endif
+        return allowsSystemWrites
     }
     @ObservationIgnored private var planUpdate: Task<Void, Never>?
     @ObservationIgnored private var pendingLink: URL?
@@ -109,6 +121,20 @@ final class AppModel {
                     book.preferences.weekFirst = args.contains("-Week")
                     if args.contains("-Dark") { book.preferences.appearance = "深色" }
                     try install(book)
+                    #if os(iOS) && targetEnvironment(simulator)
+                    if args.contains("-LiveFixture"), allowsLiveActivity {
+                        let now = Date.now, minute = Campus.minute(now)
+                        book.current.additions = [
+                            Course(
+                                name: "实时活动演示课", room: "演示教室", weekday: Campus.weekday(now),
+                                weeks: [book.current.term.week(now)], startUnit: 1, endUnit: 2,
+                                startMinute: max(0, minute - 5),
+                                endMinute: min(1440, minute + 40), custom: true)
+                        ]
+                        try install(book)
+                        modal = agenda?.on(now).first(where: { $0.course.custom }).map(Modal.meeting)
+                    }
+                    #endif
                     if args.contains("-ShareWeek") { modal = .shareWeek }
                     if args.contains("-Study") { tab = .study }
                     if args.contains("-Account") { tab = .account }
@@ -159,16 +185,20 @@ final class AppModel {
         if !restored { pendingLink = url; return }
         guard let book = notebook else { return }
         guard
-            ["day", "week", "tasks", "exams", "changes", "study", "grades", "notices", "program", "selection"].contains(
-                host)
+            ["day", "week", "lesson", "tasks", "exams", "changes", "study", "grades", "notices", "program", "selection"]
+                .contains(
+                    host)
         else { return }
-        if book.primaryID != book.selectedID { selectCached(book.primaryID) }
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        let requested = query?.first { $0.name == "semester" }?.value.flatMap(Int.init)
+        let targetID =
+            host == "changes" ? (requested.flatMap { book.books[$0]?.term.id } ?? book.primaryID) : book.primaryID
+        if book.selectedID != targetID { selectCached(targetID) }
         let date = query?.first { $0.name == "date" }?.value.flatMap(Campus.date)
         let now = Date()
         let upcoming = book.primary.agenda.next(after: now)
         let target = date ?? (host == "week" ? upcoming?.day : nil) ?? now
-        selectedDay = book.primary.term.closestDay(to: target)
+        selectedDay = (book.books[targetID] ?? book.primary).term.closestDay(to: target)
         mode = host == "week" ? .week : .day
         tab = ["study", "grades", "notices", "program", "selection"].contains(host) ? .study : .schedule
         switch host {
@@ -176,6 +206,7 @@ final class AppModel {
         case "notices" where book.supports(.notices): modal = .notices
         case "program" where book.supports(.program): modal = .program
         case "selection" where book.supports(.turns): modal = .selection
+        case "lesson": modal = book.primary.agenda.lesson(from: url).map(Modal.meeting)
         case "exams": modal = .exams
         case "tasks":
             if let id = Assignment.linkID(url), let task = book.assignments.first(where: { $0.id == id }) {
@@ -216,6 +247,16 @@ final class AppModel {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-UITestContainer") { return }
         #endif
+        if book.preferences.reminders.privateText && previous?.preferences.reminders.privateText == false {
+            reminders.hideDelivered()
+        }
+        #if os(iOS)
+        if previous?.preferences.background != book.preferences.background || previous?.hasSystemSync != book.hasSystemSync
+            || previous?.kind != book.kind || previous?.status != book.status
+        {
+            BackgroundRefresh.schedule(self)
+        }
+        #endif
         planner.localChange(self, previous: previous)
         if hasGroup {
             do {
@@ -238,15 +279,30 @@ final class AppModel {
             await LiveLessons.clear(unlessIn: book.primary.agenda)
             guard !Task.isCancelled else { return }
             do {
-                let count = try await reminders.schedule(book.reminderPlan)
+                let all = book.allReminders(at: .now)
+                let next = Array(all.prefix(ReminderPlan.capacity))
+                reminderOverflow = all.count - next.count
+                let count = try await reminders.schedule(next, needsPermission: book.needsNotifications)
                 try Task.checkCancellation()
                 scheduledCount = count
-                reminderError = nil
+                reminderError = count < next.filter({ $0.at > .now }).count ? "部分本机提醒未排入队列，请打开提醒明细重新排期。" : nil
             } catch is CancellationError { return } catch {
                 guard !Task.isCancelled else { return }
                 scheduledCount = 0
-                reminderError = "系统未能更新提醒，请检查通知权限。"
+                reminderError = (error as? CampusError)?.localizedDescription ?? "有提醒未能排入系统，请打开提醒明细重新排期。"
             }
+        }
+    }
+
+    private func announce(title: String, body: String, target: String, semester: Int? = nil) async {
+        guard allowsSystemWrites, let book = notebook else { return }
+        do {
+            try await reminders.announce(
+                title: title, body: body, target: target, semester: semester,
+                privateText: book.preferences.reminders.privateText)
+            if notebook?.id == book.id { announcementError = nil }
+        } catch {
+            if notebook?.id == book.id { announcementError = "上次变动通知发送失败，请检查系统通知设置。" }
         }
     }
 
@@ -297,6 +353,12 @@ final class AppModel {
             restoreError = nil
             scheduledCount = 0
             reminderError = nil
+            reminderOverflow = 0
+            announcementError = nil
+            backgroundIssue = nil
+            #if os(iOS)
+            if allowsSystemWrites { BackgroundRefresh.schedule(self) }
+            #endif
             lastAttempt = .distantPast
         } catch { alert = error.localizedDescription }
     }
@@ -308,13 +370,23 @@ extension AppModel {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-UITestContainer") { return }
         #endif
+        let now = Date.now
+        if book.books.values.contains(where: { $0.hasExpiredChanges(at: now) }) {
+            change { book in
+                for id in Array(book.books.keys) { book.books[id]?.expireChanges(at: now) }
+            }
+        }
         if book.removedTasks?.contains(where: { $0.date <= Campus.adding(-30, to: .now) }) == true {
             change({ $0.keepRemoved([], now: .now) }, schedule: false)
         }
-        if Date().timeIntervalSince(lastPlan) > 300 { updateReminders(book) }
+        if let latest = notebook,
+            Date().timeIntervalSince(lastPlan) > 300 || latest.needsNotifications && Date().timeIntervalSince(lastPlan) > 1
+        {
+            updateReminders(latest)
+        }
         await planner.refresh(self)
         guard notebook?.id == book.id, !Task.isCancelled else { return }
-        guard canSync, !requiresLogin, book.preferences.background, !loading,
+        guard canSync, !requiresLogin, prefs.background, !loading,
             Date().timeIntervalSince(lastAttempt) > 5 * 60
         else { return }
         if Date().timeIntervalSince(book.lastCheck) > 30 * 60 {
@@ -325,11 +397,11 @@ extension AppModel {
         }
     }
 
-    func refresh(manual: Bool = true, semester: Int? = nil) async {
+    func refresh(manual: Bool = true, semester: Int? = nil, primaryOnly: Bool = false) async {
         if manual, semester == nil { await planner.refresh(self) }
         guard let original = notebook, canSync, !loading else { return }
         let ticket = operation
-        let selected = semester ?? (manual ? original.selectedID : original.primaryID)
+        let selected = semester ?? (manual && !primaryOnly ? original.selectedID : original.primaryID)
         let isPrimary = selected == original.primaryID
         let id: Int? = isPrimary ? nil : selected
         let previous = original.books[selected]?.term
@@ -363,6 +435,9 @@ extension AppModel {
             }
             try Task.checkCancellation()
             guard var book = notebook, ticket == operation else { return }
+            if let id, imported.term.id != id {
+                throw CampusError.invalid("服务器返回了其他学期的课表，已保留本机课表。")
+            }
             var changes = try book.merge(imported, primary: isPrimary, now: .now)
             if semester != nil { book.selectedID = imported.term.id }
             book.connection = connection
@@ -378,7 +453,8 @@ extension AppModel {
             }
             syncMessage = status == "error" ? "学校同步暂时失败，正在显示最近一次课表。" : nil
             if !changes.isEmpty && book.preferences.reminders.changes {
-                await reminders.announce(title: "课表有变化", body: "有 \(changes.count) 项安排发生变化，点按查看。", target: "changes")
+                await announce(
+                    title: "课表有变化", body: "有 \(changes.count) 项安排发生变化，点按查看。", target: "changes", semester: imported.term.id)
             }
         } catch is CancellationError { return } catch {
             guard ticket == operation else { return }
@@ -497,7 +573,7 @@ extension AppModel {
                         case .grades: "grades"
                         default: "study"
                         }
-                    await reminders.announce(title: "学业动态", body: text, target: page)
+                    await announce(title: "学业动态", body: text, target: page)
                 }
             } else if book.connection.sessionChanged(connection) {
                 book.connection = connection

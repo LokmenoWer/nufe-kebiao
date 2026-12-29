@@ -15,11 +15,15 @@ struct CourseDetail: View {
     private var linkedCourse: TaskCourse { TaskCourse(c, term: agenda.term.id) }
     @State private var problem = ""
     @State private var confirm = false
+    @State private var removingOne = false
+    @Environment(\.scenePhase) private var phase
+    @State private var changingActivity = false
     @State private var active = false
     private var c: Course { meeting.course }
 
     var body: some View {
-        let color = model.notebook?.current.colors[c.identity] ?? meeting.color
+        let entry = model.notebook?.books[agenda.term.id]
+        let color = entry?.colors[c.identity] ?? c.tint ?? agenda.colors[c.name] ?? meeting.color
         Form {
             Section {
                 VStack(alignment: .leading, spacing: 9) {
@@ -44,6 +48,12 @@ struct CourseDetail: View {
                     NavigationLink("查看同班同学") { ClassmatesView(semester: agenda.term.id, lesson: id) }
                 }
                 let conflicts = agenda.conflicts(with: meeting)
+                if let a = meeting.start, let b = meeting.end {
+                    let exams = (model.notebook?.exams ?? []).filter { $0.start < b && a < $0.end }
+                    if !exams.isEmpty {
+                        NoteBox(message: "与考试重叠 · " + exams.map(\.name).joinedNonempty("、"), color: .orange)
+                    }
+                }
                 if !conflicts.isEmpty {
                     NoteBox(
                         message: "时间冲突 · " + conflicts.map(\.course.name).joinedNonempty("、"),
@@ -52,26 +62,32 @@ struct CourseDetail: View {
             }
             Section("个人记录") {
                 TextField("添加课程备注", text: $note, axis: .vertical).lineLimit(2...5)
-                if note.trimmed != (model.notebook?.current.notes[c.identity] ?? "") {
+                if note.trimmed != (entry?.notes[c.identity] ?? "") {
                     Button("保存备注") { saveNote() }
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(CourseColors.palette, id: \.self) { tint in
                             Button {
-                                model.change { $0.current.colors[c.identity] = tint }
+                                model.change { $0.books[agenda.term.id]?.colors[c.identity] = tint }
                             } label: {
                                 Circle().fill(Color(rgb: tint)).frame(width: 29, height: 29)
                                     .overlay {
                                         if color == tint { Image(systemName: "checkmark").foregroundStyle(.white).bold() }
                                     }
                             }
+                            .frame(width: 40, height: 44).contentShape(Rectangle())
                             .buttonStyle(.plain).accessibilityLabel(
                                 "颜色 \(1 + (CourseColors.palette.firstIndex(of: tint) ?? 0))"
                             )
                             .accessibilityAddTraits(color == tint ? .isSelected : [])
                         }
                     }.padding(.vertical, 4)
+                }
+            }
+            if entry?.colors[c.identity] != nil {
+                Button("恢复默认配色", systemImage: "arrow.counterclockwise") {
+                    model.change { $0.books[agenda.term.id]?.colors[c.identity] = nil }
                 }
             }
             Section("课程待办") {
@@ -84,15 +100,28 @@ struct CourseDetail: View {
             }
             Section {
                 #if os(iOS)
-                if let start = meeting.start, let end = meeting.end, start.timeIntervalSinceNow <= 3600, end > .now {
-                    Button(active ? "结束实时活动" : "在锁屏显示下课倒计时", systemImage: "timer") {
-                        Task {
-                            do {
-                                if active { await LiveLessons.clear() } else { try await LiveLessons.start(meeting) }
-                                active.toggle()
-                            } catch { problem = error.localizedDescription }
+                if model.notebook?.primaryID == agenda.term.id && model.allowsLiveActivity {
+                    TimelineView(.everyMinute) { tick in
+                        if meeting.canShowLive(at: tick.date) {
+                            Button(active ? "结束实时活动" : "在锁屏显示下课倒计时", systemImage: "timer") {
+                                guard !changingActivity else { return }
+                                changingActivity = true
+                                Task {
+                                    defer { changingActivity = false }
+                                    do {
+                                        if LiveLessons.isShowing(meeting) {
+                                            await LiveLessons.clear()
+                                        } else {
+                                            try await LiveLessons.start(meeting)
+                                        }
+                                        active = LiveLessons.isShowing(meeting)
+                                        problem = ""
+                                    } catch { problem = error.localizedDescription }
+                                }
+                            }.disabled(changingActivity)
                         }
                     }
+                    .onChange(of: phase) { _, next in if next == .active { active = LiveLessons.isShowing(meeting) } }
                 }
                 #endif
                 ShareLink(
@@ -103,6 +132,9 @@ struct CourseDetail: View {
                 }
                 if c.custom {
                     Button("编辑这门课", systemImage: "pencil") { editing = true }
+                    if c.weeks.count > 1 {
+                        Button("仅删除本次课", role: .destructive) { removingOne = true }
+                    }
                     Button("删除这门课", role: .destructive) { confirm = true }
                 }
                 if !problem.isEmpty { NoteBox(message: problem, color: .orange) }
@@ -114,7 +146,7 @@ struct CourseDetail: View {
             if !nested {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") {
-                        saveNote(); dismiss()
+                        if saveNote() { dismiss() }
                     }
                 }
             }
@@ -130,6 +162,13 @@ struct CourseDetail: View {
             #endif
         }
         .onDisappear { saveNote() }
+        .confirmationDialog("仅删除 \(Campus.ymd(meeting.day)) 这一次课？", isPresented: $removingOne, titleVisibility: .visible) {
+            Button("删除本次课", role: .destructive) {
+                if model.change({ $0.removeOccurrence(meeting, term: agenda.term.id) }) { model.modal = nil; dismiss() }
+            }
+        } message: {
+            Text("其他周次、个人备注和关联待办继续保留。")
+        }
         .confirmationDialog("删除本学期这门自建课程的所有课次？", isPresented: $confirm, titleVisibility: .visible) {
             Button("删除课程", role: .destructive) {
                 if model.change({ book in
@@ -160,14 +199,20 @@ struct CourseDetail: View {
         LabeledContent(title) { Text(value).textSelection(.enabled) }
     }
 
-    private func saveNote() {
+    @discardableResult private func saveNote() -> Bool {
         let id = agenda.term.id
         guard beganEditing, note.trimmed != original, let entry = model.notebook?.books[id],
             !c.custom || entry.additions.contains(where: { $0.id == c.id })
-        else { return }
+        else { return true }
+        if (entry.notes[c.identity] ?? "") != original {
+            problem = "课程备注已在其他窗口修改，本次输入未覆盖原记录。"
+            return false
+        }
         if model.change({ $0.books[id]?.notes[c.identity] = note.trimmed.isEmpty ? nil : note.trimmed }, schedule: false) {
             original = note.trimmed
+            return true
         }
+        return false
     }
 }
 
@@ -179,6 +224,8 @@ struct ClassmatesView: View {
     @State private var students: [JSON]?
     @State private var error = ""
     @State private var reload = 0
+    @Environment(\.scenePhase) private var phase
+    @State private var showCodes = false
 
     var body: some View {
         Group {
@@ -189,7 +236,11 @@ struct ClassmatesView: View {
                             .localizedCaseInsensitiveContains(filter)
                 }
                 List {
+                    Toggle("显示学号", isOn: $showCodes)
                     Section("共 \(rows.count) 人 · 名单仅在本页查看") {
+                        if rows.isEmpty {
+                            Text(filter.trimmed.isEmpty ? "学校未提供名单。" : "没有匹配的同学。").foregroundStyle(.secondary)
+                        }
                         ForEach(Array(rows.enumerated()), id: \.offset) { _, student in
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
@@ -197,8 +248,11 @@ struct ClassmatesView: View {
                                     Text(student["adminclass"].text).foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Text(student["student_code"].text.or("序号 \(student["position"].text)"))
-                                    .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                                Text(
+                                    showCodes && !student["student_code"].text.isEmpty
+                                        ? student["student_code"].text : "序号 \(student["position"].text)"
+                                )
+                                .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -216,13 +270,25 @@ struct ClassmatesView: View {
             }
         }
         .navigationTitle("同班同学").compactTitle()
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("刷新名单", systemImage: "arrow.clockwise") {
+                    students = nil; reload += 1
+                }
+            }
+        }
+        .onChange(of: phase) { _, phase in if phase != .active { showCodes = false; filter = "" } }
         .task(id: reload) {
-            do { error = ""; students = try await model.academic(.classmates(semester, lesson))["classmates"].list } catch {
-                self.error = error.localizedDescription
+            do {
+                error = ""
+                let result = try await model.academic(.classmates(semester, lesson), force: reload > 0)
+                if !Task.isCancelled { students = result["classmates"].list }
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
             }
         }
         .onDisappear {
-            students = nil; filter = ""
+            students = nil; filter = ""; showCodes = false
         }
         .privacySensitive()
     }

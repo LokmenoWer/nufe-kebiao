@@ -12,7 +12,7 @@ struct ReminderSettings: View {
                 SystemIntegrationLink()
             }
             Section {
-                Toggle("上课提醒", isOn: toggle(\.classes))
+                Toggle("上课提醒", isOn: toggle(\.classes)).accessibilityIdentifier("alerts.lessons")
                 if model.prefs.reminders.classes {
                     Stepper(
                         "提前 \(model.prefs.reminders.classLead) 分钟",
@@ -37,7 +37,8 @@ struct ReminderSettings: View {
                 }
             }
             Section {
-                Toggle("隐藏提醒详情", isOn: model.setting(\.reminders.privateText, schedule: true))
+                Toggle("隐藏提醒详情", isOn: model.setting(\.reminders.privateText, schedule: true)).accessibilityIdentifier(
+                    "alerts.private")
                 LabeledContent("系统通知权限", value: permissionText)
                 NavigationLink {
                     PendingAlerts()
@@ -45,6 +46,11 @@ struct ReminderSettings: View {
                     LabeledContent("已安排本机提醒", value: "\(model.scheduledCount) 条")
                 }
                 .accessibilityIdentifier("alerts.queue")
+                if permission == .notDetermined && model.allowsSystemWrites {
+                    Button("申请通知权限") {
+                        Task { if await requestPermission() { _ = await model.refreshAlerts() } }
+                    }
+                }
                 if permission == .denied {
                     #if os(iOS)
                     if let url = URL(string: UIApplication.openSettingsURLString) { Link("打开系统设置", destination: url) }
@@ -53,6 +59,8 @@ struct ReminderSettings: View {
                     #endif
                 }
                 if let error = model.reminderError { NoteBox(message: error, color: .orange) }
+                if let last = model.announcementError { NoteBox(message: last, color: .orange) }
+                if !model.allowsSystemWrites { NoteBox(message: "预览不会申请通知权限或写入通知。") }
                 if !issue.isEmpty { NoteBox(message: issue, color: .orange) }
             } header: {
                 Text("本机与隐私")
@@ -61,13 +69,14 @@ struct ReminderSettings: View {
             }
         }
         .formStyle(.grouped).navigationTitle("通知与提醒").compactTitle()
-        .task(id: phase) { await check() }
+        .task(id: phase) { if phase == .active { await check(); _ = await model.refreshAlerts() } }
     }
 
     private var permissionText: String {
         switch permission {
         case .notDetermined: "尚未请求"
         case .denied: "已关闭"
+        case .provisional: "仅静默通知"
         default: "已允许"
         }
     }
@@ -76,17 +85,23 @@ struct ReminderSettings: View {
         permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
+    private func requestPermission() async -> Bool {
+        issue = ""
+        guard model.allowsSystemWrites else { return false }
+        do { try await model.reminders.request() } catch { issue = error.localizedDescription }
+        await check()
+        return issue.isEmpty
+    }
+
     private func toggle(_ key: WritableKeyPath<Reminders, Bool>) -> Binding<Bool> {
         Binding(
             get: { model.prefs.reminders[keyPath: key] },
             set: { value in
                 Task {
                     issue = ""
-                    if value {
-                        do { try await model.reminders.request() } catch {
-                            issue = error.localizedDescription; await check(); return
-                        }
-                    }
+                    guard let owner = model.notebook?.id else { return }
+                    if value, !(await requestPermission()) { return }
+                    guard owner == model.notebook?.id else { return }
                     model.change { $0.preferences.reminders[keyPath: key] = value }
                     await check()
                 }

@@ -36,6 +36,7 @@ struct TermBook: Codable, Sendable {
     var colors: [String: UInt32] = [:]
     var changes: [ScheduleChange] = []
     var changedAt: Date?
+    var recentChanges: [ChangeEntry]?
     private(set) var lastSubscriptionChanges: Set<String>?
     var agenda: Agenda { Agenda(term, additions: additions, tints: colors) }
 
@@ -46,7 +47,9 @@ struct TermBook: Codable, Sendable {
         let prior = lastSubscriptionChanges ?? unread
         var seen = Set<String>()
         let rows = incoming.filter { seen.insert($0.id).inserted }
-        changes = rows.filter { unread.contains($0.id) || !prior.contains($0.id) }
+        registerChanges(rows.filter { !prior.contains($0.id) }, now: now)
+        let retained = Set((recentChanges ?? []).map(\.id))
+        changes = rows.filter { (unread.contains($0.id) && retained.contains($0.id)) || !prior.contains($0.id) }
         lastSubscriptionChanges = seen
         return rows.filter { $0.day >= Campus.day(now) && !prior.contains($0.id) }
     }
@@ -60,13 +63,14 @@ struct TermBook: Codable, Sendable {
             throw CampusError.invalid("本次取得的课表比本机记录更早，已保留原有安排。")
         }
         let diff = ScheduleChange.compare(term, incoming, after: now)
-        if !diff.isEmpty {
-            changes = diff
-            changedAt = now
-        } else if let changedAt, now.timeIntervalSince(changedAt) > 7 * 86400 {
-            changes.removeAll()
-            self.changedAt = nil
+        registerChanges(diff, now: now)
+        let retained = Set((recentChanges ?? []).map(\.id))
+        let perCourse = Dictionary(grouping: diff, by: \.name)
+        changes = changes.filter { old in
+            retained.contains(old.id) && !(perCourse[old.name] ?? []).contains(where: { $0.replaces(old) })
         }
+        var existing = Set(changes.map(\.id))
+        changes.append(contentsOf: diff.filter { existing.insert($0.id).inserted })
         term = incoming
         return diff
     }
@@ -225,10 +229,16 @@ struct Notebook: Codable, Sendable {
         cache[key] = AcademicCache(value: result, date: now)
     }
 
-    var reminderPlan: [ReminderPlan] {
+    var reminderPlan: [ReminderPlan] { Array(allReminders(at: .now).prefix(ReminderPlan.capacity)) }
+    func allReminders(at now: Date) -> [ReminderPlan] {
         ReminderPlan.build(
-            now: .now, agenda: primary.agenda, exams: exams, tasks: locallyNotifiedTasks,
-            preferences: preferences.reminders)
+            now: now, agenda: primary.agenda, exams: exams, tasks: locallyNotifiedTasks,
+            preferences: preferences.reminders, limit: Int.max)
+    }
+    var needsNotifications: Bool {
+        let settings = preferences.reminders
+        return settings.classes || settings.exams || (settings.changes && kind.syncs)
+            || (settings.academics && (kind == .school || kind == .web)) || !locallyNotifiedTasks.isEmpty
     }
 
     func supports(_ request: AcademicRequest) -> Bool {

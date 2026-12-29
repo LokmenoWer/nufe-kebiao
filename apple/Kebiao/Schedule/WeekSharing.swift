@@ -4,7 +4,12 @@ import UniformTypeIdentifiers
 
 struct WeekSharing: View {
     let agenda: Agenda
-    let date: Date
+    @Environment(AppModel.self) private var model
+    @State var date: Date
+    @State private var includeExams = false
+    private var exams: [Exam] {
+        (model.notebook?.exams ?? []).pending(at: .now).filter { Campus.monday($0.start) == Campus.monday(date) }
+    }
     @State private var rooms = false
     @State private var personal = false
     @State private var preview: CGImage?
@@ -15,7 +20,8 @@ struct WeekSharing: View {
     private var hasCustom: Bool { agenda.week(of: date).contains { $0.course.custom } }
     private var localOnly: Bool { agenda.week(of: date).allSatisfy { $0.course.custom } }
     private var card: SharedWeek {
-        SharedWeek(agenda, date: date, showRooms: rooms, includeCustom: localOnly || personal)
+        SharedWeek(
+            agenda, date: date, showRooms: rooms, includeCustom: localOnly || personal, exams: includeExams ? exams : [])
     }
 
     var body: some View {
@@ -23,21 +29,42 @@ struct WeekSharing: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(spacing: 12) {
+                    Picker(
+                        "分享周次",
+                        selection: Binding(
+                            get: { agenda.term.week(date) },
+                            set: {
+                                includeExams = false; personal = false;
+                                date = agenda.term.closestDay(to: agenda.term.monday($0))
+                            })
+                    ) {
+                        ForEach(1...agenda.term.weeks, id: \.self) { week in
+                            let start = agenda.term.monday(week)
+                            if agenda.term.range?.overlaps(start...Campus.adding(6, to: start)) != false {
+                                Text("第 \(week) 周 · " + Campus.short(start)).tag(week)
+                            }
+                        }
+                    }.pickerStyle(.menu)
+                    Divider()
                     Toggle("显示教室", isOn: $rooms).accessibilityIdentifier("share.rooms")
+                    if !exams.isEmpty {
+                        Divider()
+                        Toggle("包含未结束的考试", isOn: $includeExams)
+                    }
                     if hasCustom && !localOnly {
                         Divider()
                         Toggle("包含自建课程", isOn: $personal)
                     }
                 }
                 .toggleStyle(.switch).panel(18, padding: 16)
-                Text("仅分享预览中的安排。图片不含姓名、学号、教师、个人备注和待办。")
+                Text("仅分享预览中的安排。图片不含姓名、学号、教师、座位号、个人备注和待办。")
                     .font(.footnote).foregroundStyle(.secondary)
                 if let preview {
                     let image = Image(decorative: preview, scale: 2)
                     image.resizable().scaledToFit()
                         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("\(value.title)，共 \(value.count) 次课\(rooms ? "，含教室" : "")")
+                        .accessibilityLabel("\(value.title)，共 \(value.count) 项安排\(rooms ? "，含教室" : "")")
                         .accessibilityIdentifier("share.preview")
                 }
                 if !error.isEmpty { NoteBox(message: error, color: .orange) }
@@ -121,7 +148,7 @@ private struct WeekPoster: View {
                         .foregroundStyle(secondary)
                 }
                 Spacer()
-                Text("\(card.count) 次课")
+                Text("\(card.count)" + (card.includesExams ? " 项安排" : " 次课"))
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(.white).padding(.vertical, 12).padding(.horizontal, 20)
                     .background(Color.inkBlue, in: Capsule())

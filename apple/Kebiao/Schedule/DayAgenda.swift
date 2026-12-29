@@ -12,7 +12,7 @@ struct CampusCard: View {
         let active = next?.isCurrent(now) == true
         let later = (next?.day ?? day) > day
         let today = day == Campus.day(now)
-        let heading = active ? "正在上课" : (later ? "下次上课" : today ? "下一节课" : "第一节课")
+        let heading = next?.hasTime == false ? "上课时间待定" : active ? "正在上课" : (later ? "下次上课" : today ? "下一节课" : "第一节课")
         let shape = RoundedRectangle(cornerRadius: 23, style: .continuous)
         Button(action: action) {
             HStack(spacing: 0) {
