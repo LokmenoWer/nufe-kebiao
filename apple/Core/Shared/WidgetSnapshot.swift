@@ -94,11 +94,14 @@ struct WidgetSnapshot: Codable, Sendable {
     var failed: Bool?
     var subscription: Bool?
     var tasks: WidgetTasks?
+    var semesterID: Int?
+    var style: WidgetDisplay?
 
     init(
         agenda: Agenda, exams: [Exam], expired: Bool, now: Date = .now, changes: [ScheduleChange] = [],
         teachers: Bool = false, examSeats: Bool = false, synced: Bool = false, failed: Bool = false
     ) {
+        semesterID = agenda.term.id
         firstMonday = agenda.term.firstMonday
         lastDay = agenda.term.range?.upperBound ?? agenda.term.lastDay
         updated = agenda.term.updated
@@ -176,7 +179,7 @@ struct WidgetSnapshot: Codable, Sendable {
         if !today.isEmpty && !today.contains(where: { $0.pending(at: now) }) {
             return "今天的课都上完了"
         }
-        return "暂无后续安排"
+        return mode == .today ? "今天没课" : "暂无后续安排"
     }
 
     func suggestedMonday(_ now: Date) -> Date {
@@ -233,17 +236,16 @@ enum WidgetFile {
         return try? JSONDecoder().decode(WidgetSnapshot.self, from: data)
     }
 
-    private static var pageURL: URL? {
-        location?.deletingLastPathComponent().appendingPathComponent("WidgetWeek.json")
+    private static func pageURL(_ mode: WidgetWeekStart) -> URL? {
+        location?.deletingLastPathComponent().appendingPathComponent(mode.fileName)
     }
-
-    static func readPage() -> WeekPage? {
-        guard let url = pageURL, let data = try? Data(contentsOf: url) else { return nil }
+    static func readPage(for mode: WidgetWeekStart = .upcoming) -> WeekPage? {
+        guard let url = pageURL(mode), let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(WeekPage.self, from: data)
     }
 
-    static func select(_ page: WeekPage) throws {
-        guard let url = pageURL else { throw CocoaError(.fileWriteNoPermission) }
+    static func select(_ page: WeekPage, for mode: WidgetWeekStart = .upcoming) throws {
+        guard let url = pageURL(mode) else { throw CocoaError(.fileWriteNoPermission) }
         try save(JSONEncoder().encode(page), to: url)
     }
 
@@ -253,8 +255,10 @@ enum WidgetFile {
             try save(JSONEncoder().encode(snapshot), to: url)
         } else {
             if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-            if let pageURL, FileManager.default.fileExists(atPath: pageURL.path) {
-                try FileManager.default.removeItem(at: pageURL)
+            for mode in WidgetWeekStart.allCases {
+                if let file = pageURL(mode), FileManager.default.fileExists(atPath: file.path) {
+                    try FileManager.default.removeItem(at: file)
+                }
             }
         }
     }

@@ -25,7 +25,8 @@ enum ScheduleMode: String, CaseIterable { case day = "日", week = "周" }
 
 enum Modal: Identifiable, Hashable {
     case meeting(Meeting), course(Course?), assignment(Assignment?), exam(Exam?), search, dates, semester
-    case changes, connect, exams, tasks, reminders, shareWeek, grades, notices, selection, program
+    case backup, examsOn(Date)
+    case changes, connect, exams, tasks, reminders, shareWeek, grades, notices, selection, program, widgets(WidgetPanel)
     var id: Self { self }
 }
 
@@ -198,6 +199,10 @@ final class AppModel {
         guard url.scheme == "nufetimetable", let host = url.host else { return }
         if !restored { pendingLink = url; return }
         guard let book = notebook else { return }
+        if let panel = WidgetPanel(link: url) {
+            modal = .widgets(panel)
+            return
+        }
         guard
             ["day", "week", "lesson", "tasks", "exams", "changes", "study", "grades", "notices", "program", "selection"]
                 .contains(
@@ -221,7 +226,7 @@ final class AppModel {
         case "program" where book.supports(.program): modal = .program
         case "selection" where book.supports(.turns): modal = .selection
         case "lesson": modal = book.primary.agenda.lesson(from: url).map(Modal.meeting)
-        case "exams": modal = .exams
+        case "exams": modal = date.map(Modal.examsOn) ?? .exams
         case "tasks":
             if let id = Assignment.linkID(url), let task = book.assignments.first(where: { $0.id == id }) {
                 modal = .assignment(task)
@@ -272,15 +277,22 @@ final class AppModel {
         }
         #endif
         planner.localChange(self, previous: previous)
-        if hasGroup {
-            do {
-                let snapshot = book.preferences.widget ? book.widgetSnapshot(expired: requiresLogin) : nil
-                try WidgetFile.write(snapshot)
-                widgetWarning = false
-            } catch { widgetWarning = true }
-            WidgetCenter.shared.reloadAllTimelines()
-        }
+        publishWidgets()
         updateReminders(book)
+    }
+
+    func publishWidgets() {
+        guard hasGroup, allowsSystemWrites, let book = notebook else { return }
+        do {
+            let snapshot = book.preferences.widget ? book.widgetSnapshot(expired: requiresLogin) : nil
+            try WidgetFile.write(snapshot)
+            widgetWarning = false
+        } catch {
+            // 隐私开关已收紧时，写入失败也不能继续沿用可能含有旧字段的快照。
+            try? WidgetFile.write(nil)
+            widgetWarning = true
+        }
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     private func updateReminders(_ book: Notebook) {

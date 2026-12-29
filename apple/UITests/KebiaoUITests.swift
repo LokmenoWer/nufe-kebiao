@@ -148,6 +148,24 @@ final class KebiaoUITests: XCTestCase {
         open(app.buttons["完成"])
     }
 
+    func testLeavingDemoRequiresConfirmation() {
+        launch(["-WelcomePreview"])
+        open(app.buttons["setup.demo"])
+        let exit = app.buttons["schedule.exitDemo"].firstMatch
+        XCTAssertTrue(exit.waitForExistence(timeout: 7))
+        if !exit.isHittable { app.swipeUp() }
+        open(exit)
+        open(app.buttons["先导出备份"].firstMatch)
+        XCTAssertTrue(app.secureTextFields["backup.first"].firstMatch.waitForExistence(timeout: 6))
+        open(app.buttons["完成"].firstMatch)
+        XCTAssertTrue(app.buttons["schedule.date"].waitForExistence(timeout: 5))
+        open(exit)
+        open(app.buttons["取消"].firstMatch)
+        open(exit)
+        open(app.buttons["退出并清除"].firstMatch)
+        XCTAssertTrue(app.buttons["setup.demo"].waitForExistence(timeout: 5))
+    }
+
     func testCreateCoursePersistsAfterRelaunch() {
         newSchedule()
         open(app.buttons["加课"])
@@ -343,6 +361,42 @@ final class KebiaoUITests: XCTestCase {
         let item = app.cells.containing(.staticText, identifier: title).firstMatch
         if !item.waitForExistence(timeout: 2) || !item.isHittable { app.swipeUp() }
         open(item)
+    }
+
+    func testWidgetStyleAppliesToPreviewWithoutChangingTimetable() throws {
+        launch(["-OfflinePreview", "-Account"])
+        let preview = app.buttons["widgets.preview"]
+        if !preview.isHittable { app.swipeUp() }
+        open(preview)
+        let apply = app.buttons["widgets.apply"]
+        open(app.buttons["按时长铺满"])
+        let toggle = app.switches["widgets.weekends"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.91, dy: 0.5)).tap()
+        let week = app.buttons["widgets.week.start"]
+        open(week)
+        open(app.buttons["下周"])
+        XCTAssertTrue(app.staticTexts.matching(identifier: "第 9 周").firstMatch.waitForExistence(timeout: 4))
+        evidence("widget-week-next")
+        open(app.buttons["下一节课"])
+        open(app.buttons["今天"])
+        open(app.buttons["widgets.finished"])
+        open(app.buttons["变灰"])
+        open(apply)
+        XCTAssertTrue(textContaining("隔离预览").waitForExistence(timeout: 6))
+        open(app.navigationBars.buttons.firstMatch)
+        open(preview)
+        XCTAssertTrue(app.buttons["按时长铺满"].isSelected)
+        XCTAssertEqual(toggle.value as? String, "1")
+        XCTAssertTrue(app.staticTexts.matching(identifier: "第 9 周").firstMatch.waitForExistence(timeout: 4))
+        open(app.buttons["下一节课"])
+        XCTAssertTrue(app.buttons["今天"].isSelected)
+        evidence("widget-day-fixed")
+        app.swipeUp()
+        XCTAssertTrue(app.staticTexts["锁屏预览"].waitForExistence(timeout: 5))
+        evidence("widget-lock-preview")
+        navigate(to: "课表")
+        XCTAssertTrue(app.buttons["schedule.date"].label.contains("第 8 周"))
     }
 
     func testCombinedTaskScope() throws {

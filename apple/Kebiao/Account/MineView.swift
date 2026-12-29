@@ -8,6 +8,7 @@ struct MineView: View {
     @AppStorage("showMenuBar") private var showMenuBar = true
     #endif
     @State private var exit = false
+    @State private var replaceDemo = false
     @State private var confirmLocal = false
     @State private var performing = false
 
@@ -51,7 +52,14 @@ struct MineView: View {
                         .disabled(
                             model.loading)
                 } else if model.demo {
-                    Button("连接自己的课表", systemImage: "person.crop.circle.badge.plus") { model.modal = .connect }
+                    Button("连接自己的课表", systemImage: "person.crop.circle.badge.plus") { replaceDemo = true }
+                        .alert("用自己的课表替换示例？", isPresented: $replaceDemo) {
+                            Button("继续连接") { if model.demo, model.notebook?.id == book.id { model.modal = .connect } }
+                            Button("先导出备份") { model.modal = .backup }
+                            Button("取消", role: .cancel) {}
+                        } message: {
+                            Text("连接、创建或导入成功后，示例及其自建安排会被替换。可以先备份，再在新课表中选择合并需要的内容。")
+                        }
                 }
                 if model.canSync || (isPhonePlatform && book.hasSystemSync) {
                     Toggle(model.canSync ? "自动刷新" : "后台同步系统安排", isOn: model.setting(\.background, schedule: true))
@@ -126,15 +134,15 @@ struct MineView: View {
                         Toggle("小组件显示考试座位", isOn: model.setting(\.widgetExamSeats, schedule: true))
                         Toggle("小组件显示待办", isOn: model.setting(\.widgetTasks, schedule: true))
                             .accessibilityIdentifier("widgets.tasks")
-                        NavigationLink {
-                            WidgetPreview(book: book, expired: model.requiresLogin)
-                        } label: {
-                            Label("小组件预览", systemImage: "rectangle.grid.2x2")
-                        }
-                        .accessibilityIdentifier("widgets.preview")
                     }
-                    if model.widgetWarning { NoteBox(message: "小组件数据写入失败，请检查 App Group 配置。", color: .orange) }
+                    if model.widgetWarning { NoteBox(message: "小组件快照未能保存。请在预览页重试，必要时先移除桌面小组件。", color: .orange) }
                 }
+                NavigationLink {
+                    WidgetPreview(book: book, expired: model.requiresLogin)
+                } label: {
+                    Label("小组件预览", systemImage: "rectangle.grid.2x2")
+                }
+                .accessibilityIdentifier("widgets.preview")
                 NavigationLink {
                     BackupCenter()
                 } label: {
@@ -169,8 +177,10 @@ struct MineView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("我的")
-        .confirmationDialog("清除本机课表、待办、会话和提醒？", isPresented: $exit, titleVisibility: .visible) {
+        .alert("清除本机课表、待办、会话和提醒？", isPresented: $exit) {
+            Button("先导出备份") { model.modal = .backup }
             Button("退出并清除", role: .destructive) { Task { await logout() } }
+            Button("取消", role: .cancel) {}
         } message: {
             Text("本机自建的安排和备注将无法恢复。系统提醒事项、日历、其他设备和学校记录会保留。")
         }

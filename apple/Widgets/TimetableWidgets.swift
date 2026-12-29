@@ -24,7 +24,11 @@ struct Entry: TimelineEntry {
         snapshot.flatMap { WidgetDay($0, from: date, mode: display.day, finished: display.finished)?.focus(at: date) }
     }
 
-    var link: URL? { focus?.link }
+    var link: URL? {
+        if let focus { return focus.link }
+        guard snapshot != nil else { return WidgetPanel.day.settingsLink }
+        return WidgetItem.dayLink(display.day == .tomorrow ? Campus.adding(1, to: date) : date)
+    }
 
     static func sample(exams: Bool = false) -> Self {
         let now = Date()
@@ -34,10 +38,13 @@ struct Entry: TimelineEntry {
         return Entry(date: now, snapshot: snapshot)
     }
 
-    static func timeline(display: WidgetDisplay = .init(), examsOnly: Bool = false) -> Timeline<Entry> {
+    static func timeline(display configured: WidgetDisplay = .init(), independent: Bool = false, examsOnly: Bool = false)
+        -> Timeline<Entry>
+    {
         let now = Date(), data = WidgetFile.read()
+        let display = configured.resolved(in: data, independent: independent)
         let times = data?.timeline(from: now, examsOnly: examsOnly) ?? [now]
-        let page = examsOnly ? nil : WidgetFile.readPage()
+        let page = examsOnly ? nil : WidgetFile.readPage(for: display.week)
         let entries = times.map {
             Entry(date: $0, snapshot: data, selection: page?.selected(at: $0, in: data), display: display)
         }
@@ -58,13 +65,14 @@ struct Provider<Intent: TimetableIntent>: AppIntentTimelineProvider {
             return entry
         }
         let now = Date(), data = WidgetFile.read()
+        let display = configuration.display.resolved(in: data, independent: configuration.independent)
         return Entry(
-            date: now, snapshot: data, selection: WidgetFile.readPage()?.selected(at: now, in: data),
-            display: configuration.display)
+            date: now, snapshot: data, selection: WidgetFile.readPage(for: display.week)?.selected(at: now, in: data),
+            display: display)
     }
 
     func timeline(for configuration: Intent, in context: Context) async -> Timeline<Entry> {
-        Entry.timeline(display: configuration.display)
+        Entry.timeline(display: configuration.display, independent: configuration.independent)
     }
 }
 
@@ -78,7 +86,7 @@ struct TodayWidget: Widget {
                 .privacySensitive()
         }
         .configurationDisplayName("下一节课")
-        .description("查看今天或明天。小号可选单节或两节课，中号看一天，大号还能预告后续安排。")
+        .description("自动预告、固定看今天或从明天起。可在 App 预览并应用，或单独编辑这个组件。")
         #if os(iOS)
         .supportedFamilies([
             .systemSmall, .systemMedium, .systemLarge, .accessoryRectangular, .accessoryInline, .accessoryCircular,
@@ -100,7 +108,7 @@ struct WeekWidget: Widget {
         }
         .contentMarginsDisabled()
         .configurationDisplayName("一周课表")
-        .description("上完的课默认变灰，也可隐藏或保留原色。点箭头翻周，点课程看当天安排。")
+        .description("支持自动、本周和下周，按节次或时长查看。已结束课程默认变灰，点箭头翻周。")
         .supportedFamilies([.systemMedium, .systemLarge, .systemExtraLarge])
     }
 }
@@ -130,52 +138,10 @@ private struct TodayView: View {
         #endif
         switch family {
         #if os(iOS)
-        case .accessoryInline:
-            if let next {
-                let info = WidgetGlance(next, now: entry.date)
-                Text(
-                    [next.active(at: entry.date) ? info.label : info.date, info.time, info.title, next.roomCode]
-                        .joinedNonempty(" "))
-            } else {
-                Text(empty)
-            }
-        case .accessoryRectangular:
-            if let next {
-                let info = WidgetGlance(next, now: entry.date)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(info.title).font(.headline)
-                    Text(
-                        [info.date, next.hasTime ? Campus.interval(next.start, next.end) : next.units, next.roomCode]
-                            .joinedNonempty(" ")
-                    )
-                    .font(.caption)
-                    if let alert = entry.snapshot?.notice(at: entry.date) {
-                        Text(alert).font(.caption)
-                    } else if let timer = info.countdown {
-                        HStack(spacing: 4) {
-                            Text("距\(info.label)")
-                            Text(timerInterval: timer, countsDown: true).monospacedDigit()
-                        }.font(.caption.bold())
-                    } else if let more = next.former ?? next.teacher {
-                        Text(more).font(.caption)
-                    }
-                }
-                .lineLimit(1).minimumScaleFactor(0.8)
-            } else {
-                Text(empty)
-            }
-        case .accessoryCircular:
-            if let next {
-                let info = WidgetGlance(next, now: entry.date)
-                VStack(spacing: 1) {
-                    Text(info.label).font(.caption2)
-                    Text(info.time).font(.caption.bold().monospacedDigit())
-                }
-                .lineLimit(1).minimumScaleFactor(0.72)
-                .accessibilityElement(children: .ignore).accessibilityLabel(next.spoken)
-            } else {
-                Image(systemName: "calendar")
-            }
+        case .accessoryInline, .accessoryRectangular, .accessoryCircular:
+            WidgetLessonAccessory(
+                family: family, next: next, empty: empty, now: entry.date,
+                notice: entry.snapshot?.notice(at: entry.date))
         #endif
         default:
             if let data = entry.snapshot {

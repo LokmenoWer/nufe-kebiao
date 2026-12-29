@@ -6,6 +6,7 @@ struct ScheduleView: View {
     let agenda: Agenda
     let book: Notebook
     @State private var showingWeeks = false
+    @State private var leavingDemo = false
 
     var body: some View {
         GeometryReader { geo in
@@ -253,7 +254,7 @@ struct ScheduleView: View {
             if !exams.isEmpty {
                 ForEach(exams) { exam in
                     Button {
-                        model.modal = .exams
+                        model.modal = .examsOn(day)
                     } label: {
                         HStack {
                             IconTile(symbol: "pencil", color: .orange)
@@ -289,7 +290,18 @@ struct ScheduleView: View {
             if model.canSync {
                 Text("更新于 " + Campus.stamp(agenda.term.updated))
             } else if model.demo {
-                Button("退出示例") { model.erase() }.buttonStyle(.plain)
+                Button("退出示例") { leavingDemo = true }.buttonStyle(.plain)
+                    .accessibilityIdentifier("schedule.exitDemo")
+                    .alert("退出并清除示例课表？", isPresented: $leavingDemo) {
+                        Button("退出并清除", role: .destructive) {
+                            guard model.demo, model.notebook?.id == book.id else { return }
+                            model.erase()
+                        }
+                        Button("先导出备份") { model.modal = .backup }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("自建课程、考试、待办和备注将从本机移除。若要保留，请先导出备份。")
+                    }
             } else {
                 Text("仅存于本机")
             }
@@ -360,6 +372,7 @@ struct DayStrip: View {
                     }
                     .lineLimit(1).minimumScaleFactor(0.6)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .padding(.vertical, 7)
                     .frame(maxWidth: .infinity, minHeight: 68)
                     .background(active ? Color.inkBlue : .clear, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
                     .contentShape(Rectangle())

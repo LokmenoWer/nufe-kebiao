@@ -12,13 +12,16 @@ struct WidgetAgenda: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        if let day = WidgetDay(snapshot, from: now, mode: mode, finished: finished), let focus = day.focus(at: now) {
-            if size == .small && list && day.remaining(at: now).count >= 2 {
+        if let day = WidgetDay(snapshot, from: now, mode: mode, finished: finished) {
+            let focus = day.focus(at: now)
+            if size != .small {
+                agenda(day, focus: focus)
+            } else if list && (day.remaining(at: now).count >= 2 || mode == .today && day.items.count >= 2) {
                 smallList(day)
-            } else if size == .small {
+            } else if let focus {
                 focusCard(focus, day: day)
             } else {
-                agenda(day, focus: focus)
+                completed(day)
             }
         } else {
             VStack(alignment: .leading, spacing: 9) {
@@ -29,8 +32,37 @@ struct WidgetAgenda: View {
         }
     }
 
+    private func completed(_ day: WidgetDay) -> some View {
+        let classes = day.items.filter { !$0.cancelled && !$0.exam }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Text("今天").fontWeight(.semibold)
+                Text(Campus.numeric(day.date)).foregroundStyle(.secondary)
+                Spacer(minLength: 1)
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary)
+            }.font(.system(size: 12, design: .rounded))
+            Spacer(minLength: 1)
+            Text(classes.isEmpty ? "今天停课" : "\(classes.count) 次课已结束").font(.system(size: 17, weight: .bold))
+            if let last = classes.max(by: { $0.end < $1.end }) ?? day.items.last {
+                Text(last.name).font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(last.muted(at: now, finished: finished) ? Color.secondary : last.ink(scheme))
+            }
+            Spacer(minLength: 1)
+            if let notice = snapshot.notice(at: now) {
+                Text(notice).font(.caption2).foregroundStyle(.orange)
+            } else if let last = classes.max(by: { $0.end < $1.end }) {
+                Text("最后下课 · " + (last.hasTime ? Campus.clock(last.end) : last.units))
+                    .font(.system(size: 12, weight: .medium, design: .rounded)).foregroundStyle(.secondary)
+            }
+        }
+        .lineLimit(1).minimumScaleFactor(0.8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+
     private func smallList(_ day: WidgetDay) -> some View {
         let remaining = day.remaining(at: now)
+        let rows =
+            mode == .today && remaining.count < 2 ? Array(day.visible(at: now, limit: 2)) : Array(remaining.prefix(2))
         return VStack(alignment: .leading, spacing: 3) {
             HStack {
                 Text(Campus.relative(day.date, now: now)).fontWeight(.bold)
@@ -40,19 +72,24 @@ struct WidgetAgenda: View {
                 } else if day.items.contains(where: \.cancelled) {
                     Text("有停课").foregroundStyle(.orange)
                 } else {
-                    Text(remaining.count > 2 ? "还有 \(remaining.count - 2) 节" : Campus.weekdayText(day.date))
-                        .foregroundStyle(.secondary)
+                    Text(
+                        remaining.isEmpty
+                            ? "已结束" : remaining.count > 2 ? "另有 \(remaining.count - 2) 项" : Campus.weekdayText(day.date)
+                    )
+                    .foregroundStyle(.secondary)
                 }
             }.font(.system(size: 12))
-            ForEach(remaining.prefix(2)) { row in
+            ForEach(rows) { row in
+                let muted = row.muted(at: now, finished: finished)
                 Spacer(minLength: 1)
                 HStack(spacing: 6) {
-                    Capsule().fill(Color(rgb: row.color)).frame(width: 3, height: 31)
+                    Capsule().fill(muted ? Color.gray : Color(rgb: row.color)).frame(width: 3, height: 31)
                     VStack(alignment: .leading, spacing: 2) {
                         Text([row.change?.rawValue ?? (row.exam ? "考试" : ""), row.name].joinedNonempty(" "))
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold)).foregroundStyle(muted ? Color.secondary : .primary)
                         Text([row.hasTime ? Campus.clock(row.start) : row.units, row.roomCode].joinedNonempty())
-                            .font(.system(size: 12, weight: .medium, design: .rounded)).foregroundStyle(row.ink(scheme))
+                            .font(.system(size: 12, weight: .medium, design: .rounded)).foregroundStyle(
+                                muted ? Color.secondary : row.ink(scheme))
                     }
                 }.accessibilityElement(children: .ignore).accessibilityLabel(row.spoken(at: now))
             }
@@ -99,10 +136,11 @@ struct WidgetAgenda: View {
         .lineLimit(1).minimumScaleFactor(0.8)
     }
 
-    private func agenda(_ day: WidgetDay, focus: WidgetItem) -> some View {
+    private func agenda(_ day: WidgetDay, focus: WidgetItem?) -> some View {
         let large = size == .large
         let previewNext = large ? day.items.count <= 3 : day.items.count == 1 && day.date == Campus.day(now)
-        let second = previewNext ? WidgetDay(snapshot, from: day.date, mode: .tomorrow, finished: finished) : nil
+        let second =
+            mode != .today && previewNext ? WidgetDay(snapshot, from: day.date, mode: .tomorrow, finished: finished) : nil
         return GeometryReader { geo in
             let header: CGFloat = large ? 30 : 23
             let gap: CGFloat = large ? 5 : 3
@@ -140,12 +178,14 @@ struct WidgetAgenda: View {
                         .font(.system(size: 11, weight: .medium, design: .rounded)).foregroundStyle(.secondary)
                         .accessibilityLabel("显示 \(visible.count) 项，共 \(day.items.count) 项")
                 }
-                if focus != nil, let notice = snapshot.notice(at: now) {
+                if (focus != nil || mode == .today), let notice = snapshot.notice(at: now) {
                     Text(notice).foregroundStyle(.orange).font(.system(size: 12, weight: .semibold))
                 } else if let focus, focus.hasTime, !focus.cancelled, day.date == Campus.day(now) {
                     timer(focus)
                 } else if focus != nil, let note = day.note {
                     Text(note).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                } else if mode == .today && focus == nil {
+                    Text("今天已结束").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                 } else if visible.count == day.items.count {
                     Text(
                         day.items.contains { $0.exam || $0.cancelled } ? "\(day.items.count) 项安排" : "\(day.items.count) 次课"

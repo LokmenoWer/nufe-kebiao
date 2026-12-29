@@ -10,20 +10,24 @@ struct ExamArchive {
     let groups: [Group]
     let undated: [JSON]
 
-    init(book: Notebook, all: Bool, query: String = "", now: Date) {
+    init(book: Notebook, all: Bool, query: String = "", day: Date? = nil, now: Date) {
         let data = book.cache["exams"]?.value ?? .null
         let q = query.trimmed
+        let start = day.map(Campus.day)
+        let range = start.map { $0..<Campus.adding(1, to: $0) }
         func matches(_ fields: [String]) -> Bool {
             q.isEmpty || fields.contains { $0.localizedCaseInsensitiveContains(q) }
         }
         let rows = (all ? book.exams.sorted { $0.start > $1.start } : book.exams.pending(at: now))
+            .filter { exam in range.map { exam.start < $0.upperBound && exam.end > $0.lowerBound } ?? true }
             .filter { matches([$0.name, $0.kind, $0.room, $0.seat, Campus.ymd($0.start)]) }
         undated = data["exams"].list.filter { row in
             guard Exam.parse(row) == nil,
                 matches([row["course"].text, row["type"].text, row["time"].text, row["room"].text])
             else { return false }
-            if all { return true }
             let raw = row["date"].text.or(String(row["time"].text.prefix(10)))
+            if let start, Campus.date(raw) != start { return false }
+            if all { return true }
             if let day = Campus.date(raw), day < Campus.day(now) { return false }
             return !row["finished"].yes
         }

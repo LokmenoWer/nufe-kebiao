@@ -1,6 +1,6 @@
 import Foundation
 
-enum WidgetScale: String, CaseIterable, Sendable {
+enum WidgetScale: String, CaseIterable, Sendable, Codable {
     case periods, duration
     var title: String { self == .periods ? "按节次" : "按时长铺满" }
 }
@@ -27,11 +27,12 @@ struct WidgetWeek {
 
     init(
         _ snapshot: WidgetSnapshot, now: Date, selection: Date? = nil, scale: WidgetScale = .periods,
-        finished: FinishedLessons = .gray
+        finished: FinishedLessons = .gray, weekStart: WidgetWeekStart = .upcoming, weekends: Bool = false
     ) {
         current = Campus.monday(now)
-        last = Campus.monday(max(snapshot.lastDay ?? now, snapshot.entries.last?.start ?? now, now))
-        let requested = selection.map(Campus.monday) ?? snapshot.suggestedMonday(now)
+        let preferred = weekStart.monday(for: snapshot, now: now)
+        last = Campus.monday(max(snapshot.lastDay ?? now, snapshot.entries.last?.start ?? now, now, preferred))
+        let requested = selection.map(Campus.monday) ?? preferred
         monday = min(max(current, requested), last)
         number = Campus.week(monday, since: snapshot.firstMonday)
         title = monday > (snapshot.lastDay ?? .distantFuture) || number < 1 ? "一周课表" : "第 \(number) 周"
@@ -41,14 +42,20 @@ struct WidgetWeek {
         let all = snapshot.week(now, monday: monday)
         progress = LessonProgress(all, at: now)
         let items = finished == .hidden ? all.filter { $0.pending(at: now) } : all
-        empty = !all.isEmpty && items.isEmpty ? "本周的课都上完了" : snapshot.emptyText(at: now, weekly: true)
+        if !all.isEmpty && items.isEmpty {
+            empty = "本周的课都上完了"
+        } else if snapshot.subscription == true, monday > (snapshot.lastDay ?? .distantFuture) {
+            empty = "这周超出订阅范围"
+        } else {
+            empty = snapshot.emptyText(at: max(monday, now), weekly: true)
+        }
         hasChanges = items.contains { $0.change != nil && $0.pending(at: now) }
         live = items.activeExam(at: now) ?? progress.active
         var courses = items.filter { !$0.exam && ($0.hasTime || $0.unitRange != nil) }
         if courses.contains(where: { $0.unitRange == nil }) { Self.fillUnits(&courses) }
         // 课时缺失时不能按分钟臆测位置。反之，有准确时间且节次无法补齐时改用时间轴。
         let byTime = courses.allSatisfy(\.hasTime) && (scale == .duration || Self.requiresClock(courses))
-        grid = WidgetGrid(courses, monday: monday, byTime: byTime)
+        grid = WidgetGrid(courses, monday: monday, byTime: byTime, weekends: weekends)
         let inGrid = Set(grid.columns.joined().flatMap { $0.items.map(\.id) })
         reminders = items.filter { !inGrid.contains($0.id) }.sorted {
             if $0.exam != $1.exam { return $0.exam }
@@ -115,11 +122,11 @@ struct WidgetGrid {
     let columns: [[Block]]
     let bands: [Band]
 
-    init(_ courses: [WidgetItem], monday: Date, byTime: Bool) {
+    init(_ courses: [WidgetItem], monday: Date, byTime: Bool, weekends: Bool = false) {
         self.byTime = byTime
         let week = Campus.days(of: monday)
         let grouped = Dictionary(grouping: courses, by: \.currentDate)
-        days = Array(week.prefix(max(5, grouped.keys.map(Campus.weekday).max() ?? 0)))
+        days = Array(week.prefix(max(weekends ? 7 : 5, grouped.keys.map(Campus.weekday).max() ?? 0)))
         var boundaries = Set<Int>()
         var starts: [Int: Set<String>] = [:], ends: [Int: Set<String>] = [:]
         var placed: [[Block]] = []
@@ -177,9 +184,12 @@ struct WeekPage: Codable, Sendable {
     let monday: Date
     let chosenOn: Date
     let firstMonday: Date
+    var semesterID: Int?
 
     func selected(at date: Date, in snapshot: WidgetSnapshot?) -> Date? {
-        guard Campus.day(date) == Campus.day(chosenOn), firstMonday == snapshot?.firstMonday else { return nil }
+        guard Campus.day(date) == Campus.day(chosenOn), firstMonday == snapshot?.firstMonday,
+            semesterID == nil || semesterID == snapshot?.semesterID
+        else { return nil }
         return monday
     }
 }

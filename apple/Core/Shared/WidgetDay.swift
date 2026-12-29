@@ -1,8 +1,14 @@
 import Foundation
 
-enum WidgetDayMode: String, CaseIterable, Sendable {
-    case upcoming, tomorrow
-    var title: String { self == .upcoming ? "今天" : "明天" }
+enum WidgetDayMode: String, CaseIterable, Sendable, Codable {
+    case upcoming, today, tomorrow
+    var title: String {
+        switch self {
+        case .upcoming: "自动"
+        case .today: "今天"
+        case .tomorrow: "明天"
+        }
+    }
 }
 
 /// 锁屏空间有限，明日和跨日预告要与今天的倒计时区分开。
@@ -41,14 +47,17 @@ struct WidgetDay {
     init?(_ snapshot: WidgetSnapshot, from now: Date, mode: WidgetDayMode = .upcoming, finished: FinishedLessons = .gray) {
         let today = Campus.day(now)
         let target = mode == .tomorrow ? Campus.adding(1, to: today) : now
-        guard
-            let first = snapshot.entries.first(where: {
-                $0.pending(at: target) && (mode != .tomorrow || $0.start >= target)
-            })
-        else {
-            return nil
+        let start: Date
+        if mode == .today {
+            start = today
+        } else {
+            guard
+                let first = snapshot.entries.first(where: {
+                    $0.pending(at: target) && (mode != .tomorrow || $0.start >= target)
+                })
+            else { return nil }
+            start = first.displayDay(at: target)
         }
-        let start = first.displayDay(at: now)
         date = start
         if start > Campus.day(target) {
             let done = snapshot.entries.contains { $0.currentDate == today && !$0.cancelled && !$0.exam }
@@ -58,8 +67,10 @@ struct WidgetDay {
         }
         let range = start..<Campus.adding(1, to: start)
         let rows = snapshot.entries.filter {
-            range.contains($0.exam ? $0.displayDay(at: now) : $0.start) && $0.visible(at: target, finished: finished)
+            range.contains($0.exam ? $0.displayDay(at: now) : $0.start)
+                && (mode != .tomorrow || $0.start >= target) && $0.visible(at: target, finished: finished)
         }
+        guard !rows.isEmpty else { return nil }
         if rows.contains(where: { !$0.hasTime }) && rows.allSatisfy({ $0.unitRange != nil }) {
             items = rows.sorted { ($0.unitRange?.lowerBound ?? 0) < ($1.unitRange?.lowerBound ?? 0) }
         } else {
@@ -78,7 +89,7 @@ struct WidgetDay {
     func visible(at now: Date, limit: Int) -> ArraySlice<WidgetItem> {
         let rows = items.filter { $0.visible(at: now, finished: .gray) }
         let focus = focus(at: now)
-        let first = rows.firstIndex { $0.id == focus?.id } ?? 0
+        let first = rows.firstIndex { $0.id == focus?.id } ?? rows.count
         let start = min(first, max(0, rows.count - limit))
         return rows.dropFirst(start).prefix(limit)
     }

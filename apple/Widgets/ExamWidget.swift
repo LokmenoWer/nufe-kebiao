@@ -1,6 +1,13 @@
 import SwiftUI
 import WidgetKit
 
+private extension Entry {
+    var examLink: URL? {
+        guard let snapshot else { return WidgetPanel.exams.settingsLink }
+        return WidgetExamPlan(snapshot, now: date).focus?.link ?? URL(string: "nufetimetable://exams")
+    }
+}
+
 private struct ExamProvider: TimelineProvider {
     func placeholder(in context: Context) -> Entry { .sample(exams: true) }
 
@@ -17,7 +24,7 @@ struct ExamWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "wiki.nufe.exams", provider: ExamProvider()) { entry in
             ExamView(entry: entry)
-                .widgetURL(URL(string: "nufetimetable://exams"))
+                .widgetURL(entry.examLink)
                 .containerBackground(.background, for: .widget)
                 .privacySensitive()
         }
@@ -40,7 +47,7 @@ private struct ExamView: View {
             let plan = WidgetExamPlan(snapshot, now: entry.date)
             #if os(iOS)
             if family == .accessoryRectangular {
-                lockScreen(plan)
+                WidgetExamAccessory(plan: plan)
             } else {
                 home(plan)
             }
@@ -56,26 +63,4 @@ private struct ExamView: View {
         WidgetExamBoard(plan: plan, size: family == .systemLarge ? .large : family == .systemMedium ? .medium : .small)
     }
 
-    #if os(iOS)
-    // 锁屏不显示座位号，即便用户已允许主屏幕显示。
-    private func lockScreen(_ plan: WidgetExamPlan) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            if let exam = plan.focus {
-                Text(exam.name).font(.headline)
-                Text([Campus.numeric(exam.start), exam.examTime, exam.roomCode].joinedNonempty(" ")).font(.caption)
-                HStack(spacing: 4) {
-                    Text(plan.notice ?? plan.label)
-                    if plan.notice == nil, let interval = plan.interval {
-                        Text(timerInterval: interval, countsDown: true).monospacedDigit()
-                    }
-                }.font(.caption.bold())
-            } else {
-                Text("考试安排").font(.headline)
-                Text(plan.notice ?? plan.label).font(.caption)
-            }
-        }
-        .lineLimit(1).minimumScaleFactor(0.76)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-    #endif
 }

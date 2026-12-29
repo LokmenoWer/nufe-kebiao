@@ -100,6 +100,7 @@ struct Preferences: Codable, Equatable, Sendable {
     var showTeachers = true
     var hideWeekend = false
     var widget = true
+    var widgetDisplay: WidgetDisplay?
     private var includeTeacherNames: Bool?
     var widgetTeachers: Bool {
         get { includeTeacherNames == true }
@@ -169,6 +170,7 @@ struct Notebook: Codable, Sendable {
             examSeats: preferences.widget && preferences.widgetExamSeats, synced: kind.syncs,
             failed: status == "error")
         if preferences.widget && preferences.widgetTasks { snapshot.tasks = WidgetTasks(assignments) }
+        if preferences.widget { snapshot.style = preferences.widgetDisplay }
         return snapshot
     }
 

@@ -86,7 +86,7 @@ struct WeekDeadlines: View {
                         .font(.headline).foregroundStyle(.orange).buttonStyle(.plain)
                     ForEach(exams) { exam in
                         Button {
-                            model.modal = .exams
+                            model.modal = .examsOn(exam.start)
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {

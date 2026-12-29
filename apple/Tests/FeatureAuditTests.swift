@@ -79,6 +79,11 @@ import Testing
     #expect(groups.first?.name == "特别学期" && groups.first?.exams.count == 1)
     #expect(earlier.conflicts(in: book).contains("考试 · 数学"))
     #expect(late.timeText.contains("2026-09-08"))
+    let tuesday = Campus.adding(1, to: monday)
+    let focus = ExamArchive(book: book, all: false, day: tuesday, now: tuesday)
+    #expect(focus.groups.flatMap(\.exams) == [late] && focus.undated.isEmpty)
+    #expect(ExamArchive(book: book, all: false, day: tuesday, now: late.end).groups.isEmpty)
+    #expect(ExamArchive(book: book, all: true, day: tuesday, now: late.end).groups.flatMap(\.exams) == [late])
     #expect(late.preparationTime(at: monday) > monday)
 }
 

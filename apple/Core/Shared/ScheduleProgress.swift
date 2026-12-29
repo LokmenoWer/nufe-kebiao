@@ -50,7 +50,7 @@ extension Array where Element == Exam {
     }
 }
 
-enum FinishedLessons: String, Sendable, CaseIterable {
+enum FinishedLessons: String, Sendable, CaseIterable, Codable {
     case gray, hidden, original
     var title: String {
         switch self {

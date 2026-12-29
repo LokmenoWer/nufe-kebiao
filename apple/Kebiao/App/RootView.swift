@@ -149,14 +149,18 @@ struct ModalScreen: View {
             case .shareWeek: WeekSharing(agenda: agenda, date: model.selectedDay)
             case .semester: SemesterView(book: book)
             case .changes: ChangesView(book: book)
+            case .backup: BackupCenter().toolbar { CloseSheet() }
             case .connect: WelcomeView(reconnect: true).toolbar { CloseSheet(title: "取消") }
             case .grades: GradesView(book: book).toolbar { CloseSheet() }
             case .notices: NoticesView().toolbar { CloseSheet() }
             case .program: ProgramView().toolbar { CloseSheet() }
             case .selection: SelectionView().toolbar { CloseSheet() }
             case .exams: ExamsView(book: book).toolbar { CloseSheet() }
+            case .examsOn(let day): ExamsView(book: book, day: day).toolbar { CloseSheet() }
             case .tasks: TasksView(book: book).toolbar { CloseSheet() }
             case .reminders: ReminderSettings().toolbar { CloseSheet() }
+            case .widgets(let panel):
+                WidgetPreview(book: book, expired: model.requiresLogin, panel: panel).toolbar { CloseSheet() }
             }
         }
         .modalSize(width: 570, height: 660)

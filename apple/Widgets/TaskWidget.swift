@@ -55,13 +55,10 @@ private struct TaskWidgetView: View {
     let entry: TaskEntry
 
     var body: some View {
-        let list = URL(string: "nufetimetable://tasks")
+        let list = entry.items == nil ? WidgetPanel.tasks.settingsLink : URL(string: "nufetimetable://tasks")
         #if os(iOS)
         if family == .accessoryRectangular {
-            VStack(alignment: .leading, spacing: 3) {
-                Label(entry.items.map { "\($0.count) 项待完成" } ?? "待办未共享", systemImage: "checklist").font(.headline)
-                if let first = entry.items?.rows.first { Text(first.label(at: entry.date)).font(.caption) }
-            }.widgetURL(list)
+            WidgetTaskAccessory(items: entry.items, now: entry.date).widgetURL(list)
         } else {
             board
         }
@@ -71,7 +68,10 @@ private struct TaskWidgetView: View {
     }
 
     private var board: some View {
-        let fallback = URL(string: entry.items?.count == 0 ? "nufetimetable://tasks?new=1" : "nufetimetable://tasks")
+        let fallback =
+            entry.items == nil
+            ? WidgetPanel.tasks.settingsLink
+            : URL(string: entry.items?.count == 0 ? "nufetimetable://tasks?new=1" : "nufetimetable://tasks")
         return WidgetTaskBoard(
             items: entry.items, now: entry.date,
             size: family == .systemSmall ? .small : family == .systemMedium ? .medium : .large, interactive: true

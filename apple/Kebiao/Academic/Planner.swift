@@ -3,6 +3,7 @@ import SwiftUI
 struct ExamsView: View {
     @Environment(AppModel.self) private var model
     let book: Notebook
+    @State var day: Date? = nil
     @State private var all = false
     @State private var query = ""
     @State private var preparing: Exam?
@@ -24,7 +25,7 @@ struct ExamsView: View {
             }
         }
         .task { await load(false) }
-        .sheet(isPresented: $creating) { NavigationStack { ExamEditor(value: nil) }.modalSize() }
+        .sheet(isPresented: $creating) { NavigationStack { ExamEditor(value: nil, initialDay: day) }.modalSize() }
         .sheet(item: $editing) { exam in NavigationStack { ExamEditor(value: exam) }.modalSize() }
         .sheet(item: $preparing) { exam in
             NavigationStack {
@@ -42,13 +43,21 @@ struct ExamsView: View {
 
     private func examList(at now: Date) -> some View {
         let current = model.notebook ?? book
-        let archive = ExamArchive(book: current, all: all, query: query, now: now)
+        let archive = ExamArchive(book: current, all: all, query: query, day: day, now: now)
         return List {
             Section {
                 Picker("范围", selection: $all) {
                     Text("未结束").tag(false)
                     Text("全部考试").tag(true)
                 }.pickerStyle(.segmented)
+                if let day {
+                    HStack {
+                        Label(Campus.ymd(day) + " " + Campus.weekdayText(day), systemImage: "calendar")
+                        Spacer()
+                        Button("不限日期") { self.day = nil }.buttonStyle(.borderless)
+                            .accessibilityIdentifier("exams.clearDay")
+                    }
+                }
                 if loading { ProgressView("查询考试…") }
                 if !issue.isEmpty { NoteBox(message: issue, color: .orange) }
                 if let item = model.cached(.exams) {
@@ -60,7 +69,7 @@ struct ExamsView: View {
             }
             if archive.groups.isEmpty && archive.undated.isEmpty && !loading && issue.isEmpty {
                 ContentUnavailableView(
-                    query.trimmed.isEmpty ? (all ? "暂无考试记录" : "近期没有考试") : "没有匹配的考试",
+                    query.trimmed.isEmpty && day == nil ? (all ? "暂无考试记录" : "近期没有考试") : "没有匹配的考试",
                     systemImage: "pencil.and.list.clipboard"
                 )
                 .listRowBackground(Color.clear)
@@ -140,6 +149,7 @@ struct ExamEditor: View {
     @Environment(AppModel.self) var model
     @Environment(\.dismiss) var dismiss
     var value: Exam?
+    var initialDay: Date?
     var suggestion: Exam?
     var confirmDuration = false
     @State private var durationChecked = false
@@ -239,7 +249,7 @@ struct ExamEditor: View {
             name = draft?.name ?? ""
             room = draft?.room ?? ""
             seat = draft?.seat ?? ""
-            let day = model.selectedDay
+            let day = initialDay ?? model.selectedDay
             let minute = day == Campus.day(.now) ? max(540, (Campus.minute(Date.now) / 30 + 1) * 30) : 540
             start = draft?.start ?? Campus.at(minute, on: day)
             if let draft {

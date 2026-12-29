@@ -266,3 +266,55 @@ private func sample(_ rows: [Course] = [], exams: [Exam] = [], at now: Date = mo
     #expect(WidgetDay(data, from: overnight.end) == nil)
     #expect(data.timeline(from: before, examsOnly: true).contains(overnight.end))
 }
+
+@Test func fixedDayKeepsOnlyFinishedLessonsUntilMidnight() throws {
+    let data = sample(
+        [
+            lesson("第一门", 1...1, 460..<505), lesson("第二门", 4...4, 620..<665), lesson("第三门", 7...8, 830..<910),
+            lesson("明天上", 2...3, 540..<620, day: 2),
+        ], exams: [exam("已交卷", 690, 800)])
+    let end = moment(910)
+    #expect(WidgetDay(data, from: end)?.date == moment(1440))
+    let pinned = try #require(WidgetDay(data, from: end, mode: .today))
+    #expect(pinned.date == monday && pinned.items.map(\.name) == ["第一门", "第二门", "第三门"])
+    #expect(pinned.visible(at: end, limit: 2).map(\.name) == ["第二门", "第三门"])
+    #expect(pinned.focus(at: end) == nil)
+    #expect(pinned.items.allSatisfy { $0.muted(at: end, finished: .gray) })
+    #expect(WidgetDay(data, from: end, mode: .today, finished: .hidden) == nil)
+    #expect(WidgetDay(data, from: moment(1440), mode: .today)?.items.map(\.name) == ["明天上"])
+    #expect(data.emptyText(at: moment(1450 + 1440), mode: .today) == "今天没课")
+}
+
+@Test func widgetPlacementAndLocalChoicesDoNotLeakAcrossTerms() throws {
+    var data = sample([lesson("本周", 1...2, 500..<585)])
+    let now = moment(601)
+    let first = WidgetWeek(data, now: now, weekStart: .current)
+    let second = WidgetWeek(data, now: now, weekStart: .following, weekends: true)
+    #expect(first.number == 1 && first.grid.days.count == 5)
+    #expect(second.number == 2 && second.grid.days.count == 7)
+    #expect(first.progress.completed == 1 && second.progress.completed == 0)
+    #expect(Set(WidgetWeekStart.allCases.map(\.fileName)).count == WidgetWeekStart.allCases.count)
+    let page = WeekPage(monday: second.monday, chosenOn: now, firstMonday: monday, semesterID: 1)
+    #expect(page.selected(at: now, in: data) == second.monday)
+    #expect(page.selected(at: Campus.adding(1, to: now), in: data) == nil)
+    data.semesterID = 2
+    #expect(page.selected(at: now, in: data) == nil)
+    for item in WidgetPanel.allCases { #expect(WidgetPanel(link: item.settingsLink) == item) }
+    #expect(WidgetPanel(link: URL(string: "https://widgets?panel=tasks")!) == nil)
+}
+
+@Test func widgetStylesCanFollowAppOrRemainIndependentWithoutGrantingVisibility() throws {
+    var book = Sample.notebook(now: monday)
+    let user = WidgetDisplay(
+        scale: .duration, day: .today, list: true, finished: .original, week: .following, weekends: true)
+    let standalone = WidgetDisplay(scale: .periods, day: .tomorrow, list: false, finished: .hidden)
+    let before = book.widgetSnapshot(expired: false, now: monday)
+    #expect(standalone.resolved(in: before, independent: false) == standalone)
+    book.preferences.widgetDisplay = user
+    let saved = book.widgetSnapshot(expired: false, now: monday)
+    let data = try JSONDecoder().decode(WidgetSnapshot.self, from: JSONEncoder().encode(saved))
+    #expect(standalone.resolved(in: data, independent: false) == user)
+    #expect(standalone.resolved(in: data, independent: true) == standalone)
+    #expect(data.tasks == nil && data.entries.allSatisfy { $0.teacher == nil && $0.seat == nil })
+    #expect(try JSONDecoder().decode(Notebook.self, from: JSONEncoder().encode(book)).preferences.widgetDisplay == user)
+}
