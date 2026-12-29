@@ -18,7 +18,7 @@ private extension AcademicRequest {
         case .studentInfo: "学籍信息"
         case .free, .roomOptions: "空教室查询"
         case .rooms, .roomTable: "教室课表"
-        case .lessons: "全校开课"
+        case .lessons, .teachers: "全校开课"
         case .classes, .classTable: "班级课表"
         case .turns, .catalog, .plans: "选课查询"
         case .refreshLog: "同步记录"
@@ -93,7 +93,7 @@ extension SchoolClient {
                     "id": row["id"], "title": .string(row.pick("title", "item")),
                     "content": .string(row["content"].text.plainHTML),
                     "send_time": .string(row.pick("sendDateTime", "createDateTime")), "read": row["read"],
-                    "force_confirm": .bool(row["forceConfirm"].yes),
+                    "force_confirm": .bool(row["forceConfirm"].yes), "archived": .bool(row["archived"].yes),
                     "kind": row["item"] == .null ? "notice" : "notification",
                 ]
             }
@@ -111,24 +111,15 @@ extension SchoolClient {
                 "units": units,
             ]
         case .free(let query):
-            let date = JSON.string(query.date)
-            var payload: [String: JSON] = [
-                "buildingId": "", "campusId": .int(query.campus), "roomId": "", "hasDataPermission": false,
-                "seatsForLessonGte": query.seats > 0 ? .int(query.seats) : "",
-                "dateTimeSegmentCmd": [
-                    "startDateTime": date, "endDateTime": date, "startTime": "", "endTime": "",
-                    "units": .array(query.units.map { .string(String($0)) }),
-                ],
-            ]
-            if let type = query.type { payload["roomType"] = .int(type) }
-            let data = try await json("/student/ws/room-borrow/free-list", body: .object(payload))
+            try query.validate()
+            let data = try await json("/student/ws/room-borrow/free-list", body: query.schoolPayload)
             guard data["roomList"].isArray else { throw CampusError.invalid("未找到空教室查询结果。") }
             let rooms = data["roomList"].list.map { row -> JSON in
                 [
                     "id": row["id"], "name": row["nameZh"], "seats": row["seatsForLesson"],
                     "type": row["roomType"]["nameZh"],
                     "campus": row["building"]["campus"]["nameZh"], "building": row["building"]["nameZh"],
-                    "floor": row["floor"],
+                    "floor": row["floor"], "remark": row["remark"],
                 ]
             }
             return ["rooms": .array(rooms)]
@@ -136,29 +127,11 @@ extension SchoolClient {
             let data = try await json(for: .textbooks) { studentID in
                 ("/student/for-std/my-textbook/search", ["semesterAssoc": "\(sid)", "studentId": "\(studentID)"])
             }
-            let books = data["data"].list.flatMap { $0["studentTextbooks"].list }.map { row -> JSON in
-                let book = row["textbook"]
-                return [
-                    "name": book["nameZh"], "author": book["author"], "isbn": book["isbn"],
-                    "publisher": book["publishingHouse"], "edition": book["edition"],
-                    "type": book["textbookType"]["nameZh"],
-                    "count": row["count"], "received_count": row["receiveCount"],
-                ]
-            }
-            return ["textbooks": .array(books)]
+            return try AcademicParser.textbooks(data, semester: sid)
         case .otherExams:
             return try AcademicParser.otherExams(await html("/student/for-std/other-exam-signup"))
         case .studentInfo:
-            let table = try AcademicParser.table(await html("/student/for-std/student-info"))
-            let allowed = ["学号", "姓名", "行政班", "专业院系", "年级", "专业", "学制", "学历层次", "培养层次", "校区", "院系", "学籍状态"]
-            var result: [String: JSON] = [:]
-            for row in table {
-                for index in row.indices where index + 1 < row.count {
-                    let key = row[index].trimmingCharacters(in: CharacterSet(charactersIn: "：: "))
-                    if allowed.contains(key), !allowed.contains(row[index + 1]) { result[key] = .string(row[index + 1]) }
-                }
-            }
-            return ["fields": .object(result)]
+            return try AcademicParser.studentInfo(await html("/student/for-std/student-info"))
         case .classes(let grade):
             var params = ["enabled": "true", "bizTypeId": "2"]
             if !grade.isEmpty { params["grades[]"] = grade }
@@ -182,68 +155,50 @@ extension SchoolClient {
                 throw CampusError.invalid("学校返回的班级不一致。")
             }
             let lessons = data["lessons"].list.map(AcademicParser.lesson)
-            return ["activities": .array(lessons.flatMap(AcademicParser.activities)), "lessons": .array(lessons)]
-        case .lessons(let sid, let query, let available, let noConflict):
-            var params = ["queryPage__": "1,100"]
-            if !query.isEmpty { params["courseNameZhLike"] = query }
+            return [
+                "activities": .array(lessons.flatMap(AcademicParser.activities)), "lessons": .array(lessons),
+                "current_week": data["currentWeek"], "semester_id": data["semester"]["id"],
+                "partial": .bool(
+                    lessons.contains { AcademicParser.activities($0).count != AcademicParser.segments($0).count }),
+            ]
+        case .teachers(let name):
+            guard (1...80).contains(name.trimmed.count) else { throw CampusError.invalid("请输入教师姓名。") }
+            let data = try await json(
+                "/student/ws/teacher/query-by-term", query: ["term": name.trimmed, "teaching": "true", "zaiZhi": "true"])
+            guard data.isArray else { throw CampusError.invalid("未能取得教师查询结果。") }
+            return [
+                "teachers": .array(
+                    data.list.compactMap { item -> JSON? in
+                        guard let id = item["id"].int, id > 0 else { return nil }
+                        return [
+                            "id": .int(id), "name": .string(item.pick("nameZh", "name", "text").or(name)),
+                            "department": item["department"]["nameZh"],
+                        ]
+                    })
+            ]
+        case .lessons(let sid, let query, let available, let avoid, let page, let match):
+            let params = try match.params(query, page: page)
             let data = try await json(for: .lessons) { studentID in
                 ("/student/for-std/lesson-search/semester/\(sid)/search/\(studentID)", params)
             }
             guard data["data"].isArray else { throw CampusError.invalid("学校未返回开课列表。") }
-            let lessons = data["data"].list.compactMap { item -> JSON? in
+            let total = data["_page_"]["totalRows"].int ?? data["totalRows"].int ?? data["total"].int
+            let raw = data["data"].list
+            let slots = CampusPeriod.list(options: nil, courses: term.courses)
+            let lessons = raw.compactMap { item -> JSON? in
                 let row = AcademicParser.lesson(item)
                 if available && (row["remaining"].int ?? 0) <= 0 { return nil }
-                let slots = AcademicParser.activities(row)
-                let conflicts = term.courses.filter { course in
-                    slots.contains { slot in
-                        slot["weekday"].int == course.weekday && (slot["startUnit"].int ?? 99) <= course.endUnit
-                            && (slot["endUnit"].int ?? 0) >= course.startUnit
-                            && !Set(slot["weekIndexes"].list.compactMap(\.int)).isDisjoint(with: course.weeks)
-                    }
-                }
-                if noConflict && (!conflicts.isEmpty || slots.isEmpty) { return nil }
-                var value = row.fields
-                value["has_conflict"] = .bool(!conflicts.isEmpty)
-                value["conflicts"] = .array(Set(conflicts.map(\.name)).sorted().map(JSON.string))
-                return .object(value)
+                let lesson = LessonMatch(row, term: term, periods: slots)
+                if avoid && !lesson.clear { return nil }
+                return lesson.record
             }
-            return ["lessons": .array(lessons), "truncated": .bool(data["data"].list.count == 100)]
+            let hasMore = total.map { page * 100 < $0 } ?? (raw.count == 100)
+            return [
+                "lessons": .array(lessons), "truncated": .bool(hasMore), "has_more": .bool(hasMore),
+                "total": total.map(JSON.int) ?? .null, "page": .int(page), "semester_id": .int(sid),
+            ]
         default:
             throw CampusError.invalid("该功能需要连接南财课表服务。")
-        }
-    }
-}
-
-extension AcademicParser {
-    static func lesson(_ row: JSON) -> JSON {
-        let names = row["teacherAssignmentList"].list.map { $0["person"]["nameZh"] }
-        let left = row["limitCount"].int.flatMap { limit -> Int? in
-            guard limit >= 0, let taken = row["stdCount"].int, taken >= 0 else { return nil }
-            return limit - taken
-        }
-        return [
-            "id": row["id"], "code": row["code"], "course_name": row["course"]["nameZh"],
-            "credits": row["course"]["credits"], "department": row["openDepartment"]["nameZh"],
-            "schedule": row["scheduleText"]["dateTimePlacePersonText"]["textZh"], "teachers": .array(names),
-            "selected_count": row["stdCount"], "limit_count": row["limitCount"], "remaining": left.map(JSON.int) ?? .null,
-            "exam_mode": row["examMode"]["nameZh"],
-        ]
-    }
-
-    static func activities(_ lesson: JSON) -> [JSON] {
-        let pattern = #"(\S+?)周\s+星期([一二三四五六日天])\s+(\d+)[~～-](\d+)节(?:\s+(.*))?$"#
-        return lesson["schedule"].text.components(separatedBy: CharacterSet(charactersIn: ";；\n")).compactMap { segment in
-            guard let parts = segment.trimmed.matches(pattern, limit: 1).first,
-                let day = Campus.weekdays.firstIndex(of: parts[2] == "天" ? "日" : parts[2]),
-                let start = Int(parts[3]), let end = Int(parts[4]), (1...48).contains(start), (start...48).contains(end),
-                let weeks = try? TimetableImport.weeks(parts[1])
-            else { return nil }
-            let place = parts[5].split(separator: " ").dropLast()
-            return [
-                "lesson_id": lesson["id"], "courseName": lesson["course_name"], "teachers": lesson["teachers"],
-                "weekday": .int(day + 1), "startUnit": .int(start), "endUnit": .int(end),
-                "weekIndexes": .array(weeks.map(JSON.int)), "room": .string(place.last.map(String.init) ?? ""),
-            ]
         }
     }
 }

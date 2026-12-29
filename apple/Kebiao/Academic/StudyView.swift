@@ -50,7 +50,9 @@ struct StudyView: View {
                         let summary = model.cached(.program).map { Graduation($0.value) }
                         StudyRow(
                             symbol: "graduationcap.fill", color: .green, name: "毕业进度",
-                            detail: summary.map { "已通过 \($0.earned.display) 学分 · 在修 \($0.taking.display) 学分" }
+                            detail: summary.map {
+                                "已通过 \($0.knowsEarned ? $0.earned.display : "—") 学分 · 在修 \($0.knowsTaking ? $0.taking.display : "—") 学分"
+                            }
                                 ?? "查看培养方案和模块修读情况")
                     }
                     NavigationLink {
@@ -60,7 +62,7 @@ struct StudyView: View {
                         StudyRow(
                             symbol: "megaphone.fill", color: .pink, name: "教务通知",
                             detail: rows.map {
-                                "\($0.filter { !$0["read"].yes }.count) 条未读 · " + ($0.first?["title"].text ?? "通知列表")
+                                "\($0.filter { !book.isRead($0) }.count) 条未读 · " + ($0.first?["title"].text ?? "通知列表")
                             }
                                 ?? "查看学校发布的通知")
                     }

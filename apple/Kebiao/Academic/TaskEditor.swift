@@ -6,6 +6,9 @@ struct TaskEditor: View {
     var value: Assignment?
     var linkedCourse: TaskCourse?
     var suggestedDay: Date?
+    var suggestedTitle = ""
+    var suggestedNote = ""
+    var suggestedDue: Date?
     var onSaved: ((Assignment) -> Void)?
     @FocusState private var editingTitle: Bool
     @State private var loaded = false
@@ -149,15 +152,15 @@ struct TaskEditor: View {
 
     private func load(_ item: Assignment?) {
         base = item
-        title = item?.title ?? ""
-        note = item?.note ?? ""
+        title = item?.title ?? suggestedTitle
+        note = item?.note ?? suggestedNote
         done = item?.done ?? false
         priority = item?.priority ?? .none
         course = item?.course ?? linkedCourse
         timing = item?.timing ?? .timed
         reminder = item?.remind ?? false
         due =
-            item?.due
+            item?.due ?? suggestedDue
             ?? max(Campus.at(1260, on: suggestedDay ?? model.selectedDay), Campus.at(Campus.minute(.now) + 60, on: .now))
     }
 

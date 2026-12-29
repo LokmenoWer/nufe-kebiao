@@ -61,7 +61,14 @@ enum ScheduleExport {
             return "\"" + safe.replacingOccurrences(of: "\"", with: "\"\"") + "\""
         }
         let keys = ["semester_name", "course_code", "course_name", "course_property", "credits", "grade", "grade_point"]
-        let lines = grades.map { row in keys.map { quote(row[$0].text) }.joined(separator: ",") }
+        let lines = grades.map { row in
+            keys.map { key in
+                if !row["published"].yes && (key == "grade" || key == "grade_point") {
+                    return quote(key == "grade" ? "待发布" : "")
+                }
+                return quote(row[key].text)
+            }.joined(separator: ",")
+        }
         return Data(("\u{FEFF}学期,课程代码,课程,性质,学分,成绩,绩点\r\n" + lines.joined(separator: "\r\n") + "\r\n").utf8)
     }
 }

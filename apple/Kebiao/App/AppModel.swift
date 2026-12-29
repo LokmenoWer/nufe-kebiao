@@ -18,7 +18,7 @@ enum ScheduleMode: String, CaseIterable { case day = "日", week = "周" }
 
 enum Modal: Identifiable, Hashable {
     case meeting(Meeting), course(Course?), assignment(Assignment?), exam(Exam?), search, dates, semester
-    case changes, connect, exams, tasks, reminders, shareWeek
+    case changes, connect, exams, tasks, reminders, shareWeek, grades, notices, selection, program
     var id: Self { self }
 }
 
@@ -53,6 +53,7 @@ final class AppModel {
     }
     @ObservationIgnored private var planUpdate: Task<Void, Never>?
     @ObservationIgnored private var pendingLink: URL?
+    @ObservationIgnored private var recordTickets: [AcademicRequest: UUID] = [:]
     @ObservationIgnored private var operation = UUID()
     @ObservationIgnored private var lastPlan = Date.distantPast
     @ObservationIgnored private var lastAttempt = Date.distantPast
@@ -129,6 +130,8 @@ final class AppModel {
     ) throws {
         if saving && !preview { try vault.save(book) }
         planner.reset()
+        lastAttempt = .distantPast
+        recordTickets.removeAll()
         operation = UUID()
         loading = false
         web = nil
@@ -155,7 +158,10 @@ final class AppModel {
         guard url.scheme == "nufetimetable", let host = url.host else { return }
         if !restored { pendingLink = url; return }
         guard let book = notebook else { return }
-        guard ["day", "week", "tasks", "exams", "changes", "study"].contains(host) else { return }
+        guard
+            ["day", "week", "tasks", "exams", "changes", "study", "grades", "notices", "program", "selection"].contains(
+                host)
+        else { return }
         if book.primaryID != book.selectedID { selectCached(book.primaryID) }
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
         let date = query?.first { $0.name == "date" }?.value.flatMap(Campus.date)
@@ -164,8 +170,12 @@ final class AppModel {
         let target = date ?? (host == "week" ? upcoming?.day : nil) ?? now
         selectedDay = book.primary.term.closestDay(to: target)
         mode = host == "week" ? .week : .day
-        tab = host == "study" ? .study : .schedule
+        tab = ["study", "grades", "notices", "program", "selection"].contains(host) ? .study : .schedule
         switch host {
+        case "grades" where book.supports(.grades(book.primaryID)): modal = .grades
+        case "notices" where book.supports(.notices): modal = .notices
+        case "program" where book.supports(.program): modal = .program
+        case "selection" where book.supports(.turns): modal = .selection
         case "exams": modal = .exams
         case "tasks":
             if let id = Assignment.linkID(url), let task = book.assignments.first(where: { $0.id == id }) {
@@ -266,6 +276,7 @@ final class AppModel {
         do {
             if !preview { try vault.erase() }
             planner.reset()
+            recordTickets.removeAll()
             operation = UUID()
             loading = false
             planUpdate?.cancel()
@@ -372,7 +383,11 @@ extension AppModel {
         } catch is CancellationError { return } catch {
             guard ticket == operation else { return }
             syncMessage = error.localizedDescription
-            if (error as? CampusError)?.requiresLogin == true { markExpired() }
+            if (error as? CampusError)?.requiresLogin == true {
+                markExpired()
+            } else if isPrimary && !requiresLogin && notebook?.status != "error" {
+                change { $0.status = "error" }
+            }
         }
     }
 
@@ -393,12 +408,12 @@ extension AppModel {
             if background && !original.preferences.reminders.academics && request != .exams { continue }
             let age: TimeInterval = request == .program ? 86_400 : 3_600
             if !force, let key = request.cacheKey, let cached = notebook?.cache[key],
-                Date().timeIntervalSince(cached.date) < age
+                cached.canReuse(interval: age)
             {
                 continue
             }
             // 课表本身可能仍是最新的。学业请求也要计入前台刷新间隔，避免失败后每次切回都重发。
-            if school != nil { lastAttempt = .now }
+            lastAttempt = .now
             do { _ = try await academic(request, force: force) } catch {
                 if Task.isCancelled || notebook?.id != original.id { return }
                 failure = failure ?? error.localizedDescription
@@ -440,10 +455,13 @@ extension AppModel {
 
     func academic(_ request: AcademicRequest, force: Bool = false) async throws -> JSON {
         guard let original = notebook else { throw CampusError.expired }
-        if let cached = cached(request), demo || (!force && Date().timeIntervalSince(cached.date) < 300) {
+        if let cached = cached(request), demo || (!force && cached.canReuse()) {
             return cached.value
         }
         let ticket = operation
+        let revision = UUID()
+        recordTickets[request] = revision
+        defer { if recordTickets[request] == revision { recordTickets[request] = nil } }
         do {
             let value: JSON
             let connection: Connection
@@ -460,20 +478,65 @@ extension AppModel {
             }
             try Task.checkCancellation()
             guard var book = notebook, ticket == operation else { throw CancellationError() }
+            try request.validate(value)
+            guard recordTickets[request] == revision else { return cached(request)?.value ?? value }
             if request.cacheKey != nil {
                 let before = cached(request)?.value
                 try book.store(value, for: request)
                 book.connection = connection
                 try commit(book, schedule: request == .exams)
-                if let before, book.preferences.reminders.academics,
+                let notify: Bool
+                if case .grades(let semester) = request { notify = semester == book.primaryID } else { notify = true }
+                if notify, !value["stale"].yes, let before, book.preferences.reminders.academics,
                     let text = AcademicUpdate.message(for: request, before: before, after: value)
                 {
-                    await reminders.announce(title: "学业动态", body: text, target: request == .exams ? "exams" : "study")
+                    let page: String =
+                        switch request {
+                        case .exams: "exams"
+                        case .notices: "notices"
+                        case .grades: "grades"
+                        default: "study"
+                        }
+                    await reminders.announce(title: "学业动态", body: text, target: page)
                 }
+            } else if book.connection.sessionChanged(connection) {
+                book.connection = connection
+                try commit(book, schedule: false)
             }
             return value
         } catch {
             if ticket == operation && (error as? CampusError)?.requiresLogin == true { markExpired() }
+            throw error
+        }
+    }
+
+    func markNoticeRead(_ row: JSON) async throws {
+        guard let book = notebook, row["kind"].text == "notice", !row["force_confirm"].yes,
+            let id = row["id"].int, id > 0, !book.isRead(row),
+            cached(.notices)?.value["notices"].list.contains(where: {
+                Notebook.noticeKey($0) == Notebook.noticeKey(row) && !$0["force_confirm"].yes
+            }) == true
+        else { throw CampusError.invalid("通知状态已变化，请刷新后核对。") }
+        let ticket = operation
+        do {
+            let connection: Connection
+            if let web {
+                let result = try await web.call("/api/notices/\(id)/read", body: [:])
+                guard result["ok"].yes else { throw CampusError.invalid("未能确认已读状态，请刷新列表。") }
+                connection = .web(await web.credentials)
+            } else if let school {
+                try await school.markNoticeRead(id)
+                connection = .school(await school.credentials)
+            } else {
+                throw CampusError.unavailable
+            }
+            guard var current = notebook, operation == ticket else { throw CancellationError() }
+            recordTickets[.notices] = nil
+            current.connection = connection
+            current.markNotice(row, onServer: true)
+            try commit(current, schedule: false)
+        } catch {
+            if operation == ticket && (error as? CampusError)?.requiresLogin == true { markExpired() }
             throw error
         }
     }

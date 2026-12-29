@@ -79,15 +79,45 @@ struct FeedImport: Sendable {
 extension Exam {
     static func parse(_ row: JSON) -> Exam? {
         let name = row.pick("course", "name")
-        let parser = ISO8601DateFormatter()
-        guard !name.isEmpty, let start = parser.date(from: row["start_at"].text),
-            let end = parser.date(from: row["end_at"].text), end > start
-        else { return nil }
+        guard !name.isEmpty else { return nil }
+        let start: Date, end: Date
+        if let a = instant(row["start_at"].text), let b = instant(row["end_at"].text) {
+            guard b > a else { return nil }
+            (start, end) = (a, b)
+        } else if let range = schedule(row["time"].text, day: row["date"].text) {
+            (start, end) = range
+        } else {
+            return nil
+        }
         let building = row["building"].text, room = row["room"].text
         let location = [row["campus"].text, room.hasPrefix(building) ? "" : building, room].joinedNonempty(" ")
         return Exam(
-            id: row["exam_id"].text.or("\(name)-\(row["start_at"].text)"),
+            id: row["exam_id"].text.or("\(name)-\(Int(start.timeIntervalSince1970))"),
             name: name, start: start, end: end, room: location, seat: row["seat_no"].text,
             kind: row["type"].text.or("考试"))
+    }
+
+    private static func instant(_ text: String) -> Date? {
+        if text.isEmpty { return nil }
+        let parser = ISO8601DateFormatter()
+        if let value = parser.date(from: text) { return value }
+        parser.formatOptions.insert(.withFractionalSeconds)
+        if let value = parser.date(from: text) { return value }
+        guard let m = text.matches(#"^(\d{4}-\d{1,2}-\d{1,2})[ T](\d{1,2}:\d\d(?::\d\d)?)$"#, limit: 1).first,
+            let date = Campus.date(m[1]), let minute = Campus.minute(m[2])
+        else { return nil }
+        return Campus.at(minute, on: date)
+    }
+
+    static func schedule(_ text: String, day: String = "") -> (Date, Date)? {
+        let clean = text.replacingOccurrences(of: "：", with: ":")
+        guard
+            let range = clean.matches(#"(?<![\d:])(\d{1,2}:\d\d)(?::\d\d)?\s*[~～–—至-]\s*(\d{1,2}:\d\d)(?!\d)"#, limit: 1)
+                .first,
+            let first = Campus.minute(range[1]), let last = Campus.minute(range[2]), last > first
+        else { return nil }
+        let stamp = clean.matches(#"(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})"#, limit: 1).first
+        guard let date = Campus.date(stamp.map { Array($0.dropFirst()).joined(separator: "-") } ?? day) else { return nil }
+        return (Campus.at(first, on: date), Campus.at(last, on: date))
     }
 }

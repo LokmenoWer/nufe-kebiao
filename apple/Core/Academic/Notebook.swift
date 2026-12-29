@@ -126,6 +126,7 @@ struct Notebook: Codable, Sendable {
     var taskList: ReminderConnection?
     var courseCalendar: CalendarConnection?
     var removedTasks: [RemovedTask]?
+    var localNoticeReads: Set<String>?
     var favorites: [Int: String] = [:]
     var kind: SourceKind { connection.kind }
     var current: TermBook {
@@ -193,10 +194,29 @@ struct Notebook: Codable, Sendable {
     }
 
     mutating func store(_ result: JSON, for request: AcademicRequest, now: Date = .now) throws {
+        try request.validate(result)
         guard let key = request.cacheKey else { return }
+        if let prior = cache[key] {
+            if result["stale"].yes {
+                throw CampusError.invalid("服务暂时未能从学校更新，正在使用本机记录。")
+            }
+            if let source = result["fetched_at"].date, let old = prior.value["fetched_at"].date, source < old {
+                throw CampusError.invalid("返回的记录早于本机版本，已保留较新的数据。")
+            }
+        }
+        if request == .notices, localNoticeReads != nil {
+            localNoticeReads?.formIntersection(result["notices"].list.compactMap(Self.noticeKey))
+        }
         if case .exams = request {
             guard result["exams"].isArray else { throw CampusError.invalid("考试数据格式异常。") }
-            let updated = result["exams"].list.compactMap(Exam.parse)
+            var index: [String: Exam] = [:]
+            for row in result["exams"].list.compactMap(Exam.parse) {
+                guard index[row.id] == nil || index[row.id] == row else {
+                    throw CampusError.invalid("考试编号重复且场次不一致，已保留原记录。")
+                }
+                index[row.id] = row
+            }
+            let updated = Array(index.values)
             if updated.isEmpty && !result["exams"].list.isEmpty && exams.contains(where: { !$0.custom && $0.end > now }) {
                 throw CampusError.invalid("未能确认新考试时间，暂时保留原提醒。")
             }

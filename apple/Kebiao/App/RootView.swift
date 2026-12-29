@@ -41,6 +41,7 @@ struct RootView: View {
                 WelcomeView()
             }
         }
+        .id(model.notebook?.id)
         .sheet(item: $model.modal) { item in
             if let book = model.notebook, let agenda = model.agenda {
                 ModalScreen(item: item, book: book, agenda: agenda)
@@ -149,6 +150,10 @@ struct ModalScreen: View {
             case .semester: SemesterView(book: book)
             case .changes: ChangesView(book: book)
             case .connect: WelcomeView(reconnect: true).toolbar { CloseSheet(title: "取消") }
+            case .grades: GradesView(book: book).toolbar { CloseSheet() }
+            case .notices: NoticesView().toolbar { CloseSheet() }
+            case .program: ProgramView().toolbar { CloseSheet() }
+            case .selection: SelectionView().toolbar { CloseSheet() }
             case .exams: ExamsView(book: book).toolbar { CloseSheet() }
             case .tasks: TasksView(book: book).toolbar { CloseSheet() }
             case .reminders: ReminderSettings().toolbar { CloseSheet() }

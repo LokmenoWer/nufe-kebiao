@@ -96,7 +96,17 @@ struct DemoServerTests {
         await #expect(throws: CampusError.self) {
             try await client.saveSelection(turn: turn, draft: frozen, replacing: nil)
         }
-        _ = try await client.call("/api/course-selection/plans/\(id)/cancel", body: [:])
+        let counts = try await client.lessonCounts(draft.ids)
+        #expect(counts.counts.count == 2)
+        var restored = SelectionDraft(previous: receipt)
+        #expect(restored.ids == draft.ids)
+        restored.move(0, by: 1)
+        let changed = try await client.saveSelection(turn: turn, draft: restored, replacing: receipt)
+        #expect(changed["id"].int == id && changed["lessons"][0]["name"].text == "瑜伽2")
+        await #expect(throws: CampusError.self) { try await client.changePlan(receipt, action: .cancel) }
+        await #expect(throws: CampusError.self) { try await client.changePlan(changed, action: .run) }
+        let cancelled = try await client.changePlan(changed, action: .cancel)
+        #expect(cancelled["status"].text == "cancelled")
         let plans = try await client.academic(.plans)
         #expect(plans["plans"][0]["status"].text == "cancelled")
         _ = try await client.call("/api/logout", body: [:])
@@ -119,15 +129,32 @@ struct DemoServerTests {
         ]
         for (request, key) in expected {
             let data = try await client.academic(request)
+            try request.validate(data)
             #expect(!data[key].list.isEmpty, "缺少 \(key)")
         }
         for request in [AcademicRequest.classTable(161, 1), .roomTable(161, 101)] {
             let data = try await client.academic(request)
+            try request.validate(data)
             let reference = try ReferenceSchedule(data, base: term)
             #expect(!reference.agenda.meetings.isEmpty)
         }
+        let clock = AcademicRequest.FreeQuery(date: Campus.ymd(.now), units: [], campus: 2, seats: 0, start: 500, end: 600)
+        let repeated = AcademicRequest.FreeQuery(
+            date: Campus.ymd(.now), units: [1], campus: 2, seats: 0, weeks: [1, 3], weekdays: [2, 4])
+        for params in [clock, repeated] {
+            let rooms = try await client.academic(.free(params))
+            #expect(rooms["rooms"].isArray)
+        }
         let info = try await client.academic(.studentInfo)
         #expect(!info["fields"].fields.isEmpty)
+        try AcademicRequest.studentInfo.validate(info)
+        for request in [AcademicRequest.exams, .refreshLog, .plans, .turns, .catalog(122385, 1321, "")] {
+            try request.validate(await client.academic(request))
+        }
+        let confirmation = try await client.call("/api/notices/1/read", body: [:])
+        #expect(confirmation["ok"].yes)
+        let notices = try await client.academic(.notices, refresh: true)
+        #expect(notices["notices"].list.contains { $0["id"].int == 1 && $0["read"].yes })
         _ = try await client.call("/api/logout", body: [:])
     }
 

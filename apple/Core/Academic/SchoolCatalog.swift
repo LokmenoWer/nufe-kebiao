@@ -68,7 +68,8 @@ enum SchoolCatalog {
         let teachers = row["teachers"].list.map { $0["nameZh"] }
         return [
             "id": .int(id), "code": row["code"], "name": .string(name), "course_name": .string(course),
-            "time": row["dateTimePlace"]["textZh"], "campus": row["campus"]["nameZh"],
+            "credits": row["course"]["credits"], "course_pack": row["coursePackAssoc"],
+            "course_id": row["course"]["id"], "time": row["dateTimePlace"]["textZh"], "campus": row["campus"]["nameZh"],
             "teachers": .array(teachers), "limit_count": row["limitCount"], "selected": .bool(selected),
             "selected_count": count(row["selectedCount"]).map(JSON.int) ?? .null,
         ]

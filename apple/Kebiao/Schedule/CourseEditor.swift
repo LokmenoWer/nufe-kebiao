@@ -6,6 +6,7 @@ struct CourseEditor: View {
     let value: Course?
     let agenda: Agenda
     var saved: (() -> Void)?
+    var suggestion: Course?
     @FocusState private var editingRoom: Bool
     @State private var name = ""
     @State private var teacher = ""
@@ -103,10 +104,11 @@ struct CourseEditor: View {
         .onAppear {
             guard !initialized else { return }
             initialized = true
+            let value = value ?? suggestion
             day = value?.weekday ?? Campus.weekday(model.selectedDay)
             name = value?.name ?? ""
             teacher = value?.teachers ?? ""
-            room = value?.room ?? ""
+            room = value?.location ?? ""
             remark = value?.remark ?? ""
             if let value {
                 units = value.startUnit...value.endUnit
@@ -138,16 +140,19 @@ struct CourseEditor: View {
         let course = Course(
             id: value?.id ?? UUID(), name: name.trimmed, teachers: teacher.trimmed, room: room.trimmed,
             weekday: day, weeks: weeks.sorted(), startUnit: units.lowerBound, endUnit: units.upperBound,
-            startMinute: Campus.minute(start), endMinute: Campus.minute(end), remark: remark.trimmed, custom: true)
+            startMinute: Campus.minute(start), endMinute: Campus.minute(end), code: value?.code ?? suggestion?.code ?? "",
+            credits: value?.credits ?? suggestion?.credits ?? "", remark: remark.trimmed, custom: true)
         let conflicts = weeks.flatMap { week in
             let date = Campus.adding(day - 1, to: agenda.term.monday(week))
             return agenda.conflicts(with: Meeting(course: course, day: date, color: 0))
         }
-        if conflicts.isEmpty {
-            save(course)
-        } else {
-            conflict = Set(conflicts.map(\.course.name)).sorted().joined(separator: "、"); pending = course
+        let examConflicts = weeks.flatMap { week -> [String] in
+            let date = Campus.adding(day - 1, to: agenda.term.monday(week))
+            let from = Campus.at(Campus.minute(start), on: date), to = Campus.at(Campus.minute(end), on: date)
+            return (model.notebook?.exams ?? []).filter { $0.start < to && from < $0.end }.map { "考试 · " + $0.name }
         }
+        let names = Set(conflicts.map(\.course.name) + examConflicts)
+        if names.isEmpty { save(course) } else { conflict = names.sorted().joined(separator: "、"); pending = course }
     }
 
     private func save(_ course: Course) {

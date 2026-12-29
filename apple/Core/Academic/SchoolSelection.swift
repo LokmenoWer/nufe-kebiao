@@ -60,6 +60,7 @@ extension SchoolClient {
         for profile in students.list.prefix(10) {
             guard let id = profile["id"].int, id > 0 else { continue }
             let data = try await readSelection("/open-turns/\(id)")
+            guard data.isArray else { throw CampusError.invalid("批次列表格式异常。") }
             turns += data.list.compactMap { SchoolCatalog.turn($0, student: id) }
         }
         return ["turns": .array(turns), "server_time": .number(Date.now.timeIntervalSince1970)]
@@ -73,6 +74,7 @@ extension SchoolClient {
             throw CampusError.invalid("学校未返回本批次学期。")
         }
         let choices = try await readSelection("/selected-lessons" + suffix)
+        guard choices.isArray else { throw CampusError.invalid("无法核实已选课程。") }
         let selected = Set(choices.list.compactMap { $0["id"].int })
         let tabs = SchoolCatalog.tabs(options)
         let active = category.isEmpty ? (tabs.first?["id"].text ?? "default") : category
@@ -146,6 +148,8 @@ extension SchoolClient {
         let total = response["pageInfo"]["totalRows"].int ?? rows.list.count
         return [
             "lessons": .array(lessons), "tabs": .array(tabs), "active_scope": .string(active),
+            "semester_name": options["semester"]["nameZh"], "semester_id": .int(semester), "total": .int(total),
+            "selected_lesson_ids": .array(lessons.filter { $0["selected"].yes }.map { $0["id"] }),
             "truncated": .bool(truncated || total > min(500, rows.list.count)),
         ]
     }

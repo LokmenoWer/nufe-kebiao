@@ -49,7 +49,8 @@ enum Sample {
             value: [
                 "notices": [
                     [
-                        "title": "关于本学期考试安排的通知", "send_time": .string(Campus.stamp(now)), "read": false,
+                        "id": 1, "kind": "notice", "title": "关于本学期考试安排的通知", "send_time": .string(Campus.stamp(now)),
+                        "read": false,
                         "content": "请在考试安排中查看考试时间、考场和座位号。此通知仅用于离线体验。",
                     ]
                 ]

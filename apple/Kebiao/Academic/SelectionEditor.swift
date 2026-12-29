@@ -14,14 +14,65 @@ struct SelectionEditor: View {
     @State private var working = false
     @State private var receipt: JSON?
     @State private var issue = ""
+    @State private var counted: [Int: Int] = [:]
+    @State private var countTime: Date?
+    @State private var countError = ""
+    @State private var counting = false
+    @State private var liveTurn: JSON?
+    @State private var needsCheck = false
+    @State private var countRevision = UUID()
+    var onSaved: ((JSON) -> Void)?
+
+    init(turn: JSON, previous: JSON?, student: Int, id: Int, onSaved: ((JSON) -> Void)? = nil) {
+        self.turn = turn
+        self.previous = previous
+        self.student = student
+        self.id = id
+        self.onSaved = onSaved
+        _draft = State(initialValue: SelectionDraft(previous: previous))
+    }
+
+    private func published(_ row: JSON) -> JSON {
+        guard countTime != nil, let id = row["id"].int else { return row }
+        var fields = row.fields
+        fields["selected_count"] = counted[id].map(JSON.int) ?? .null
+        return .object(fields)
+    }
+
+    private func received(_ data: JSON) {
+        countRevision = UUID()
+        counting = false
+        countTime = nil
+        counted = [:]
+        countError = ""
+        if data["turn"]["id"].int == id, data["turn"]["student_id"].int == student {
+            liveTurn = data["turn"]
+        }
+        draft.reconcile(data["lessons"].list, scope: scope)
+    }
 
     private var locked: Bool {
-        model.web == nil || turn["virtual_wallet"].yes || previous?.planLocked == true || receipt != nil
+        model.web == nil || (liveTurn ?? turn)["virtual_wallet"].yes || previous?.planLocked == true
+            || previous?.matchesTurn(turn) == false || receipt != nil
     }
     var body: some View {
-        AcademicList(request: .catalog(student, id, scope)) { data in
+        AcademicList(
+            request: .catalog(student, id, scope), onValue: received,
+            controls: {
+                if !scope.isEmpty {
+                    Button("回到推荐范围", systemImage: "arrow.uturn.backward") { scope = "" }.disabled(working)
+                }
+            }
+        ) { data in
+            let turn = data["turn"]["id"].int == id ? data["turn"] : self.turn
             Section {
                 Text(turn["name"].text).font(.headline)
+                if !data["semester_name"].text.isEmpty {
+                    Text(data["semester_name"].text).font(.subheadline).foregroundStyle(.secondary)
+                }
+                if !data["selected_lesson_ids"].list.isEmpty {
+                    LabeledContent("本范围已选", value: "\(data["selected_lesson_ids"].list.count) 门")
+                }
                 if let start = turn["start_at"].date, let end = turn["end_at"].date {
                     Text(Campus.stamp(start) + " 至 " + Campus.stamp(end)).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -29,6 +80,9 @@ struct SelectionEditor: View {
                     LabeledContent("批次限选", value: "\(count) 门")
                 }
                 ForEach(turn["rules"].strings, id: \.self) { Text($0).font(.subheadline) }
+                if model.web == nil {
+                    NoteBox(message: "直连可查课程与人数，请在学校系统提交。")
+                }
                 if let receipt {
                     Label("计划已保存 · " + receipt.planStatus, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     NavigationLink("查看我的计划") { PlansView() }
@@ -44,12 +98,28 @@ struct SelectionEditor: View {
                     Text([previous.planStatus, rows.joinedNonempty("、")].joinedNonempty()).font(.subheadline)
                 }
             }
-            if !locked { editor }
+            if !locked {
+                if data["stale"].yes {
+                    NoteBox(message: "当前为旧记录，请刷新后再提交。", color: .orange)
+                } else {
+                    editor
+                }
+            }
             catalog(data)
         }
         .navigationTitle(model.web == nil ? "批次课程" : "选课志愿").compactTitle()
         .searchable(text: $query, prompt: "课程、教师、课号或时间")
         .interactiveDismissDisabled(working)
+        #if os(iOS)
+        .navigationBarBackButtonHidden(working)
+        #endif
+        .onChange(of: scope) { _, _ in
+            countRevision = UUID()
+            counting = false
+            countError = ""
+            counted = [:]
+            countTime = nil
+        }
         .alert(
             previous == nil ? "将志愿提交给课表服务？" : "替换原计划和执行记录？",
             isPresented: $confirm
@@ -73,7 +143,7 @@ struct SelectionEditor: View {
             ForEach(Array(draft.choices.enumerated()), id: \.offset) { index, row in
                 HStack {
                     Text(String(index + 1)).font(.body.bold()).foregroundStyle(Color.brand).frame(minWidth: 18)
-                    SelectionLabel(row: row)
+                    SelectionLabel(row: published(row))
                     Button("上移", systemImage: "arrow.up") { draft.move(index, by: -1) }.disabled(index == 0)
                     Button("下移", systemImage: "arrow.down") { draft.move(index, by: 1) }
                         .disabled(index + 1 == draft.choices.count)
@@ -81,8 +151,11 @@ struct SelectionEditor: View {
                 }.labelStyle(.iconOnly).buttonStyle(.borderless)
             }
             if let validation = draft.issue { Text(validation).font(.footnote).foregroundStyle(.secondary) }
-            if !issue.isEmpty { NoteBox(message: issue, symbol: "exclamationmark.circle", color: .orange) }
-            if !draft.choices.isEmpty {
+            if !issue.isEmpty {
+                NoteBox(message: issue, symbol: "exclamationmark.circle", color: .orange)
+                NavigationLink("核对我的计划") { PlansView() }
+            }
+            if !draft.choices.isEmpty && !needsCheck {
                 PrimaryAction(
                     title: previous == nil ? "检查并提交计划" : "检查并替换计划",
                     symbol: "checklist", busy: working
@@ -99,12 +172,13 @@ struct SelectionEditor: View {
 
     @ViewBuilder
     private func catalog(_ data: JSON) -> some View {
-        let rows = data["lessons"].list.filter { row in
-            let hasSpace = (row["selected_count"].int ?? -1) < (row["limit_count"].int ?? 0)
+        let all = data["lessons"].list.map(published)
+        let rows = all.filter { row in
+            let hasSpace = (row.remainingPlaces ?? 0) > 0
             let matches =
                 row.contains(query, keys: ["name", "course_name", "code", "time", "campus"])
                 || row["teachers"].strings.contains { $0.localizedCaseInsensitiveContains(query.trimmed) }
-            return (!available || (hasSpace && row["limit_count"].int != nil && row["selected_count"].int != nil))
+            return (!available || hasSpace)
                 && matches
         }
         Section("课程 · \(rows.count)") {
@@ -115,15 +189,27 @@ struct SelectionEditor: View {
                 }
             }
             Toggle("只看有余量", isOn: $available)
+            if model.web != nil, !all.isEmpty {
+                Button {
+                    Task { await counts(all) }
+                } label: {
+                    Label(counting ? "正在核对人数…" : "更新课程人数", systemImage: "person.2.badge.gearshape")
+                }.disabled(counting || working)
+            }
+            if let countTime { Text("人数更新于 " + Campus.stamp(countTime)).font(.caption).foregroundStyle(.secondary) }
+            if !countError.isEmpty { Text(countError).font(.footnote).foregroundStyle(.orange) }
+            if all.contains(where: { $0.remainingPlaces == nil }) {
+                Text("部分课程人数或容量未知，未计入有余量的课程。").font(.footnote).foregroundStyle(.secondary)
+            }
             if data["truncated"].yes { Text("服务只返回了部分课程，请切换范围查找。").font(.footnote).foregroundStyle(.orange) }
             RecordRows(rows, empty: "未找到相关课程") { row in
                 let index = row["id"].int.flatMap { draft.ids.firstIndex(of: $0) }
                 let label = row["selected"].yes ? "已选" : row.isCoursePack ? "课程包" : index.map { "志愿 \($0 + 1)" } ?? ""
-                if locked || row["selected"].yes || row.isCoursePack {
+                if locked || row["selected"].yes || row.isCoursePack || row["id"].int == nil {
                     SelectionLabel(row: row, picked: label)
                 } else {
                     Button {
-                        draft.toggle(row)
+                        draft.toggle(row, scope: scope)
                     } label: {
                         HStack {
                             SelectionLabel(row: row, picked: label)
@@ -143,15 +229,37 @@ struct SelectionEditor: View {
         }
     }
 
+    private func counts(_ rows: [JSON]) async {
+        guard let web = model.web, !counting else { return }
+        let revision = UUID()
+        countRevision = revision
+        counting = true
+        countError = ""
+        defer { if revision == countRevision { counting = false } }
+        let ids = Set(rows.compactMap { $0["id"].int } + draft.ids).sorted()
+        do {
+            let result = try await web.lessonCounts(ids)
+            guard revision == countRevision, web === model.web else { return }
+            counted = result.counts
+            countTime = result.date
+        } catch {
+            if revision == countRevision { countError = error.localizedDescription + " 人数未更新。" }
+        }
+    }
+
     private func save() async {
-        guard let web = model.web, !working, !locked else { return }
+        guard let web = model.web, !working, !locked, !needsCheck else { return }
         working = true
         issue = ""
         defer { working = false }
         do {
-            receipt = try await web.saveSelection(turn: turn, draft: draft, replacing: previous)
+            let result = try await web.saveSelection(turn: liveTurn ?? turn, draft: draft, replacing: previous)
+            guard web === model.web else { return }
+            receipt = result
+            onSaved?(result)
         } catch {
-            issue = error.localizedDescription + " 如网络中断请先核对「我的计划」，避免重复提交。"
+            needsCheck = error is URLError || error is CancellationError
+            issue = error.localizedDescription + (needsCheck ? " 请先核对「我的计划」再重新打开批次，避免重复提交。" : "")
         }
     }
 }

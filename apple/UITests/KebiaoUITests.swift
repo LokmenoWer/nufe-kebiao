@@ -299,12 +299,12 @@ final class KebiaoUITests: XCTestCase {
     #endif
 
     #if NUFE_DEMO_TESTS
-    private func enterDemoService() throws {
+    private func enterDemoService(account: String = "2099105003") throws {
         launch(["-WelcomePreview", "-LocalDemoService"])
         open(app.buttons["setup.service"])
         let user = app.textFields["service.username"]
         open(user)
-        user.typeText("2099105003\n")
+        user.typeText(account + "\n")
         let password = app.secureTextFields["service.password"]
         password.typeText("demo\n")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
@@ -319,6 +319,100 @@ final class KebiaoUITests: XCTestCase {
         terms.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.50)).tap()
         XCTAssertTrue(app.buttons["service.login"].isEnabled)
         open(app.buttons["service.login"])
+    }
+
+    private func evidence(_ name: String) {
+        let value = XCTAttachment(screenshot: app.screenshot())
+        value.name = name
+        value.lifetime = .keepAlways
+        add(value)
+    }
+
+    private func textContaining(_ fragment: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", fragment)).firstMatch
+    }
+
+    private func studyItem(_ title: String) {
+        let item = app.cells.containing(.staticText, identifier: title).firstMatch
+        if !item.waitForExistence(timeout: 2) || !item.isHittable { app.swipeUp() }
+        open(item)
+    }
+
+    func testServiceGradeDetailsAndTrend() throws {
+        try enterDemoService()
+        studyItem("成绩中心")
+        open(app.buttons["显示成绩"])
+        XCTAssertTrue(app.staticTexts["93"].waitForExistence(timeout: 6))
+        evidence("grade-sheet")
+        open(app.cells.containing(.staticText, identifier: "高等数学").firstMatch)
+        open(app.cells.containing(.staticText, identifier: "过程性成绩").firstMatch)
+        XCTAssertTrue(textContaining("96").waitForExistence(timeout: 5))
+        evidence("process-grades")
+        open(app.navigationBars.buttons.firstMatch)
+        open(app.navigationBars.buttons.firstMatch)
+        open(app.cells.containing(.staticText, identifier: "学期趋势").firstMatch)
+        XCTAssertTrue(textContaining("3.873").waitForExistence(timeout: 5))
+        evidence("grade-trend")
+    }
+
+    func testServiceTextbooksAndProfile() throws {
+        try enterDemoService()
+        studyItem("我的教材")
+        XCTAssertTrue(app.staticTexts["已领齐"].waitForExistence(timeout: 6))
+        open(app.staticTexts["大学英语综合教程"])
+        XCTAssertTrue(textContaining("DEMO-ISBN-001").waitForExistence(timeout: 4))
+        evidence("textbooks")
+        open(app.navigationBars.buttons.firstMatch)
+        studyItem("学籍信息")
+        XCTAssertTrue(textContaining("示例学院").waitForExistence(timeout: 6))
+        XCTAssertFalse(textContaining("示例同学").exists)
+        let toggle = app.switches["显示姓名和学号"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 4))
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertTrue(textContaining("示例同学").waitForExistence(timeout: 4))
+    }
+
+    func testServiceQualificationExamConfirmation() throws {
+        try enterDemoService()
+        studyItem("等级考试")
+        let text = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '大学英语六级'")).firstMatch
+        open(text)
+        XCTAssertFalse(textContaining("DEMO-002").exists)
+        open(app.buttons["加入考试安排"])
+        XCTAssertTrue(app.textFields["考试科目"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["保存"].isEnabled)
+        evidence("exam-confirm")
+        open(app.buttons["取消"])
+    }
+
+    func testServiceExamArchiveAndRevisionTask() throws {
+        try enterDemoService()
+        studyItem("考试安排")
+        XCTAssertTrue(app.staticTexts["线性代数"].waitForExistence(timeout: 6))
+        open(app.buttons["复习待办"].firstMatch)
+        XCTAssertTrue(app.textFields["task.title"].waitForExistence(timeout: 6))
+        XCTAssertTrue((app.textFields["task.title"].value as? String)?.hasPrefix("复习") == true)
+        open(app.buttons["取消"])
+        open(app.buttons["全部考试"])
+        XCTAssertTrue(app.staticTexts["程序设计基础"].waitForExistence(timeout: 6))
+        evidence("exam-archive")
+    }
+
+    func testLessonSearchAndLocalCourseDraft() throws {
+        try enterDemoService()
+        studyItem("全校开课")
+        open(app.cells.containing(.staticText, identifier: "查询开课").firstMatch)
+        let match = app.cells.containing(.staticText, identifier: "高等数学").firstMatch
+        XCTAssertTrue(match.waitForExistence(timeout: 8))
+        evidence("lesson-results")
+        open(match)
+        let make = app.buttons["按此时段新建本机课程"]
+        if !make.waitForExistence(timeout: 2) || !make.isHittable { app.swipeUp() }
+        evidence("lesson-detail")
+        open(make)
+        XCTAssertTrue(app.textFields["course.name"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.textFields["course.name"].value as? String, "高等数学")
+        open(app.buttons["取消"])
     }
 
     func testServiceQRLogin() {
@@ -343,6 +437,38 @@ final class KebiaoUITests: XCTestCase {
         open(app.buttons["selection.review"])
         XCTAssertTrue(app.buttons["确认提交计划"].waitForExistence(timeout: 4))
         open(app.buttons["返回检查"])
+    }
+
+    func testServiceSelectionReceiptAndCancel() throws {
+        // 仅在专用测试包和本机虚构账户上写入，使用每次独立的演示批次计划。
+        try XCTSkipUnless(Bundle(for: Self.self).bundleIdentifier == "wiki.nufe.kebiao.qa.uitests")
+        try enterDemoService(account: String(Int.random(in: 2099300000...2099399999)))
+        studyItem("选课批次与志愿")
+        let fixture = app.cells.containing(.staticText, identifier: "2026-2027-2 体育2选课（演示）").firstMatch
+        guard fixture.waitForExistence(timeout: 5) else { XCTFail("缺少本地演示批次，禁止继续"); return }
+        open(fixture)
+        let choice = app.buttons["selection.course.118785"]
+        if !choice.waitForExistence(timeout: 4) || !choice.isHittable { app.swipeUp() }
+        open(app.buttons["更新课程人数"])
+        open(choice)
+        app.swipeDown()
+        open(app.buttons["selection.review"])
+        open(app.buttons["确认提交计划"])
+        XCTAssertTrue(textContaining("计划已保存").waitForExistence(timeout: 8))
+        open(app.cells.containing(.staticText, identifier: "查看我的计划").firstMatch)
+        open(app.cells.containing(.staticText, identifier: "2026-2027-2 体育2选课（演示）").firstMatch)
+        let edit = app.buttons["编辑志愿和顺序"]
+        if !edit.waitForExistence(timeout: 3) || !edit.isHittable { app.swipeUp() }
+        evidence("plan-detail")
+        open(edit)
+        XCTAssertTrue(app.buttons["selection.review"].waitForExistence(timeout: 5))
+        open(app.navigationBars.buttons.firstMatch)
+        let cancel = app.buttons["取消计划"]
+        if !cancel.waitForExistence(timeout: 3) || !cancel.isHittable { app.swipeUp() }
+        open(cancel)
+        open(app.buttons["确认取消计划"])
+        app.swipeDown()
+        XCTAssertTrue(textContaining("已取消").waitForExistence(timeout: 8))
     }
 
     func testServiceClassTable() throws {

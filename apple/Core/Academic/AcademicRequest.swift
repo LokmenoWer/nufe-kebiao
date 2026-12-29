@@ -4,7 +4,8 @@ enum AcademicRequest: Hashable, Sendable {
     case exams, grades(Int), trend, process(Int, Int), notices, todos, courses(Int), calendar(Int)
     case classmates(Int, Int), program, otherExams, textbooks(Int), studentInfo
     case roomOptions, rooms(String, Int, Int), roomTable(Int, Int), free(FreeQuery)
-    case lessons(Int, String, Bool, Bool), classes(String), classTable(Int, Int)
+    case lessons(Int, String, Bool, Bool, page: Int = 1, match: LessonSearchKey = .name)
+    case teachers(String), classes(String), classTable(Int, Int)
     case turns, catalog(Int, Int, String), plans, refreshLog
 
     struct FreeQuery: Hashable, Sendable {
@@ -13,12 +14,24 @@ enum AcademicRequest: Hashable, Sendable {
         var campus: Int
         var seats: Int
         var type: Int?
+        var weeks: [Int] = []
+        var weekdays: [Int] = []
+        var start: Int?
+        var end: Int?
 
         var payload: JSON {
             var fields: [String: JSON] = [
                 "date": .string(date), "units": .array(units.map(JSON.int)), "campus_id": .int(campus),
                 "min_seats": .int(seats),
             ]
+            if !weeks.isEmpty {
+                fields["weeks"] = .array(weeks.map(JSON.int))
+                fields["weekdays"] = .array(weekdays.map(JSON.int))
+            }
+            if let start, let end {
+                fields["start_time"] = .string(Campus.clock(start))
+                fields["end_time"] = .string(Campus.clock(end))
+            }
             if let type { fields["room_type"] = .int(type) }
             return .object(fields)
         }
@@ -46,7 +59,8 @@ enum AcademicRequest: Hashable, Sendable {
             return ("rooms/search", ["q": query, "semester_id": "\(id)", "page": "\(page)"])
         case .roomTable(let sid, let id): return ("rooms/\(id)/timetable", semester(sid))
         case .free: return ("rooms/free", [:])
-        case .lessons(let id, let query, let available, let noConflict):
+        case .teachers: return ("", [:])
+        case .lessons(let id, let query, let available, let noConflict, _, _):
             return (
                 "lessons",
                 ["semester_id": "\(id)", "q": query, "available_only": "\(available)", "no_conflict": "\(noConflict)"]
@@ -75,7 +89,8 @@ enum AcademicRequest: Hashable, Sendable {
     var schoolSupported: Bool {
         switch self {
         case .exams, .grades, .process, .notices, .program, .roomOptions, .free, .textbooks,
-            .lessons, .classes, .classTable, .otherExams, .studentInfo, .courses, .calendar, .todos, .classmates, .rooms,
+            .lessons, .teachers, .classes, .classTable, .otherExams, .studentInfo, .courses, .calendar, .todos, .classmates,
+            .rooms,
             .roomTable, .turns, .catalog:
             true
         default: false
@@ -85,6 +100,7 @@ enum AcademicRequest: Hashable, Sendable {
 
 extension ServiceClient {
     func academic(_ request: AcademicRequest, refresh: Bool = false) async throws -> JSON {
+        if case .teachers = request { throw CampusError.invalid("服务模式下请直接输入教师姓名检索课程。") }
         var (name, query) = request.endpoint
         if refresh {
             switch request {
@@ -94,7 +110,9 @@ extension ServiceClient {
             default: break
             }
         }
-        if case .free(let params) = request { return try await call("/api/" + name, body: params.payload) }
+        if case .free(let params) = request {
+            try params.validate(); return try await call("/api/" + name, body: params.payload)
+        }
         return try await call("/api/" + name, query: query)
     }
 }

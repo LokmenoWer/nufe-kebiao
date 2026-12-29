@@ -76,6 +76,45 @@ private extension URLRequest {
         SchoolClient(SchoolCredentials(cookies: cookies, userAgent: "SchoolTest/1"), protocolClass: SchoolStub.self)
     }
 
+    @Test func noticeReceiptRequiresConfirmationAndIsNeverReplayed() async throws {
+        SchoolStub.respond { request, _ in
+            if request.url?.path.hasSuffix("/update-notice-state") == true,
+                request.httpMethod == "POST",
+                request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("application/x-www-form-urlencoded") == true
+            {
+                return .init("{}")
+            }
+            if request.url?.path.hasSuffix("/get-notices") == true { return .init(#"{"notices":[{"id":35,"read":true}]}"#) }
+            return .init(status: 500)
+        }
+        let client = makeClient()
+        try await client.markNoticeRead(35)
+        #expect(SchoolStub.requests.compactMap(\.httpMethod) == ["POST", "GET"])
+        await #expect(throws: CampusError.self) { try await client.markNoticeRead(36) }
+        await #expect(throws: CampusError.self) { try await client.markNoticeRead(0) }
+        #expect(SchoolStub.requests.count == 4)
+        SchoolStub.respond { _, _ in .init(status: 500) }
+        await #expect(throws: CampusError.self) { try await client.markNoticeRead(35) }
+        #expect(SchoolStub.requests.count == 1)
+    }
+
+    @Test func studentPhotoUsesOnlyKnownEndpoints() async throws {
+        SchoolStub.respond { request, _ in
+            if request.url?.path == "/student/for-std/student-info" {
+                return .init(#"<img src="/student/bizType/2/students/manager/avatar/a.jpg">"#)
+            }
+            if request.url?.path == "/student/bizType/2/students/manager/avatar/a.jpg",
+                request.value(forHTTPHeaderField: "Accept") == "image/*"
+            {
+                return .init("test")
+            }
+            return .init(status: 500)
+        }
+        let bytes = try await makeClient().studentAvatar()
+        #expect(bytes == Data("test".utf8))
+        #expect(SchoolStub.requests.count == 2)
+    }
+
     @Test func featureStudentIDsAndSemesterAreIndependent() async throws {
         // 同一登录的 personId 和各业务入口的学生关联 ID 不同。混用时模拟教务的 HTTP 500。
         SchoolStub.respond { request, _ in

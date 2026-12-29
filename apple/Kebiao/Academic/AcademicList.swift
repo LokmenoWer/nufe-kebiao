@@ -1,10 +1,23 @@
 import SwiftUI
 
-struct AcademicList<Content: View>: View {
+struct AcademicList<Content: View, Controls: View>: View {
     @Environment(AppModel.self) var model
     let request: AcademicRequest
     var onValue: ((JSON) -> Void)? = nil
     @ViewBuilder var content: (JSON) -> Content
+    let controls: Controls
+
+    init(
+        request: AcademicRequest, onValue: ((JSON) -> Void)? = nil,
+        @ViewBuilder controls: () -> Controls = { EmptyView() },
+        @ViewBuilder content: @escaping (JSON) -> Content
+    ) {
+        self.request = request
+        self.onValue = onValue
+        self.controls = controls()
+        self.content = content
+    }
+
     @State private var value: JSON?
     @State private var loading = false
     @State private var error = ""
@@ -13,6 +26,7 @@ struct AcademicList<Content: View>: View {
 
     var body: some View {
         List {
+            controls
             if loading && value == nil {
                 ProgressView("正在查询…").frame(maxWidth: .infinity).padding(.vertical, 24)
                     .listRowBackground(Color.clear)
@@ -23,12 +37,19 @@ struct AcademicList<Content: View>: View {
                     Button("重试", systemImage: "arrow.clockwise") { Task { await load(force: true) } }
                 }
             }
-            if let value {
+            if let value, displayedRequest == request {
+                if value["stale"].yes {
+                    NoteBox(message: "未能从教务系统更新，当前是服务缓存。请联网后重试。", color: .orange)
+                }
                 content(value)
                 if let cached = model.cached(request) {
                     Section {
-                        Text(model.demo ? "离线示例数据" : "本机记录更新于 " + Campus.stamp(cached.date))
-                            .font(.footnote).foregroundStyle(.secondary)
+                        Text(
+                            model.demo
+                                ? "离线示例数据"
+                                : (cached.value["cached"].yes ? "服务记录更新于 " : "数据更新于 ") + Campus.stamp(cached.sourceDate)
+                        )
+                        .font(.footnote).foregroundStyle(.secondary)
                     }.listRowBackground(Color.clear)
                 }
             }
@@ -39,7 +60,7 @@ struct AcademicList<Content: View>: View {
         .task(id: request) { await load() }
         .onChange(of: value) { _, value in if let value { onValue?(value) } }
         .onChange(of: model.cached(request)?.value) { _, cached in
-            if let cached { value = cached }
+            if let cached, displayedRequest == request { value = cached }
         }
         .refreshable { await load(force: true) }
         .toolbar {

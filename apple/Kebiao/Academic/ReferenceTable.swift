@@ -4,6 +4,8 @@ struct ReferenceTable: View {
     @Environment(AppModel.self) private var model
     let request: AcademicRequest
     let name: String
+    var initialDay: Date?
+    @State private var compareRoom = false
     @State private var selected: Date = Campus.day(.now)
     @State private var meeting: Meeting?
     @State private var reference: ReferenceSchedule?
@@ -44,20 +46,31 @@ struct ReferenceTable: View {
                         .listRowInsets(EdgeInsets(top: 8, leading: 2, bottom: 10, trailing: 2))
                     }
                 }
-                let compare: Bool = {
+                let isClass: Bool = {
                     if case .classTable = request { return true }; return false
                 }()
+                let compare = isClass || compareRoom
                 if !reference.partial, !agenda.meetings.isEmpty {
+                    let slots = CampusPeriod.list(options: model.cached(.roomOptions)?.value, courses: term.courses)
                     Section {
+                        if !isClass { Toggle("同时避开我的课程和考试", isOn: $compareRoom) }
                         ForEach(Campus.days(of: selected), id: \.self) { date in
-                            let free = reference.unoccupied(date, comparing: compare ? model.agenda : nil)
+                            let free =
+                                compare && model.agenda == nil
+                                ? nil
+                                : reference.unoccupied(
+                                    date, comparing: compare ? model.agenda : nil,
+                                    exams: compare ? (model.notebook?.exams ?? []) : [], periods: slots)
                             let label = free.map { $0.isEmpty ? "无" : "第 " + Course.weekText($0) + " 节" }
                             LabeledContent(Campus.weekdayText(date) + " " + Campus.short(date), value: label ?? "时间不明")
                         }
                     } header: {
                         Text(compare ? "与我的课表共同空闲" : "未排课的节次")
                     } footer: {
-                        Text("按本周已知的第 1 至 13 节计算，不包含考试和临时安排。")
+                        Text(
+                            "按第 \(Course.weekText(slots.map(\.id))) 节计算。"
+                                + (compare ? "已排除个人课表中的课程、手动安排和考试。" : "仅反映已知排课，不代表教室开放。")
+                                + (slots.contains(where: \.estimated) ? "部分节次按常规作息估算。" : ""))
                     }
                 }
             } else if !error.isEmpty {
@@ -79,7 +92,15 @@ struct ReferenceTable: View {
         guard let term = model.notebook?.current.term else { return }
         do {
             let result = try ReferenceSchedule(data, base: term)
-            if reference == nil { selected = Campus.adding(Campus.weekday(.now) - 1, to: term.monday(result.initialWeek)) }
+            if reference == nil {
+                if let initialDay, term.closestDay(to: initialDay) == Campus.day(initialDay) {
+                    selected = initialDay
+                } else {
+                    selected = Campus.adding(Campus.weekday(.now) - 1, to: term.monday(result.initialWeek))
+                }
+            } else {
+                selected = result.agenda.term.closestDay(to: selected)
+            }
             reference = result
             error = ""
         } catch {

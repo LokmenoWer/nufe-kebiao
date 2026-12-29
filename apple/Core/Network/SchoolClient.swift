@@ -83,6 +83,30 @@ actor SchoolClient {
         return (data, final)
     }
 
+    /// 只对用户选中的普通通知回写，不在会话续期后重放写入。随后从原通知列表核对结果。
+    func markNoticeRead(_ id: Int) async throws {
+        guard id > 0 else { throw CampusError.invalid("无效的通知编号。") }
+        if let renewal { try await renewal.value }
+        let url = try endpoint("/student/my-notification/update-notice-state")
+        var req = http.request(url)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        req.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+        req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        req.httpBody = Data("noticeIds=\(id)".utf8)
+        let (_, response) = try await transport.send(req)
+        guard let final = response.url, School.allows(final), !School.isLogin(final),
+            ![401, 403].contains(response.statusCode)
+        else { throw CampusError.expired }
+        guard (200..<300).contains(response.statusCode) else {
+            throw CampusError.schoolHTTP(response.statusCode, feature: "通知已读状态")
+        }
+        let result = try await json("/student/my-notification/get-notices")
+        guard result["notices"].list.contains(where: { $0["id"].int == id && $0["read"].yes }) else {
+            throw CampusError.invalid("教务系统未确认已读状态，请刷新列表核对。")
+        }
+    }
+
     private func renewSession() async throws {
         if let renewal { return try await renewal.value }
         guard transport.cookies.contains(where: { $0.isSchoolLogin }) else { throw CampusError.expired }
@@ -105,6 +129,24 @@ actor SchoolClient {
             if generation == sessionGeneration { try await renewSession() }
             try Task.checkCancellation()
             return try await read()
+        }
+    }
+
+    func studentAvatar() async throws -> Data {
+        try await withSession {
+            let page = try await readHTML("/student/for-std/student-info")
+            guard let path = AcademicParser.avatarPath(in: page) else { throw CampusError.invalid("学校暂未提供学籍照片。") }
+            let url = try endpoint(path)
+            var request = http.request(url)
+            request.setValue("image/*", forHTTPHeaderField: "Accept")
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, response) = try await transport.send(request, limit: 2 * 1024 * 1024)
+            guard let final = response.url, School.allows(final) else { throw CampusError.unavailable }
+            if School.isLogin(final) || [401, 403].contains(response.statusCode) { throw CampusError.expired }
+            guard final.host == School.host, (200..<300).contains(response.statusCode) else {
+                throw CampusError.invalid("暂时无法获取学籍照片，请刷新后重试。")
+            }
+            return data
         }
     }
 

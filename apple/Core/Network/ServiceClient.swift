@@ -11,6 +11,7 @@ actor ServiceClient {
     let address: ServiceAddress
     private let transport: Transport
     private var csrf: String
+    var selectionWriteInFlight = false
 
     init(_ address: ServiceAddress) {
         self.address = address
@@ -58,6 +59,17 @@ actor ServiceClient {
             csrf = value["csrf"].text
         }
         return value
+    }
+
+    func studentAvatar() async throws -> Data {
+        let url = try address.endpoint("/api/student/avatar", query: [:])
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+        request.setValue("image/*", forHTTPHeaderField: "Accept")
+        let (data, response) = try await transport.send(request, limit: 2 * 1024 * 1024)
+        guard (200..<300).contains(response.statusCode), response.mimeType?.hasPrefix("image/") == true else {
+            throw CampusError.server(response.statusCode, "暂时无法获取学籍照片，请刷新后重试。")
+        }
+        return data
     }
 
     func loadTerm(id: Int? = nil, refresh: Bool = false, monday: Date? = nil, previous: Term? = nil) async throws
