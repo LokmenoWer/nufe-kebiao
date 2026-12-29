@@ -5,7 +5,7 @@ import XCTest
 /// 仅在新建的空白模拟器运行。测试进程独立读取系统数据库，避免仅检查应用自己的同步状态。
 @MainActor
 class PlannerTestCase: XCTestCase {
-    let app = XCUIApplication()
+    var app = XCUIApplication()
 
     fileprivate func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
         if !element.waitForExistence(timeout: 2) && !app.alerts.firstMatch.exists { app.swipeUp() }
@@ -543,6 +543,147 @@ final class SystemSyncTests: PlannerTestCase {
         try allow("Reminders")
         XCTAssertTrue(app.staticTexts["3 项"].waitForExistence(timeout: 8))
         XCTAssertTrue(notice.waitForNonExistence(timeout: 6))
+    }
+}
+
+/// 两次独立调用分别操作覆盖前后的 Release 应用，测试宿主只在本次创建的模拟器里读写系统数据。
+@MainActor
+final class LinkedUpgradeChecks: PlannerTestCase {
+    private let listName = "南财课表 · 待办"
+    private let agenda = "南财课表 · 课程与考试"
+    private let created = "升级期间新增的系统待办"
+    private let unrelated = "手工添加的活动"
+    private let changedNote = "升级期间从系统添加的备注"
+
+    override func setUp() async throws {
+        try await super.setUp()
+        try requireFixture()
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"]?.hasPrefix("NufeIntegrations-upgrade-linked-")
+                == true)
+        XCTAssertEqual(EKEventStore.authorizationStatus(for: .reminder), .fullAccess)
+        XCTAssertEqual(EKEventStore.authorizationStatus(for: .event), .fullAccess)
+        app = XCUIApplication(bundleIdentifier: "wiki.nufe.kebiao.apple")
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+    }
+
+    private func destination(_ type: EKEntityType, _ name: String, in store: EKEventStore) throws -> EKCalendar {
+        let matches = store.calendars(for: type).filter { $0.title.hasPrefix(name) }
+        XCTAssertEqual(matches.count, 1)
+        let result = try XCTUnwrap(matches.first)
+        XCTAssertEqual(result.title, name)
+        return result
+    }
+
+    private func identifiers(completed: Bool) async throws -> Set<String> {
+        let store = EKEventStore()
+        let list = try destination(.reminder, listName, in: store)
+        let calendar = try destination(.event, agenda, in: store)
+        let tasks = try await reminders(store, list: list)
+        XCTAssertEqual(tasks.count, 3)
+        let added = try XCTUnwrap(tasks.first { $0.title == created })
+        XCTAssertEqual(added.isCompleted, completed)
+        XCTAssertNil(added.dueDateComponents)
+        let revised = try XCTUnwrap(tasks.first { $0.title == "复习线性代数第三章" })
+        XCTAssertEqual(revised.notes, changedNote)
+        XCTAssertEqual(revised.priority, 1)
+        XCTAssertEqual(revised.alarms?.count, 1)
+        XCTAssertEqual(revised.dueDateComponents?.hour, 19)
+        let now = Date()
+        let query = store.predicateForEvents(
+            withStart: now.addingTimeInterval(-86400), end: now.addingTimeInterval(180 * 86400), calendars: [calendar])
+        let events = store.events(matching: query)
+        XCTAssertGreaterThan(events.count, 50)
+        XCTAssertEqual(events.filter { $0.title == unrelated && $0.url == nil }.count, 1)
+        XCTAssertEqual(Set(events.compactMap(\.url)).count, events.count - 1)
+        XCTAssertEqual(events.filter { $0.url?.host == "exams" }.count, 2)
+        let keys = Set(
+            [list.calendarIdentifier, calendar.calendarIdentifier] + tasks.compactMap(\.calendarItemIdentifier)
+                + events.compactMap(\.calendarItemIdentifier))
+        XCTAssertEqual(keys.count, 2 + tasks.count + events.count)
+        return keys
+    }
+
+    func testSeed() async throws {
+        app.launch()
+        try tap(app.buttons["setup.demo"])
+        try tap(app.tabBars.buttons["我的"])
+        try tap(app.buttons["planner.settings"])
+        try tap(app.buttons["planner.reminders"])
+        try tap(app.buttons["继续"])
+        try allow("Reminders")
+        XCTAssertTrue(app.staticTexts["2 项"].waitForExistence(timeout: 8))
+        try tap(app.buttons["planner.calendar"])
+        try tap(app.buttons["继续"])
+        try allow("Calendar")
+        XCTAssertTrue(app.staticTexts[agenda].waitForExistence(timeout: 8))
+        try tap(app.buttons["planner.refresh"])
+        evidence("linked-before")
+        app.terminate()
+
+        // 旧版退出后，通过系统改动已有任务和闹钟，再新增一项无日期任务及一条未归属应用的日程。
+        let store = EKEventStore()
+        let list = try destination(.reminder, listName, in: store)
+        let existing = try await reminders(store, list: list)
+        XCTAssertEqual(existing.count, 2)
+        let task = try XCTUnwrap(existing.first { $0.title == "复习线性代数第三章" })
+        task.notes = changedNote
+        task.priority = 1
+        let due = try XCTUnwrap(task.dueDateComponents)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        let date = try XCTUnwrap(calendar.date(from: due))
+        task.alarms = [EKAlarm(absoluteDate: date)]
+        try store.save(task, commit: true)
+        let extra = EKReminder(eventStore: store)
+        extra.calendar = list
+        extra.title = created
+        try store.save(extra, commit: true)
+        let event = EKEvent(eventStore: store)
+        event.calendar = try destination(.event, agenda, in: store)
+        event.title = unrelated
+        event.startDate = Date().addingTimeInterval(864000)
+        event.endDate = event.startDate.addingTimeInterval(1800)
+        try store.save(event, span: .thisEvent, commit: true)
+        _ = try await identifiers(completed: false)
+    }
+
+    func testRead() async throws {
+        let original = try await identifiers(completed: false)
+        app.launch()
+        try tap(app.tabBars.buttons["我的"])
+        try tap(app.buttons["planner.settings"])
+        XCTAssertTrue(app.staticTexts["3 项"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts[agenda].waitForExistence(timeout: 8))
+        try tap(app.buttons["planner.refresh"])
+        evidence("linked-after")
+        let current = try await identifiers(completed: false)
+        XCTAssertTrue(original == current, "覆盖安装后启动应用改变了系统记录的标识")
+        try tap(app.tabBars.buttons["学业"])
+        try tap(app.cells.containing(.staticText, identifier: "待办事项").firstMatch)
+        XCTAssertTrue(app.staticTexts[changedNote].waitForExistence(timeout: 6))
+        let toggle = app.buttons.matching(NSPredicate(format: "value == %@ AND label == '标为完成'", created)).firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 6))
+        evidence("linked-imported")
+        try tap(toggle)
+        XCTAssertTrue(toggle.waitForNonExistence(timeout: 5))
+        try tap(app.buttons["planner.settings"])
+        try tap(app.buttons["planner.refresh"])
+        let saved = try await identifiers(completed: true)
+        XCTAssertTrue(original == saved, "写回完成状态时替换了系统记录")
+        app.terminate()
+        app.launch()
+        try tap(app.tabBars.buttons["学业"])
+        try tap(app.cells.containing(.staticText, identifier: "待办事项").firstMatch)
+        try tap(app.buttons["已完成"])
+        // 无日期且没有备注的行会合并标题。核对这条待办的实际完成按钮和列表计数。
+        let completed = app.buttons.matching(NSPredicate(format: "value == %@ AND label == '标为未完成'", created)).firstMatch
+        XCTAssertTrue(completed.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["1 项已完成"].exists)
+        evidence("linked-completed")
+        app.terminate()
+        let relaunched = try await identifiers(completed: true)
+        XCTAssertTrue(original == relaunched, "重新启动后未能沿用旧清单和日程")
     }
 }
 #endif

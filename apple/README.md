@@ -195,9 +195,12 @@ xcrun swift-format lint --configuration .swift-format -r Core Kebiao Widgets Tes
 ./test-simulator.sh widgets  # 在系统主屏幕添加并操作四类组件
 ./test-simulator.sh tablet   # iPad 横竖屏、课程配色和组件预览
 ./test-simulator.sh upgrade /旧版本/Kebiao.app build/Release/Simulator/Kebiao.app
+./test-simulator.sh upgrade-linked /1.4.0/Kebiao.app build/Release/Simulator/Kebiao.app
 ```
 
-覆盖升级测试要求两个已签名的模拟器包，标识均为 `wiki.nufe.kebiao.apple`，新包构建号更高。测试先用旧版创建数据，原地安装新版，再打开、修改、重启核对。
+覆盖升级测试要求两个已签名的模拟器包，标识均为 `wiki.nufe.kebiao.apple`，新包构建号更高。`upgrade` 先用旧版创建待办和周视图偏好，原地安装新版，再打开、修改、重启核对。
+
+`upgrade-linked` 需要支持系统联动的旧版，已用 1.4.0（构建 9）验证。先在旧版通过系统弹窗连接清单与日历，退出应用后从独立进程修改备注、优先级和闹钟，再添加一条无日期待办和一条手工日程。覆盖安装后核对系统标识和条数，在新版勾选外部新增的待办，检查系统写回和重启后的状态。预授权仅授予本次临时模拟器中的测试宿主。
 
 ### 可选的服务联调
 

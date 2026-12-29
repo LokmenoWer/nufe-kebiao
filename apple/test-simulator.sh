@@ -12,9 +12,9 @@ case "${1:-}" in
         purpose=pad
         deviceType="iPad-Pro-11-inch-M4-8GB"
         ;;
-    upgrade)
-        [[ $# -eq 3 ]] || { echo "用法  $0 upgrade 旧版.app 新版.app" >&2; exit 2; }
-        purpose=upgrade
+    upgrade|upgrade-linked)
+        [[ $# -eq 3 ]] || { echo "用法  $0 $1 旧版.app 新版.app" >&2; exit 2; }
+        purpose="$1"
         old="$(cd "$2" && pwd)"
         new="$(cd "$3" && pwd)"
         for path in "$old" "$new"; do
@@ -24,7 +24,7 @@ case "${1:-}" in
         done
         [[ "$(plutil -extract CFBundleVersion raw "$old/Info.plist")" -lt "$(plutil -extract CFBundleVersion raw "$new/Info.plist")" ]]
         ;;
-    *) echo "用法  $0 widgets、$0 tablet 或 $0 upgrade 旧版.app 新版.app" >&2; exit 2 ;;
+    *) echo "用法  $0 widgets、$0 tablet 或 $0 upgrade[-linked] 旧版.app 新版.app" >&2; exit 2 ;;
 esac
 
 cd "$(dirname "$0")"
@@ -51,9 +51,23 @@ if [[ "$purpose" == gallery ]]; then
 elif [[ "$purpose" == pad ]]; then
     xcodebuild "${flags[@]}" -only-testing:KebiaoUITests/TabletChecks test
 else
+    suite=UpgradeChecks
+    if [[ "$purpose" == upgrade-linked ]]; then
+        suite=LinkedUpgradeChecks
+        flags+=(NUFE_PLANNER_TESTS=1)
+    fi
     xcodebuild -quiet "${flags[@]}" build-for-testing
+    if [[ "$purpose" == upgrade-linked ]]; then
+        # 仅给刚创建的模拟器中的测试宿主预授权。旧版和新版使用自己的系统授权流程。
+        runner="$PWD/build/$purpose-tests/Build/Products/Debug-iphonesimulator/KebiaoUITests-Runner.app"
+        bundle=$(plutil -extract CFBundleIdentifier raw "$runner/Info.plist")
+        [[ "$bundle" == wiki.nufe.kebiao.qa.uitests.xctrunner ]]
+        xcrun simctl install "$device" "$runner"
+        xcrun simctl privacy "$device" grant reminders "$bundle"
+        xcrun simctl privacy "$device" grant calendar "$bundle"
+    fi
     xcrun simctl install "$device" "$old"
-    xcodebuild "${flags[@]}" -only-testing:KebiaoUITests/UpgradeChecks/testSeed test-without-building
+    xcodebuild "${flags[@]}" -only-testing:"KebiaoUITests/$suite/testSeed" test-without-building
     xcrun simctl install "$device" "$new"
-    xcodebuild "${flags[@]}" -only-testing:KebiaoUITests/UpgradeChecks/testRead test-without-building
+    xcodebuild "${flags[@]}" -only-testing:"KebiaoUITests/$suite/testRead" test-without-building
 fi
