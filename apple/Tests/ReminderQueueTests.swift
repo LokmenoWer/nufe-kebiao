@@ -23,9 +23,11 @@ private final class LocalQueueDouble {
     var duringWait: ((Int) -> Void)?
     var beforePermissionCheck: (() -> Void)?
 
-    func run(_ plans: [ReminderPlan], recentlyGranted: Bool = false) async throws -> ReminderQueue.Receipt {
+    func run(_ plans: [ReminderPlan], recentlyGranted: Bool = false, continuing previous: ReminderQueue.FollowUp? = nil)
+        async throws -> ReminderQueue.Receipt
+    {
         try await ReminderQueue.reconcile(
-            plans, needsPermission: !plans.isEmpty, recentlyGranted: recentlyGranted,
+            plans, needsPermission: !plans.isEmpty, recentlyGranted: recentlyGranted, continuing: previous,
             check: { if self.canceled { throw CancellationError() } },
             allowed: {
                 self.beforePermissionCheck?()
@@ -248,4 +250,95 @@ private final class LocalQueueDouble {
     #expect(result.scheduled == [z, actual])
     #expect(device.sends == [z.id])
     #expect(result.count == 2 && result.message == nil)
+}
+
+@MainActor @Test func delayedQueueRetryIsBoundedAndOffersManualRecovery() async throws {
+    let device = LocalQueueDouble()
+    let a = planned("a")
+    device.reject = { _ in throw ReminderQueue.Failure.temporary(2003) }
+    var result = try await device.run([a], recentlyGranted: true)
+    for seconds in [5, 15, 40] {
+        let next = try #require(result.followUp)
+        #expect(next.seconds == seconds)
+        #expect(result.message?.contains("自动核对") == true)
+        result = try await device.run([a], continuing: next)
+    }
+    #expect(result.followUp == nil && result.count == 0 && result.missing == 1)
+    #expect(result.message?.contains("自动") == false)
+    #expect(result.message?.contains("重新排期") == true)
+}
+
+@MainActor @Test func delayedRecoverySkipsInvalidAndAlreadyAcceptedEntries() async throws {
+    let device = LocalQueueDouble()
+    let a = planned("a"), b = planned("b"), bad = planned("bad")
+    device.reject = { item in
+        if item.id == b.id { throw ReminderQueue.Failure.temporary(4097) }
+        if item.id == bad.id { throw ReminderQueue.Failure.invalid(1400) }
+    }
+    let failed = try await device.run([a, b, bad])
+    #expect(failed.failure == .temporary(4097))
+    let next = try #require(failed.followUp)
+    device.sends = []
+    device.reject = nil
+    let result = try await device.run([a, b, bad], continuing: next)
+    #expect(device.sends == [b.id])
+    #expect(result.count == 2 && result.missing == 1)
+    #expect(result.failure == .invalid(1400) && result.followUp == nil)
+    let corrected = try await device.run([a, b, bad])
+    #expect(corrected.count == 3 && corrected.message == nil)
+}
+
+@MainActor @Test func delayedRecoveryRechecksAuthorizationBeforeAnyNewWrite() async throws {
+    let device = LocalQueueDouble()
+    let a = planned("a"), b = planned("b")
+    device.reject = { if $0.id == b.id { throw ReminderQueue.Failure.temporary(4097) } }
+    let first = try await device.run([a, b])
+    let next = try #require(first.followUp)
+    device.granted = false
+    device.sends = []
+    let denied = try await device.run([a, b], continuing: next)
+    #expect(denied.failure == .denied && denied.followUp == nil)
+    #expect(device.sends.isEmpty && device.records.isEmpty)
+}
+
+@MainActor @Test func expiredOrRemovedRemindersAreNotResurrectedByDelayedRetries() async throws {
+    let device = LocalQueueDouble()
+    let a = planned("a"), b = planned("b")
+    device.reject = { _ in throw ReminderQueue.Failure.temporary(2003) }
+    let failed = try await device.run([a, b])
+    let next = try #require(failed.followUp)
+    let expired = ReminderPlan(
+        id: a.id, at: .distantPast, day: .distantPast,
+        title: a.title, body: a.body, target: a.target)
+    device.sends = []
+    device.reject = nil
+    let result = try await device.run([expired], continuing: next)
+    #expect(device.sends.isEmpty && result.missing == 0)
+    #expect(result.followUp == nil && result.message == nil)
+}
+
+@MainActor @Test func delayedCleanupEliminatesObsoletePrivateTextWithoutNewRequests() async throws {
+    let device = LocalQueueDouble()
+    let old = planned("old")
+    device.records[old.id] = old
+    device.ignoreRemoval = true
+    let stale = try await device.run([])
+    #expect(stale.obsolete == 1 && stale.message?.contains("自动重试清理") == true)
+    let next = try #require(stale.followUp)
+    device.ignoreRemoval = false
+    let clean = try await device.run([], continuing: next)
+    #expect(clean.obsolete == 0 && clean.followUp == nil && clean.message == nil)
+    #expect(device.records.isEmpty && device.sends.isEmpty)
+}
+
+@MainActor @Test func canceledDelayedQueueCannotWriteIntoAnotherProfile() async throws {
+    let device = LocalQueueDouble()
+    let a = planned("a")
+    device.reject = { _ in throw ReminderQueue.Failure.temporary(2003) }
+    let first = try await device.run([a])
+    let next = try #require(first.followUp)
+    device.sends = []
+    device.canceled = true
+    await #expect(throws: CancellationError.self) { try await device.run([a], continuing: next) }
+    #expect(device.sends.isEmpty && device.records.isEmpty)
 }

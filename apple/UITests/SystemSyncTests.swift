@@ -210,7 +210,7 @@ final class NotificationDeliveryTests: PlannerTestCase {
         approve.tap()
         try tap(app.buttons["alerts.queue"])
         let two = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "2 / 60")).firstMatch
-        guard two.waitForExistence(timeout: 13) else {
+        guard two.waitForExistence(timeout: 24) else {
             captureScreen("notification-queue")
             return XCTFail("系统队列未确认两条待办提醒")
         }
@@ -258,7 +258,7 @@ final class SystemSyncTests: PlannerTestCase {
         try flip("alerts.lessons")
         let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let approve = system.alerts.buttons.matching(NSPredicate(format: "label IN %@", ["允许", "Allow"])).firstMatch
-        guard approve.waitForExistence(timeout: 7) else { return XCTFail("没有收到通知授权请求") }
+        guard approve.waitForExistence(timeout: 18) else { return XCTFail("没有收到通知授权请求") }
         approve.tap()
         let queue = app.buttons["alerts.queue"]
         XCTAssertTrue(queue.waitForExistence(timeout: 6))
@@ -266,7 +266,7 @@ final class SystemSyncTests: PlannerTestCase {
         try tap(queue)
         XCTAssertTrue(
             app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "60 / 60")).firstMatch.waitForExistence(
-                timeout: 7))
+                timeout: 40))
         let generic = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "有一项安排即将开始")).firstMatch
         XCTAssertTrue(generic.waitForExistence(timeout: 6))
         let details = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "分钟后上课")).firstMatch
@@ -333,8 +333,10 @@ final class SystemSyncTests: PlannerTestCase {
         try flip("task.alarm")
         let title = app.textFields["task.title"]
         try tap(title)
-        title.typeText(" v2\n")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        // 在键盘展开时直接保存，随后从独立 EventKit 进程核对写入结果。
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+        title.typeText(" v2")
+        XCTAssertTrue((title.value as? String)?.contains("v2") == true)
         try tap(app.buttons["保存"])
         XCTAssertTrue(title.waitForNonExistence(timeout: 6))
         try tap(app.buttons["立即核对"])

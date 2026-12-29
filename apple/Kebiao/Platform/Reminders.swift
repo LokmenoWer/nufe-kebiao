@@ -60,11 +60,13 @@ final class ReminderService: NSObject, UNUserNotificationCenterDelegate {
         return status == .authorized || status == .provisional
     }
 
-    func schedule(_ reminders: [ReminderPlan], needsPermission: Bool) async throws -> ReminderQueue.Receipt {
+    func schedule(_ reminders: [ReminderPlan], needsPermission: Bool, continuing followUp: ReminderQueue.FollowUp? = nil)
+        async throws -> ReminderQueue.Receipt
+    {
         generation += 1
         let revision = generation
         return try await ReminderQueue.reconcile(
-            reminders, needsPermission: needsPermission, recentlyGranted: recentlyGranted,
+            reminders, needsPermission: needsPermission, recentlyGranted: recentlyGranted, continuing: followUp,
             check: {
                 try Task.checkCancellation()
                 guard revision == self.generation else { throw CancellationError() }

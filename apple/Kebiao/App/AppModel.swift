@@ -74,6 +74,7 @@ final class AppModel {
         return allowsSystemWrites
     }
     @ObservationIgnored private var planUpdate: Task<Void, Never>?
+    @ObservationIgnored private var reminderRetry: Task<Void, Never>?
     @ObservationIgnored private var pendingLink: URL?
     @ObservationIgnored private let reads = AcademicReads()
     @ObservationIgnored private var recordTickets: [AcademicRequest: UUID] = [:]
@@ -354,13 +355,15 @@ final class AppModel {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
-    private func updateReminders(_ book: Notebook) {
+    private func updateReminders(_ book: Notebook, continuing followUp: ReminderQueue.FollowUp? = nil) {
+        reminderRetry?.cancel()
+        reminderRetry = nil
         lastPlan = .now
         scheduledAlerts = nil
         reminderError = nil
         let previous = planUpdate
         previous?.cancel()
-        planUpdate = Task {
+        planUpdate = Task { [self] in
             await previous?.value
             guard !Task.isCancelled else { return }
             await LiveLessons.clear(unlessIn: book.primary.agenda)
@@ -369,10 +372,23 @@ final class AppModel {
                 let all = book.allReminders(at: .now)
                 let next = Array(all.prefix(ReminderPlan.capacity))
                 reminderOverflow = all.count - next.count
-                let receipt = try await reminders.schedule(next, needsPermission: book.needsNotifications)
+                let receipt = try await reminders.schedule(
+                    next, needsPermission: book.needsNotifications, continuing: followUp)
                 try Task.checkCancellation()
                 scheduledAlerts = receipt.scheduled
                 reminderError = receipt.message
+                if let next = receipt.followUp {
+                    // 延后核对不阻塞后台刷新结束和通知按钮的回执。唤醒时重新计算到期、隐私和待办状态。
+                    let owner = book.id
+                    reminderRetry = Task { [weak self] in
+                        do { try await Task.sleep(for: .seconds(next.seconds)) } catch { return }
+                        guard !Task.isCancelled, let self, let current = self.notebook, current.id == owner,
+                            self.allowsSystemWrites
+                        else { return }
+                        self.reminderRetry = nil
+                        self.updateReminders(current, continuing: next)
+                    }
+                }
             } catch is CancellationError { return } catch {
                 guard !Task.isCancelled else { return }
                 scheduledAlerts = []
@@ -442,6 +458,8 @@ final class AppModel {
             connections = ConnectionHistory()
             operation = UUID()
             loading = false
+            reminderRetry?.cancel()
+            reminderRetry = nil
             planUpdate?.cancel()
             let issues = [keyIssue, removePublishedData()].compactMap { $0 }
             widgetWarning = false

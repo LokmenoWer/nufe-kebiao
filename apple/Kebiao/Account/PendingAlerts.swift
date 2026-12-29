@@ -61,7 +61,7 @@ struct PendingAlerts: View {
                     }
                 }
             }
-            if active.isEmpty && system.isEmpty && !updating {
+            if active.isEmpty && system.isEmpty && !updating && model.reminderError == nil {
                 ContentUnavailableView("暂无已安排的提醒", systemImage: "bell.slash")
                     .listRowBackground(Color.clear)
             }
