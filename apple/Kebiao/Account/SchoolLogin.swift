@@ -37,13 +37,15 @@ struct SchoolLogin: View {
                     Text(browser.host).font(.caption.monospaced()).lineLimit(1)
                     Spacer()
                     Button {
+                        problem = ""
+                        missingCalendar = false
                         browser.retry()
                     } label: {
                         Label("重新载入", systemImage: "arrow.clockwise")
-                    }.labelStyle(.iconOnly)
+                    }.labelStyle(.iconOnly).disabled(importing || !browser.configured)
                 }.padding(.horizontal).padding(.vertical, 10)
                 if importing || browser.loading { ProgressView().progressViewStyle(.linear) }
-                BrowserContainer(web: browser.web)
+                BrowserContainer(web: browser.web).allowsHitTesting(!importing).privacySensitive()
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     if missingCalendar {
@@ -55,8 +57,12 @@ struct SchoolLogin: View {
                         Text(problem.or(browser.message)).font(.callout)
                             .foregroundStyle(problem.isEmpty ? Color.secondary : .orange)
                         Spacer()
-                        Button("导入课表") { capture() }
-                            .buttonStyle(.borderedProminent).disabled(importing)
+                        if importing {
+                            Button("取消导入", role: .cancel) { task?.cancel() }
+                        } else {
+                            Button(missingCalendar ? "确认并导入" : "导入课表") { capture() }
+                                .buttonStyle(.borderedProminent).disabled(browser.loading || !browser.configured)
+                        }
                     }
                 }.padding()
             }
@@ -74,13 +80,16 @@ struct SchoolLogin: View {
             defer { importing = false }
             do {
                 let (page, credentials) = try await browser.capture()
+                try Task.checkCancellation()
                 let client = SchoolClient(credentials)
                 let imported = try await client.loadTerm(initialPage: page, monday: missingCalendar ? monday : nil)
                 let session = await client.credentials
                 try Task.checkCancellation()
+                guard browser.web.url == url, browser.ready else { throw CampusError.invalid("登录页已改变，请确认后再次导入。") }
                 try model.finishLogin(imported, connection: .school(session), schoolClient: client)
                 dismiss()
-            } catch is CancellationError { return } catch {
+            } catch is CancellationError { problem = "已取消本次导入。" } catch {
+                guard !Task.isCancelled else { return }
                 if case CampusError.missingCalendar = error { missingCalendar = true }
                 problem = error.localizedDescription
             }
@@ -96,7 +105,7 @@ private final class CampusBrowser: NSObject, WKNavigationDelegate {
     var host = School.host
     var message = "请完成学校登录。"
     private var visited = false
-    private var configured = false
+    private(set) var configured = false
 
     override init() {
         let config = WKWebViewConfiguration()
@@ -147,7 +156,14 @@ private final class CampusBrowser: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async
         -> WKNavigationActionPolicy
     {
-        guard let url = navigationAction.request.url, School.allows(url) else { return .cancel }
+        guard let url = navigationAction.request.url, School.allows(url) else {
+            if navigationAction.targetFrame?.isMainFrame == true { loading = false; message = "已停止访问学校教务和认证之外的链接。" }
+            return .cancel
+        }
+        if navigationAction.targetFrame == nil {
+            if navigationAction.request.httpMethod == "GET" { webView.load(navigationAction.request) }
+            return .cancel
+        }
         return .allow
     }
 
@@ -203,6 +219,7 @@ private final class CampusBrowser: NSObject, WKNavigationDelegate {
             })()
             """#
         let html = try? await web.evaluateJavaScript(js) as? String
+        guard web.url == url, ready else { throw CampusError.invalid("页面已切换，请重新导入。") }
         return (html.flatMap { $0.isEmpty ? nil : $0 }, SchoolCredentials(cookies: cookies, userAgent: ua ?? ""))
     }
 }

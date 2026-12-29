@@ -34,6 +34,7 @@ struct MailPreferences: View {
     @State private var issue = ""
     @State private var message = ""
     @State private var allowedAt = Date.distantPast
+    @State private var expires: Date?
     private var pending: String { snapshot["pending_email"].text }
     private var available: Bool { snapshot["available"].yes }
     private var bound: Bool { !snapshot["email"].text.isEmpty }
@@ -66,7 +67,9 @@ struct MailPreferences: View {
                 Section {
                     TextField("邮箱地址", text: $address).plainInput().textContentType(.emailAddress)
                     Button("发送邮箱验证码") { submit("start", ["email": .string(address.trimmed)]) }
-                        .disabled(!address.contains("@") || !(3...254).contains(address.trimmed.count))
+                        .disabled(
+                            !address.contains("@") || !(3...254).contains(address.trimmed.count)
+                                || (!pending.isEmpty && address.trimmed.caseInsensitiveCompare(pending) == .orderedSame))
                 } header: {
                     Text(bound ? "更换邮箱" : "绑定邮箱")
                 } footer: {
@@ -74,6 +77,15 @@ struct MailPreferences: View {
                 }
                 if !pending.isEmpty {
                     Section("验证 " + pending) {
+                        if let expires {
+                            TimelineView(.periodic(from: .now, by: 1)) { context in
+                                if expires <= context.date {
+                                    Text("验证码已过期，请重新发送。").foregroundStyle(.orange)
+                                } else {
+                                    Text("请在 " + Campus.clock(expires) + " 前完成验证。").foregroundStyle(.secondary)
+                                }
+                            }
+                        }
                         TextField("邮件中的验证码", text: $code).plainInput().textContentType(.oneTimeCode)
                         Button("验证邮箱") { submit("verify", ["code": .string(code.trimmed)]) }
                             .disabled(!(4...10).contains(code.trimmed.count))
@@ -87,10 +99,31 @@ struct MailPreferences: View {
             }
         }
         .formStyle(.grouped).disabled(busy).privacySensitive()
-        .navigationTitle("邮件通知").compactTitle()
+        .navigationTitle("邮件通知").compactTitle().onDisappear { code = "" }
+        .refreshable { await reload() }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("重新读取", systemImage: "arrow.clockwise") { Task { await reload() } }.disabled(busy)
+            }
+        }
         .confirmationDialog("移除已绑定邮箱并取消待验证地址？", isPresented: $confirming, titleVisibility: .visible) {
             Button("确认解除", role: .destructive) { submit("remove") }
         }
+    }
+
+    private func reload() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        issue = ""; message = ""
+        do {
+            let data = try await model.accountProfile()["mail"]
+            guard data["available"] != .null else { throw CampusError.invalid("暂时无法读取邮件设置。") }
+            if pending != data["pending_email"].text { code = ""; expires = nil; allowedAt = .distantPast }
+            snapshot = data
+            status = data["notify_status"].yes
+            changes = data["notify_changes"].yes
+        } catch is CancellationError { return } catch { issue = error.localizedDescription }
     }
 
     private func submit(_ route: String, _ body: JSON = [:]) {
@@ -101,11 +134,13 @@ struct MailPreferences: View {
         Task {
             defer { busy = false }
             do {
-                let result = try await web.call("/api/email/" + route, body: body)
+                let result = try await model.accountCall(web, path: "/api/email/" + route, body: body)
+                try AccountResult.mail(route, result, request: body)
                 guard web === model.web else { return }
                 switch route {
                 case "start":
                     allowedAt = Date(timeIntervalSinceNow: min(3600, max(0, result["retry_after"].double ?? 60)))
+                    expires = result["expires_in"].double.map { Date(timeIntervalSinceNow: min(86400, max(0, $0))) }
                     var data = snapshot.fields
                     data["pending_email"] = result["pending_email"]
                     snapshot = .object(data)
@@ -114,6 +149,7 @@ struct MailPreferences: View {
                     message = "已发送验证邮件"
                 case "test": message = "已发送测试邮件"
                 default:
+                    if route != "prefs" { expires = nil; allowedAt = .distantPast }
                     snapshot = result
                     status = result["notify_status"].yes
                     changes = result["notify_changes"].yes
@@ -152,6 +188,7 @@ struct CampusVPN: View {
             Section {
                 LabeledContent("服务站点", value: address.url.host ?? "")
                 LabeledContent("校园会话", value: snapshot["logged_in"].yes ? "已登录" : "未登录")
+                if snapshot["logged_in"].yes { LabeledContent("用于学校同步", value: snapshot["enabled"].yes ? "已开启" : "已暂停") }
                 if let date = snapshot["updated_at"].date { LabeledContent("更新时间", value: Campus.stamp(date)) }
             } footer: {
                 Text("仅控制课表服务访问教务系统时使用的校园 WebVPN。此设置不会接管设备网络。")
@@ -180,7 +217,8 @@ struct CampusVPN: View {
                 }
             } else {
                 Section {
-                    TextField("校园 WebVPN 账号", text: $username).plainInput().textContentType(.username)
+                    TextField("校园 WebVPN 账号", text: $username).plainInput().textContentType(.username).disabled(
+                        !snapshot["student_id"].text.isEmpty)
                     SecureField("校园 WebVPN 密码", text: $password).textContentType(.password)
                     Toggle("同意交由该站点登录并保存校园会话", isOn: $trusted)
                     Button("登录并连接") {
@@ -195,12 +233,31 @@ struct CampusVPN: View {
             RequestFeedback(busy: busy, error: issue, message: message)
         }.formStyle(.grouped).disabled(busy).privacySensitive()
             .navigationTitle("校园 WebVPN").compactTitle()
+            .refreshable { await checkConnection() }
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("重新读取", systemImage: "arrow.clockwise") { Task { await checkConnection() } }.disabled(busy)
+                }
+            }
             .confirmationDialog("从课表服务断开校园 WebVPN 并清除会话？", isPresented: $disconnect, titleVisibility: .visible) {
                 Button("确认断开", role: .destructive) { submit("disconnect") }
             }
             .onDisappear {
-                password = ""; code = ""
+                password = ""; code = ""; trusted = false
             }
+    }
+
+    private func checkConnection() async {
+        guard let web = model.web, !busy else { return }
+        busy = true
+        defer { busy = false }
+        issue = ""; message = ""
+        do {
+            let data = try await model.accountCall(web, path: "/api/webvpn")
+            guard data["logged_in"] != .null else { throw CampusError.invalid("无法读取校园连接状态。") }
+            snapshot = data
+            if data["logged_in"].yes { challenge = .null; code = ""; password = ""; trusted = false }
+        } catch is CancellationError { return } catch { issue = error.localizedDescription }
     }
 
     private func submit(_ route: String, _ body: JSON = [:]) {
@@ -211,7 +268,8 @@ struct CampusVPN: View {
         Task {
             defer { busy = false }
             do {
-                let result = try await web.call("/api/webvpn/" + route, body: body)
+                let result = try await model.accountCall(web, path: "/api/webvpn/" + route, body: body)
+                try AccountResult.vpn(route, result, request: body)
                 guard web === model.web else { return }
                 if result["need"].text == "sms" || route == "sms/send" {
                     if route != "sms/send" { challenge = result }

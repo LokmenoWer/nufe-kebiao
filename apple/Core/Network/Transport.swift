@@ -33,6 +33,7 @@ struct ServiceAddress: Codable, Sendable, Hashable {
         parts.path += path
         if !query.isEmpty {
             parts.queryItems = query.keys.sorted().map { URLQueryItem(name: $0, value: query[$0]) }
+            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         }
         guard let result = parts.url else { throw CampusError.invalid("服务地址格式错误。") }
         return result
@@ -157,6 +158,7 @@ final class Transport: Sendable {
     var cookies: [SessionCookie] { (store?.cookies ?? []).map(SessionCookie.init) }
 
     func send(_ request: URLRequest, limit: Int = 8 * 1024 * 1024) async throws -> (Data, HTTPURLResponse) {
+        try Task.checkCancellation()
         do {
             let (stream, raw) = try await session.bytes(for: request)
             guard let response = raw as? HTTPURLResponse else { throw CampusError.unavailable }
@@ -165,6 +167,7 @@ final class Transport: Sendable {
             var data = Data()
             if response.expectedContentLength > 0 { data.reserveCapacity(Int(response.expectedContentLength)) }
             for try await byte in stream {
+                if data.count % 16384 == 0, Task.isCancelled { stream.task.cancel(); throw CancellationError() }
                 if data.count >= limit { stream.task.cancel(); throw tooLarge }
                 data.append(byte)
             }

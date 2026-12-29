@@ -79,8 +79,7 @@ actor SchoolClient {
         guard (200...299).contains(response.statusCode) else {
             throw CampusError.schoolHTTP(response.statusCode, feature: School.isCoursePage(url) ? "个人课表" : "学校教务")
         }
-        if ajax, ![UInt8(91), UInt8(123)].contains(data.first(where: { $0 > 32 }) ?? 0) { throw CampusError.expired }
-        return (data, final)
+        return (try SchoolPayload.checked(data, ajax: ajax), final)
     }
 
     /// 只对用户选中的普通通知回写，不在会话续期后重放写入。随后从原通知列表核对结果。
@@ -173,7 +172,7 @@ actor SchoolClient {
 
     private func readJSON(_ path: String, query: [String: String], body: JSON?) async throws -> JSON {
         let (data, _) = try await request(try endpoint(path, query), ajax: true, body: body)
-        return try JSON.parse(data)
+        return try SchoolPayload.json(data)
     }
 
     private func endpoint(_ path: String, _ query: [String: String] = [:]) throws -> URL {

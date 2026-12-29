@@ -77,6 +77,7 @@ extension SchoolClient {
             let result = try await json(
                 "/student/for-std/grade/sheet/get-process-grade",
                 query: ["lessonId": "\(id)", "gradeTypeId": "\(type)"])
+            guard result["grades"].isArray else { throw CampusError.invalid("教务系统未返回过程成绩明细。") }
             func cells(_ text: String) -> JSON { .array(text.components(separatedBy: ",").map(JSON.string)) }
             return [
                 "lesson": result["codeAndAdminClass"], "titles": cells(result["title"].text),
@@ -85,7 +86,7 @@ extension SchoolClient {
         case .notices:
             let data = try await json("/student/my-notification/get-notices")
             let alerts = try await json("/student/ws/notification/get-alert-notifications")
-            guard data["notices"].isArray || alerts["alertNotifications"].isArray else {
+            guard data["notices"].isArray && alerts["alertNotifications"].isArray else {
                 throw CampusError.invalid("未找到通知列表。")
             }
             let notices = (data["notices"].list + alerts["alertNotifications"].list).map { row -> JSON in
@@ -136,6 +137,7 @@ extension SchoolClient {
             var params = ["enabled": "true", "bizTypeId": "2"]
             if !grade.isEmpty { params["grades[]"] = grade }
             let data = try await json("/student/ws/adminclass/search-adminclass", query: params)
+            guard data.isArray else { throw CampusError.invalid("学校未返回班级列表。") }
             return [
                 "adminclasses": .array(
                     data.list.map {

@@ -80,12 +80,12 @@ struct MineView: View {
                         CloudAccount(address: credentials.address)
                     } label: {
                         Label("同步、订阅与账号管理", systemImage: "person.badge.key")
-                    }
+                    }.accessibilityIdentifier("cloud.settings")
                     NavigationLink {
                         RefreshHistory()
                     } label: {
                         Label("刷新记录", systemImage: "clock.arrow.circlepath")
-                    }
+                    }.accessibilityIdentifier("cloud.history")
                 }
             }
             Section("课表与显示") {
@@ -189,13 +189,19 @@ struct MineView: View {
     }
 
     private func logout() async {
+        guard !performing, let owner = model.notebook?.id else { return }
         performing = true
         defer { performing = false }
         if let web = model.web {
-            do { _ = try await web.call("/api/logout", body: [:]) } catch CampusError.server(401, _) {} catch {
-                confirmLocal = true; return
+            do {
+                let value = try await web.call("/api/logout", body: [:])
+                guard value["ok"].yes else { throw CampusError.invalid("没有收到本站退出回执。") }
+            } catch CampusError.server(401, _) {} catch {
+                if model.notebook?.id == owner { confirmLocal = true }
+                return
             }
         }
+        guard model.notebook?.id == owner else { return }
         model.erase()
     }
 }

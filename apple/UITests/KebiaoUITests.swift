@@ -299,16 +299,23 @@ final class KebiaoUITests: XCTestCase {
     #endif
 
     #if NUFE_DEMO_TESTS
-    private func enterDemoService(account: String = "2099105003") throws {
+    private func beginDemoLogin(_ method: String, account: String = "2099105003") {
         launch(["-WelcomePreview", "-LocalDemoService"])
         open(app.buttons["setup.service"])
+        let service = app.textFields["service.address"]
+        XCTAssertTrue(service.waitForExistence(timeout: 6))
+        XCTAssertEqual(service.value as? String, "http://127.0.0.1:8765")
         let user = app.textFields["service.username"]
         open(user)
         user.typeText(account + "\n")
         let password = app.secureTextFields["service.password"]
-        password.typeText("demo\n")
+        password.typeText(method + "\n")
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
         confirmServer()
+    }
+
+    private func enterDemoService(account: String = "2099105003") throws {
+        beginDemoLogin("demo", account: account)
         XCTAssertTrue(app.buttons["schedule.date"].waitForExistence(timeout: 12))
         navigate(to: "学业")
     }
@@ -426,6 +433,70 @@ final class KebiaoUITests: XCTestCase {
         XCTAssertTrue(app.textFields["course.name"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.textFields["course.name"].value as? String, "高等数学")
         open(app.buttons["取消"])
+    }
+
+    func testServiceDemoSMSAndCooldown() {
+        beginDemoLogin("sms", account: "2099105100")
+        let send = app.buttons["service.resend"]
+        open(send)
+        XCTAssertTrue(send.waitForExistence(timeout: 6))
+        XCTAssertFalse(send.isEnabled)
+        let field = app.textFields["service.code"]
+        open(field)
+        field.typeText("111111")
+        open(app.buttons["service.verify"])
+        XCTAssertTrue(app.buttons["schedule.date"].waitForExistence(timeout: 10))
+    }
+
+    func testServiceDemoOTPOnly() {
+        beginDemoLogin("otp", account: "2099105101")
+        let field = app.textFields["service.code"]
+        open(field)
+        XCTAssertFalse(app.buttons["service.resend"].exists)
+        field.typeText("111111")
+        open(app.buttons["service.verify"])
+        XCTAssertTrue(app.buttons["schedule.date"].waitForExistence(timeout: 10))
+    }
+
+    func testServiceImageAndReturnToLogin() {
+        beginDemoLogin("captcha", account: "2099105102")
+        open(app.buttons["换一张"])
+        XCTAssertTrue(app.textFields["service.captcha"].waitForExistence(timeout: 6))
+        open(app.buttons["service.cancel"])
+        let password = app.secureTextFields["service.password"]
+        XCTAssertTrue(password.waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["service.login"].isEnabled)
+    }
+
+    func testMobileDevicesMailAndCampusConnection() throws {
+        try enterDemoService(account: "2099105513")
+        navigate(to: "我的")
+        open(app.buttons["cloud.settings"])
+        let devices = app.buttons["cloud.devices"]
+        if !devices.waitForExistence(timeout: 6) || !devices.isHittable { app.swipeUp() }
+        open(devices)
+        XCTAssertTrue(textContaining("没有已配对的设备").waitForExistence(timeout: 6))
+        evidence("paired-devices")
+        open(app.navigationBars.buttons.firstMatch)
+        open(app.buttons["cloud.mail"])
+        XCTAssertTrue(textContaining("当前站点未配置邮件服务").waitForExistence(timeout: 5) || app.buttons["发送邮箱验证码"].exists)
+        open(app.navigationBars.buttons.firstMatch)
+        open(app.buttons["cloud.vpn"])
+        XCTAssertTrue(app.buttons["登录并连接"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["登录并连接"].isEnabled)
+        open(app.buttons["重新读取"])
+        XCTAssertTrue(textContaining("未登录").waitForExistence(timeout: 5))
+    }
+
+    func testServiceRefreshHistoryFilter() throws {
+        try enterDemoService()
+        navigate(to: "我的")
+        open(app.buttons["cloud.history"])
+        let control = app.switches["history.onlyFailed"]
+        XCTAssertTrue(control.waitForExistence(timeout: 6))
+        evidence("refresh-history")
+        control.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        XCTAssertTrue(textContaining("没有符合条件").waitForExistence(timeout: 6))
     }
 
     func testServiceQRLogin() {

@@ -2,11 +2,15 @@ import ImageIO
 import SwiftUI
 
 private func loginImage(_ value: String) -> CGImage? {
-    guard value.hasPrefix("data:image/"), let comma = value.firstIndex(of: ","),
+    guard value.utf8.count <= 3_000_000, value.hasPrefix("data:image/"), let comma = value.firstIndex(of: ","),
         let data = Data(base64Encoded: String(value[value.index(after: comma)...])),
         let source = CGImageSourceCreateWithData(data as CFData, nil)
     else { return nil }
-    return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    return CGImageSourceCreateThumbnailAtIndex(
+        source, 0,
+        [
+            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 1536,
+        ] as CFDictionary)
 }
 
 struct ServiceLogin: View {
@@ -47,7 +51,7 @@ struct ServiceLogin: View {
                     PrimaryAction(title: "读取课表", symbol: "arrow.down.circle", busy: busy) { perform { try await finish() } }
                 }
             } else if step.isEmpty {
-                loginFields
+                loginFields.disabled(busy)
             } else {
                 verification
             }
@@ -56,10 +60,10 @@ struct ServiceLogin: View {
                 Section { NoteBox(message: issue, symbol: "exclamationmark.triangle", color: .orange) }
             }
             if !step.isEmpty || challenge["ok"].yes {
-                Button("返回登录") { reset() }
+                Button("返回登录") { reset() }.accessibilityIdentifier("service.cancel")
             }
         }
-        .formStyle(.grouped)
+        .formStyle(.grouped).privacySensitive()
         .onAppear {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-LocalDemoService") {
@@ -79,7 +83,9 @@ struct ServiceLogin: View {
             Picker("登录方式", selection: $useQR) {
                 Text("账号登录").tag(false)
                 Text("扫码登录").tag(true)
-            }.pickerStyle(.segmented)
+            }.pickerStyle(.segmented).onChange(of: useQR) { _, _ in
+                password = ""; issue = ""; notice = ""
+            }
             if !useQR {
                 TextField("学号", text: $username).plainInput().textContentType(.username)
                     .submitLabel(.next)
@@ -97,7 +103,9 @@ struct ServiceLogin: View {
         Section {
             TextField("服务地址", text: $address).plainInput(url: true)
                 .accessibilityIdentifier("service.address")
-                .onChange(of: address) { _, _ in consent = false }
+                .onChange(of: address) { _, _ in
+                    consent = false; password = ""; issue = ""
+                }
             NavigationLink("使用说明与隐私") { PrivacyInfo() }
             Toggle("我信任该站点并同意使用说明", isOn: $consent).accessibilityIdentifier("service.terms")
         } header: {
@@ -113,18 +121,28 @@ struct ServiceLogin: View {
         }.listRowBackground(Color.clear)
     }
 
-    var canStart: Bool { consent && !busy && (useQR || (!password.isEmpty && (4...20).contains(username.trimmed.count))) }
+    var canStart: Bool {
+        consent && !busy && (useQR || (!password.isEmpty && username.trimmed.wholeMatch(of: #/[a-zA-Z0-9]{4,20}/#) != nil))
+    }
 
     @ViewBuilder private var verification: some View {
         Section("完成学校验证") {
+            Text(address).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
             switch step {
             case "qr":
                 VStack(spacing: 12) {
-                    if let image = loginImage(qr) {
+                    if challenge["qr_status"].text == "expired" {
+                        Image(systemName: "clock.badge.exclamationmark").font(.largeTitle)
+                    } else if let image = loginImage(qr) {
                         Image(decorative: image, scale: 1).resizable().interpolation(.none)
                             .frame(width: 190, height: 190).padding(10).background(.white)
+                    } else {
+                        Text("二维码未加载，请刷新。").foregroundStyle(.orange)
                     }
                     Text(qrText).font(.headline)
+                    if !issue.isEmpty && challenge["qr_status"].text != "expired" {
+                        Button("重新查询扫码进度") { advance("qr/poll") }.disabled(busy)
+                    }
                     Button("刷新二维码") { advance("qr/refresh") }.disabled(busy)
                 }
                 .frame(maxWidth: .infinity)
@@ -135,11 +153,11 @@ struct ServiceLogin: View {
                     }
                     Button("换一张") { replace("captcha-image") }
                 }
-                TextField("图形验证码", text: $answer).plainInput()
+                TextField("图形验证码", text: $answer).plainInput().accessibilityIdentifier("service.captcha")
                 PrimaryAction(title: "继续", symbol: "arrow.right", busy: busy) {
                     advance("captcha", fields: ["captcha": .string(answer.trimmed)])
                 }
-                .disabled(answer.trimmed.isEmpty)
+                .disabled(answer.trimmed.isEmpty).accessibilityIdentifier("service.verify")
             case "mfa":
                 let otp = challenge["method"].text == "otp"
                 if !otp {
@@ -147,13 +165,19 @@ struct ServiceLogin: View {
                     TimelineView(.periodic(from: .now, by: 1)) { clock in
                         let remaining = max(0, Int(ceil(resend.timeIntervalSince(clock.date))))
                         Button(remaining > 0 ? "\(remaining) 秒后重发" : "发送验证码") { sendCode() }.disabled(busy || remaining > 0)
+                            .accessibilityIdentifier("service.resend")
                     }
                 }
                 TextField(otp ? "动态口令" : "短信验证码", text: $answer).textContentType(.oneTimeCode).plainInput(numeric: true)
+                    .accessibilityIdentifier("service.code")
                 if challenge["can_trust"].yes { Toggle("信任此设备", isOn: $trust) }
                 PrimaryAction(title: "验证", symbol: "checkmark", busy: busy) {
-                    advance("sms/verify", fields: ["code": .string(answer.trimmed), "trust_device": .bool(trust)])
-                }.disabled(!(4...10).contains(answer.trimmed.count))
+                    advance(
+                        "sms/verify",
+                        fields: [
+                            "code": .string(answer.trimmed), "trust_device": .bool(challenge["can_trust"].yes && trust),
+                        ])
+                }.disabled(!(4...10).contains(answer.trimmed.count)).accessibilityIdentifier("service.verify")
             case "slider":
                 PuzzleVerification(challenge: challenge["slider"]) { fields in advance("slider", fields: fields) }
                     .id(challenge["slider"]["background"].text)
@@ -202,14 +226,22 @@ struct ServiceLogin: View {
     private func receive(_ response: JSON) async throws {
         var value = response
         while !Task.isCancelled {
+            guard value["ok"].yes || (!value["need"].text.isEmpty && !value["flow_id"].text.isEmpty) else {
+                throw CampusError.invalid("站点没有返回有效的登录步骤，请重新登录。")
+            }
+            if !flow.text.isEmpty, !value["flow_id"].text.isEmpty, flow.text != value["flow_id"].text {
+                throw CampusError.invalid("验证会话已更改，请返回重新登录。")
+            }
             challenge = value
+            if !value["can_trust"].yes { trust = false }
             issue = value["error"].text
-            if value["ok"].yes { try await finish(); return }
+            if value["ok"].yes { busy = true; qr = ""; try await finish(); return }
             guard step == "qr", let client else { return }
             if !value["qr_image"].text.isEmpty { qr = value["qr_image"].text }
-            guard value["qr_status"].text != "expired" else { return }
+            guard value["qr_status"].text != "expired" else { qr = ""; return }
             busy = false
             try await Task.sleep(for: .seconds(2))
+            try Task.checkCancellation()
             value = try await client.call("/api/login/qr/poll", body: ["flow_id": flow])
         }
     }
@@ -217,7 +249,9 @@ struct ServiceLogin: View {
     private func finish() async throws {
         guard let client else { return }
         let me = try await client.call("/api/me")
-        var imported = try await client.loadTerm(monday: needsMonday ? monday : nil)
+        try Task.checkCancellation()
+        let existing = model.notebook.flatMap { $0.student.code == me["student_id"].text ? $0.primary.term : nil }
+        var imported = try await client.loadTerm(monday: needsMonday ? monday : nil, previous: existing)
         guard !me["student_id"].text.isEmpty,
             imported.student.code.isEmpty || imported.student.code == me["student_id"].text
         else {
@@ -236,8 +270,9 @@ struct ServiceLogin: View {
         guard let client else { return }
         perform {
             let value = try await client.call("/api/login/sms/send", body: ["flow_id": flow])
+            try Task.checkCancellation()
             notice = value["message"].text.or("验证码已发送")
-            resend = Date().addingTimeInterval(max(30, value["retry_after"].double ?? 60))
+            resend = Date().addingTimeInterval(min(86400, max(30, value["retry_after"].double ?? 60)))
         }
     }
 
@@ -245,6 +280,7 @@ struct ServiceLogin: View {
         guard let client else { return }
         perform {
             let value = try await client.call("/api/login/" + action, body: ["flow_id": flow])
+            try Task.checkCancellation()
             challenge = .object(challenge.fields.merging(value.fields) { _, next in next })
             answer = ""
         }
@@ -257,7 +293,7 @@ struct ServiceLogin: View {
         notice = ""
         task = Task {
             defer { if !Task.isCancelled { busy = false } }
-            do { try await action() } catch is CancellationError { return } catch {
+            do { try Task.checkCancellation(); try await action() } catch is CancellationError { return } catch {
                 guard !Task.isCancelled else { return }
                 if case CampusError.missingCalendar = error { needsMonday = true }
                 issue = error.localizedDescription
@@ -274,6 +310,9 @@ struct ServiceLogin: View {
             Task { _ = try? await client.call("/api/logout", body: [:]) }
         }
         challenge = .null
+        task = nil
+        password = ""
+        resend = .distantPast
         client = nil
         busy = false
         issue = ""
@@ -294,8 +333,9 @@ private struct PuzzleVerification: View {
 
     var body: some View {
         if let background = loginImage(challenge["background"].text), let piece = loginImage(challenge["piece"].text) {
-            let width = Double(challenge["width"].int ?? 280)
-            let height = Double(challenge["height"].int ?? 155)
+            let originalWidth = Double(min(2048, max(100, challenge["width"].int ?? 280)))
+            let width = min(280, max(200, originalWidth))
+            let height = max(64, min(360, Double(challenge["height"].int ?? 155) * width / originalWidth))
             let pieceWidth = max(1, width * Double(piece.width) / Double(background.width) - 2)
             VStack(spacing: 12) {
                 ZStack(alignment: .leading) {
@@ -328,6 +368,8 @@ private struct PuzzleVerification: View {
                 }
                 Text("按住箭头向右拖动，补全拼图。").font(.footnote).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity)
+        } else {
+            Text("验证图片没有加载，请更换拼图。").foregroundStyle(.orange)
         }
     }
 

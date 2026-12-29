@@ -478,3 +478,125 @@ extension SchoolClientTests {
         #expect(SchoolStub.requests.last?.url?.host == School.auth)
     }
 }
+
+extension SchoolClientTests {
+    @Test(arguments: [
+        "", "   \r\n", "<html>500 Internal Server Error</html>", "<html>网关暂不可用</html>",
+        #"{"status":500,"error":"private"}"#, #"{"success":false,"code":503}"#,
+    ])
+    func fakeSuccessCannotExpireTheAccountOrReplaceACachedList(body: String) async throws {
+        SchoolStub.respond { _, _ in .init(body) }
+        let client = makeClient(cookies: [Self.authCookie])
+        do {
+            _ = try await client.json("/student/my-notification/get-notices")
+            Issue.record("错误页不能当作教务数据")
+        } catch let error as CampusError {
+            #expect(!error.requiresLogin)
+            #expect(!error.localizedDescription.contains("private"))
+        }
+        #expect(SchoolStub.requests.count == 1)
+    }
+
+    @Test func recognizesLoginPageAndUTF8MarkerWithoutLeakingPersonalData() async throws {
+        SchoolStub.respond { _, count in
+            switch count {
+            case 1: return .init(#"<form id="loginForm" action="/authserver/login"><input type="password"></form>"#)
+            case 2: return .init("<html>首页</html>")
+            default: return .init("\u{FEFF} {\"notices\":[]}")
+            }
+        }
+        let result = try await makeClient(cookies: [Self.authCookie]).json("/student/my-notification/get-notices")
+        #expect(result["notices"].isArray)
+        #expect(SchoolStub.requests.count == 3)
+    }
+}
+
+extension SchoolClientTests {
+    @Test func cancellationAndCodeRefreshDoNotRequireNewSessionCredentials() async throws {
+        SchoolStub.respond { request, _ in
+            request.url?.path == "/api/login" ? .init(#"{"ok":true,"csrf":"fixture"}"#) : .init(#"{"ok":true}"#)
+        }
+        let client = ServiceClient(try ServiceAddress("https://example.invalid"), protocolClass: SchoolStub.self)
+        _ = try await client.call("/api/login", body: [:])
+        _ = try await client.call("/api/login/cancel", body: ["flow_id": "fixture"])
+        _ = try await client.call("/api/login/sms/send", body: ["flow_id": "fixture"])
+        #expect(await client.credentials.csrf == "fixture")
+        await #expect(throws: CampusError.self) { _ = try await client.call("/api/login/sms/verify", body: [:]) }
+    }
+
+    @Test func serviceAndDirectSearchPreservePlusSigns() throws {
+        let query = ["text": "C++课程 A&B"]
+        let service = try ServiceAddress("https://example.invalid/edu")
+        let u = try service.endpoint("/api/lessons", query: query)
+        #expect(u.absoluteString.contains("C%2B%2B"))
+        #expect(!u.absoluteString.contains("A&B"))
+        #expect(URLRequest(url: u).query == query)
+    }
+
+    @Test func partialResultsCannotBecomeAnEmptyClassOrNoticeList() async throws {
+        SchoolStub.respond { request, _ in
+            if request.url?.path.hasSuffix("get-notices") == true { return .init(#"{"notices":[]}"#) }
+            return .init("{}")
+        }
+        let client = makeClient()
+        for request in [AcademicRequest.classes("2026"), .notices, .process(2, 3)] {
+            await #expect(throws: CampusError.self) { _ = try await client.academic(request, term: term, student: "001") }
+        }
+    }
+}
+
+extension SchoolClientTests {
+    @Test func revokeNeedsAReceiptAndAMatchingUpdatedList() async throws {
+        let client = ServiceClient(try ServiceAddress("https://example.invalid"), protocolClass: SchoolStub.self)
+        let device = try #require(PairedDevice.list(["devices": [["id": "dummy_009", "name": "自用"]]]).first)
+        SchoolStub.respond { request, _ in
+            if request.httpMethod == "POST" && request.url?.path == "/api/mobile/devices/dummy_009/revoke" {
+                return .init(#"{"ok":true}"#)
+            }
+            return .init(#"{"devices":[{"id":"dummy_009"}]}"#)
+        }
+        await #expect(throws: CampusError.self) { try await client.revoke(device) }
+        #expect(SchoolStub.requests.count == 2)
+        SchoolStub.respond { _, index in .init(index == 1 ? #"{"ok":true}"# : #"{"devices":[{"id":"still_here"}]}"#) }
+        let remaining = try await client.revoke(device)
+        #expect(remaining.count == 1 && remaining.first?.id == "still_here")
+        #expect(throws: CampusError.self) { try PairedDevice.list(["devices": [["id": "../bad"]]]) }
+        #expect(throws: CampusError.self) {
+            try PairedDevice.list(["devices": [["id": "duplicate"], ["id": "duplicate"]]])
+        }
+    }
+
+    @Test func pairingCannotUseADifferentSubscriptionOrSite() throws {
+        let host = try ServiceAddress("https://example.invalid/proxy")
+        let token = "demo_sub_1234567890"
+        let widget = try #require(host.subscription("https://example.invalid/proxy/widget/\(token).json", kind: .widget))
+        func body(_ address: String, _ seconds: Int = 600) -> JSON {
+            ["pair_url": .string("nufekebiao://setup?url=\(address)&pair=pair_dummy_1234567"), "expires_in": .int(seconds)]
+        }
+        let valid = "https://example.invalid/proxy/mobile/\(token).json"
+        let code = try PairingCode(result: body(valid), address: host, widget: widget, requested: monday)
+        #expect(code.expires == monday.addingTimeInterval(600))
+        for item in [
+            body(valid, 0), body(valid.replacingOccurrences(of: "example", with: "elsewhere")), body(valid + "z"),
+            body(valid + "&duplicate=1"),
+        ] {
+            #expect(throws: CampusError.self) {
+                try PairingCode(result: item, address: host, widget: widget, requested: monday)
+            }
+        }
+    }
+
+    @Test func webvpnAndMailRejectMismatchedReceipts() throws {
+        let prefs: JSON = ["available": true, "notify_status": true, "notify_changes": false]
+        try AccountResult.mail("prefs", prefs, request: prefs)
+        try AccountResult.vpn("disconnect", ["ok": true, "webvpn": ["logged_in": false]], request: [:])
+        #expect(throws: CampusError.self) {
+            try AccountResult.mail("prefs", prefs, request: ["notify_status": false, "notify_changes": false])
+        }
+        #expect(throws: CampusError.self) { try AccountResult.mail("verify", prefs, request: [:]) }
+        #expect(throws: CampusError.self) {
+            try AccountResult.vpn("disconnect", ["ok": true, "webvpn": ["logged_in": true]], request: [:])
+        }
+        #expect(throws: CampusError.self) { try AccountResult.vpn("login", ["need": "sms"], request: [:]) }
+    }
+}

@@ -52,6 +52,13 @@ struct DemoServerTests {
             ])
         let links = try await client.call("/api/widget/rotate", body: [:])
         let url = try #require(host.subscription(links["widget_url"].text, kind: .widget))
+        let requestTime = Date.now
+        let paired = try await client.call("/api/mobile/pair", body: [:])
+        let code = try PairingCode(result: paired, address: host, widget: url, requested: requestTime)
+        #expect(code.expires > requestTime)
+        #expect(try await client.pairedDevices().isEmpty)
+        let setting = try await client.call("/api/widget/fetch-pref", body: ["enabled": false])
+        #expect(setting["widget_fetch"] == .bool(false))
         let feed = try await ServiceClient.feed(url)
         let days = try #require(feed.term.range)
         #expect(Campus.distance(days.lowerBound, days.upperBound) == 13)

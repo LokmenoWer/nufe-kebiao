@@ -13,9 +13,9 @@ actor ServiceClient {
     private var csrf: String
     var selectionWriteInFlight = false
 
-    init(_ address: ServiceAddress) {
+    init(_ address: ServiceAddress, protocolClass: URLProtocol.Type? = nil) {
         self.address = address
-        self.transport = Transport()
+        self.transport = Transport(protocolClass: protocolClass)
         csrf = ""
     }
     init(credentials: ServiceCredentials) {
@@ -54,12 +54,18 @@ actor ServiceClient {
             throw CampusError.server(response.statusCode, String(message.prefix(300)).or(fallback))
         }
         let value = try JSON.parse(data)
-        if path == "/api/me" || (path.hasPrefix("/api/login") && value["ok"].yes) {
+        if path == "/api/me" || (Self.loginFinalizers.contains(path) && value["ok"].yes) {
             guard !value["csrf"].text.isEmpty else { throw CampusError.invalid("登录结果缺少会话校验信息。") }
             csrf = value["csrf"].text
         }
         return value
     }
+
+    // 取消、重发、换图的成功回执不代表创建了一次新会话。
+    private static let loginFinalizers: Set<String> = [
+        "/api/login", "/api/login/captcha", "/api/login/slider", "/api/login/sms/verify",
+        "/api/login/qr/start", "/api/login/qr/poll", "/api/login/qr/refresh",
+    ]
 
     func studentAvatar() async throws -> Data {
         let url = try address.endpoint("/api/student/avatar", query: [:])
@@ -80,7 +86,7 @@ actor ServiceClient {
             let body: JSON = id.map { ["semester_id": .int($0)] } ?? [:]
             let response = try await call("/api/refresh", body: body)
             let status = response["status"].text
-            guard !["error", "captcha", "needs_rebind", "deleted"].contains(status) else {
+            guard !["error", "captcha", "needs_rebind", "deleted", "expired"].contains(status) else {
                 if status == "error" { throw CampusError.invalid(response["message"].text.or("学校同步失败，仍保留原课表。")) }
                 throw CampusError.expired
             }

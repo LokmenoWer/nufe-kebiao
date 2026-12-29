@@ -502,6 +502,20 @@ extension AppModel {
         }
     }
 
+    /// 一次只对发起操作时的服务会话提交。切换账号后忽略迟到的回执。
+    func accountCall(_ client: ServiceClient, path: String, body: JSON? = nil) async throws -> JSON {
+        guard client === web else { throw CancellationError() }
+        let owner = operation
+        do {
+            let value = try await client.call(path, body: body)
+            guard owner == operation, client === web else { throw CancellationError() }
+            return value
+        } catch {
+            if owner == operation, (error as? CampusError)?.requiresLogin == true { markExpired() }
+            throw error
+        }
+    }
+
     func accountProfile() async throws -> JSON {
         guard let web, let book = notebook else { throw CampusError.expired }
         let ticket = operation
