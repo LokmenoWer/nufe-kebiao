@@ -129,7 +129,11 @@ struct LocalSetup: View {
                     ImportedTerm(term: result.term, student: Student(), semesters: []), connection: .feed(url))
                 if let existing = model.notebook, existing.kind == .feed {
                     value.preferences = existing.preferences
+                    value.id = existing.id
                     value.assignments = existing.assignments
+                    value.taskList = existing.taskList
+                    value.courseCalendar = existing.courseCalendar
+                    value.removedTasks = existing.removedTasks
                     value.current.notes = existing.current.notes
                     value.current.colors = existing.current.colors
                     value.exams = existing.exams.filter(\.custom) + result.exams

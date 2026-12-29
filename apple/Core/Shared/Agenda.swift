@@ -149,6 +149,9 @@ struct Assignment: Codable, Identifiable, Hashable, Sendable {
     var note = ""
     var done = false
     var remind = false
+    var dateMode: TaskDateMode?
+    var priorityValue: TaskPriority?
+    var course: TaskCourse?
 }
 
 struct Agenda: Sendable {

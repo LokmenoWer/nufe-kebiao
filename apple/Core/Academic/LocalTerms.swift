@@ -35,6 +35,7 @@ extension Notebook {
     mutating func removeTerm(_ id: Int) {
         guard localTerms, books.count > 1, books[id] != nil, id != primaryID else { return }
         books.removeValue(forKey: id)
+        unlinkTasks(from: id)
         if selectedID == id { selectedID = primaryID }
         reorderLocalTerms()
     }

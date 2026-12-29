@@ -154,6 +154,7 @@ struct CourseEditor: View {
         if model.change({ book in
             book.current.additions.removeAll { $0.id == course.id }
             book.current.additions.append(course)
+            book.refreshTaskCourses(in: book.selectedID)
         }) {
             let selected = agenda.term.week(model.selectedDay)
             let week = weeks.contains(selected) ? selected : weeks.min() ?? 1

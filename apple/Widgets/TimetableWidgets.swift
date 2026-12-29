@@ -7,6 +7,7 @@ struct KebiaoBundle: WidgetBundle {
         TodayWidget()
         WeekWidget()
         ExamWidget()
+        TaskWidget()
         #if os(iOS)
         LessonLiveActivity()
         #endif

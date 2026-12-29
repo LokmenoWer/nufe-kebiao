@@ -9,6 +9,9 @@ struct ReminderSettings: View {
     var body: some View {
         Form {
             Section {
+                SystemIntegrationLink()
+            }
+            Section {
                 Toggle("上课提醒", isOn: toggle(\.classes))
                 if model.prefs.reminders.classes {
                     Stepper(
@@ -36,7 +39,12 @@ struct ReminderSettings: View {
             Section {
                 Toggle("隐藏提醒详情", isOn: model.setting(\.reminders.privateText, schedule: true))
                 LabeledContent("系统通知权限", value: permissionText)
-                LabeledContent("已安排本机提醒", value: "\(model.scheduledCount) 条")
+                NavigationLink {
+                    PendingAlerts()
+                } label: {
+                    LabeledContent("已安排本机提醒", value: "\(model.scheduledCount) 条")
+                }
+                .accessibilityIdentifier("alerts.queue")
                 if permission == .denied {
                     #if os(iOS)
                     if let url = URL(string: UIApplication.openSettingsURLString) { Link("打开系统设置", destination: url) }
@@ -49,7 +57,7 @@ struct ReminderSettings: View {
             } header: {
                 Text("本机与隐私")
             } footer: {
-                Text("优先安排最近 60 条课程、考试和待办提醒。打开应用或刷新后会补排。出分通知不展示分数，变动通知在同步完成后发送。")
+                Text("优先安排最近 60 条课程、考试和待办提醒。打开应用或刷新后会补排。点按查看已排期的通知。已同步的待办闹钟由“提醒事项”发送，不占用本机通知名额。隐藏详情只影响南财课表的通知。")
             }
         }
         .formStyle(.grouped).navigationTitle("通知与提醒").compactTitle()

@@ -38,6 +38,40 @@ struct NextExamIntent: AppIntent {
     }
 }
 
+struct PendingTasksIntent: AppIntent {
+    static let title: LocalizedStringResource = "查看待办事项"
+    static let description = IntentDescription("查看本机待完成和逾期的数量，以及排在最前的三项。")
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        let text = resultText(.pendingTasks)
+        return .result(value: text, dialog: IntentDialog("\(text)"))
+    }
+}
+
+struct AddTaskIntent: AppIntent {
+    static let title: LocalizedStringResource = "添加课表待办"
+    static let description = IntentDescription("把新待办加入南财课表。已连接系统提醒事项时也会同步到专用清单。")
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+    @Dependency private var model: AppModel
+    @Parameter(title: "事项名称") var titleText: String
+    @Parameter(title: "截止时间") var due: Date?
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let name = titleText.trimmed
+        guard !name.isEmpty else { throw CampusError.invalid("请提供待办标题。") }
+        model.restore()
+        guard model.notebook != nil else { throw CampusError.invalid("请先在南财课表中导入课表。") }
+        let task = Assignment(
+            title: name, due: due.map { Campus.at(Campus.minute($0), on: $0) } ?? Campus.day(.now),
+            dateMode: due == nil ? .undated : .timed)
+        guard model.change({ $0.assignments.append(task) }) else { throw CampusError.invalid("未能保存本机待办。") }
+        await model.planner.refresh(model)
+        return .result(dialog: "已添加到南财课表。")
+    }
+}
+
 struct KebiaoShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -52,5 +86,11 @@ struct KebiaoShortcuts: AppShortcutsProvider {
             intent: NextExamIntent(),
             phrases: ["用\(.applicationName)查下一场考试"],
             shortTitle: "下一场考试", systemImageName: "pencil.and.list.clipboard")
+        AppShortcut(
+            intent: PendingTasksIntent(), phrases: ["用\(.applicationName)查待办"],
+            shortTitle: "待办事项", systemImageName: "checklist")
+        AppShortcut(
+            intent: AddTaskIntent(), phrases: ["用\(.applicationName)添加待办"],
+            shortTitle: "添加待办", systemImageName: "plus.circle")
     }
 }

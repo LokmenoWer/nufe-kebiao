@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>将待办与南财课表专用清单双向同步，包括标题、备注、截止时间、到时提醒、优先级和完成状态。仅读写你连接的清单。</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>将课程和考试写入南财课表专用日历，调课、停课或时间变动后更新对应日程。不会导入你的其他日历。</string>
     <key>AppGroupID</key>
     <string>$(APP_GROUP)</string>
     <key>CFBundleURLTypes</key>

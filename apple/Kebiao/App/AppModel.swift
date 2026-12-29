@@ -44,6 +44,13 @@ final class AppModel {
 
     @ObservationIgnored private let vault = LocalStore()
     @ObservationIgnored let reminders = ReminderService()
+    let planner = SystemPlanner()
+    var allowsSystemWrites: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-UITestContainer") { return false }
+        #endif
+        return !preview
+    }
     @ObservationIgnored private var planUpdate: Task<Void, Never>?
     @ObservationIgnored private var pendingLink: URL?
     @ObservationIgnored private var operation = UUID()
@@ -53,11 +60,37 @@ final class AppModel {
 
     init() {
         reminders.onOpen = { [weak self] url in self?.open(url) }
+        reminders.onComplete = { [weak self] id, due in
+            await self?.completeTask(id, matching: due)
+        }
+    }
+
+    // 通知和桌面快捷操作共用同一份加密课表，重复点击不反向切换状态。
+    @discardableResult
+    func completeTask(_ id: UUID, matching due: Date? = nil, fromWidget: Bool = false) async -> Bool {
+        restore()
+        guard let owner = notebook?.id else { return false }
+        await planner.refresh(self)
+        guard let book = notebook, book.id == owner,
+            !fromWidget || (book.preferences.widget && book.preferences.widgetTasks),
+            let task = book.assignments.first(where: { $0.id == id })
+        else { return false }
+        if task.done { return true }
+        if let due, task.alarm != due { return false }
+        guard
+            change({ current in
+                if let i = current.assignments.firstIndex(where: { $0.id == id }) { current.assignments[i].done = true }
+            })
+        else { return false }
+        await planner.refresh(self)
+        await planUpdate?.value
+        return true
     }
 
     var prefs: Preferences { notebook?.preferences ?? Preferences() }
     var kind: SourceKind? { notebook?.kind }
     var canSync: Bool { kind?.syncs == true }
+    var canRefreshSchedule: Bool { canSync || notebook?.hasSystemSync == true }
     var demo: Bool { kind == .demo }
     var hasGroup: Bool { WidgetFile.location != nil }
 
@@ -95,6 +128,7 @@ final class AppModel {
         schoolClient: SchoolClient? = nil
     ) throws {
         if saving && !preview { try vault.save(book) }
+        planner.reset()
         operation = UUID()
         loading = false
         web = nil
@@ -133,7 +167,14 @@ final class AppModel {
         tab = host == "study" ? .study : .schedule
         switch host {
         case "exams": modal = .exams
-        case "tasks": modal = .tasks
+        case "tasks":
+            if let id = Assignment.linkID(url), let task = book.assignments.first(where: { $0.id == id }) {
+                modal = .assignment(task)
+            } else if query?.contains(where: { $0.name == "new" && $0.value == "1" }) == true {
+                modal = .assignment(nil)
+            } else {
+                modal = .tasks
+            }
         case "changes": modal = .changes
         default: modal = nil
         }
@@ -158,12 +199,14 @@ final class AppModel {
     }
 
     private func apply(_ book: Notebook, schedule: Bool = true) {
+        let previous = notebook
         notebook = book
         agenda = book.current.agenda
         guard !preview, schedule else { return }
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-UITestContainer") { return }
         #endif
+        planner.localChange(self, previous: previous)
         if hasGroup {
             do {
                 let snapshot = book.preferences.widget ? book.widgetSnapshot(expired: requiresLogin) : nil
@@ -177,8 +220,10 @@ final class AppModel {
 
     private func updateReminders(_ book: Notebook) {
         lastPlan = .now
-        planUpdate?.cancel()
+        let previous = planUpdate
+        previous?.cancel()
         planUpdate = Task {
+            await previous?.value
             guard !Task.isCancelled else { return }
             await LiveLessons.clear(unlessIn: book.primary.agenda)
             guard !Task.isCancelled else { return }
@@ -187,8 +232,27 @@ final class AppModel {
                 try Task.checkCancellation()
                 scheduledCount = count
                 reminderError = nil
-            } catch is CancellationError { return } catch { reminderError = "系统未能更新提醒，请检查通知权限。" }
+            } catch is CancellationError { return } catch {
+                guard !Task.isCancelled else { return }
+                scheduledCount = 0
+                reminderError = "系统未能更新提醒，请检查通知权限。"
+            }
         }
+    }
+
+    func refreshAlerts() async -> [ReminderPlan] {
+        guard allowsSystemWrites, let book = notebook else { return [] }
+        updateReminders(book)
+        await planUpdate?.value
+        let actual = await reminders.pending()
+        guard notebook?.id == book.id else { return [] }
+        scheduledCount = actual.count
+        return actual
+    }
+
+    func finishBackgroundUpdate() async {
+        await planner.waitForPendingWrites()
+        await planUpdate?.value
     }
 
     func selectCached(_ id: Int) {
@@ -201,6 +265,7 @@ final class AppModel {
     func erase() {
         do {
             if !preview { try vault.erase() }
+            planner.reset()
             operation = UUID()
             loading = false
             planUpdate?.cancel()
@@ -232,7 +297,12 @@ extension AppModel {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-UITestContainer") { return }
         #endif
+        if book.removedTasks?.contains(where: { $0.date <= Campus.adding(-30, to: .now) }) == true {
+            change({ $0.keepRemoved([], now: .now) }, schedule: false)
+        }
         if Date().timeIntervalSince(lastPlan) > 300 { updateReminders(book) }
+        await planner.refresh(self)
+        guard notebook?.id == book.id, !Task.isCancelled else { return }
         guard canSync, !requiresLogin, book.preferences.background, !loading,
             Date().timeIntervalSince(lastAttempt) > 5 * 60
         else { return }
@@ -245,6 +315,7 @@ extension AppModel {
     }
 
     func refresh(manual: Bool = true, semester: Int? = nil) async {
+        if manual, semester == nil { await planner.refresh(self) }
         guard let original = notebook, canSync, !loading else { return }
         let ticket = operation
         let selected = semester ?? (manual ? original.selectedID : original.primaryID)

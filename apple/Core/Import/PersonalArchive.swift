@@ -140,10 +140,12 @@ extension Notebook {
     /// 恢复到已登录的课表时只合并本机添加项。远端排课和现有编辑优先。
     mutating func mergePersonalItems(from archive: Notebook) -> Int {
         var count = 0
+        var termMap: [Int: Int] = [:]
         for (id, var existing) in books {
             let options = archive.books.values.filter { $0.term.firstMonday == existing.term.firstMonday }
             let matches = options.first { $0.term.id == id } ?? (options.count == 1 ? options.first : nil)
             guard let source = matches else { continue }
+            if termMap[source.term.id] == nil || id == source.term.id { termMap[source.term.id] = id }
             for course in source.additions where !existing.additions.contains(where: { $0.id == course.id }) {
                 guard course.weeks.max() ?? 1 <= existing.term.weeks else { continue }
                 existing.additions.append(course)
@@ -160,7 +162,16 @@ extension Notebook {
             }
             books[id] = existing
         }
-        for task in archive.assignments where !assignments.contains(where: { $0.id == task.id }) {
+        for var task in archive.assignments where !assignments.contains(where: { $0.id == task.id }) {
+            if let link = task.course {
+                task.course = nil
+                if let term = termMap[link.term], let current = books[term],
+                    let course = (current.term.courses + current.additions).first(where: { $0.identity == link.identity })
+                {
+                    task.course = TaskCourse(course, term: term)
+                }
+            }
+            taskList?.links[task.id]?.pendingDelete = false
             assignments.append(task)
             count += 1
         }

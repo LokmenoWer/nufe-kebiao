@@ -99,6 +99,11 @@ struct Preferences: Codable, Equatable, Sendable {
         get { includeExamSeats == true }
         set { includeExamSeats = newValue }
     }
+    private var includeTasks: Bool?
+    var widgetTasks: Bool {
+        get { includeTasks == true }
+        set { includeTasks = newValue }
+    }
     var redactScores = true
     var reminders = Reminders()
     var background = true
@@ -118,6 +123,9 @@ struct Notebook: Codable, Sendable {
     var cache: [String: AcademicCache] = [:]
     var exams: [Exam] = []
     var assignments: [Assignment] = []
+    var taskList: ReminderConnection?
+    var courseCalendar: CalendarConnection?
+    var removedTasks: [RemovedTask]?
     var favorites: [Int: String] = [:]
     var kind: SourceKind { connection.kind }
     var current: TermBook {
@@ -127,11 +135,13 @@ struct Notebook: Codable, Sendable {
     var primary: TermBook { books[primaryID]! }
 
     func widgetSnapshot(expired: Bool, now: Date = .now) -> WidgetSnapshot {
-        WidgetSnapshot(
+        var snapshot = WidgetSnapshot(
             agenda: primary.agenda, exams: exams, expired: expired, now: now, changes: primary.changes,
             teachers: preferences.widget && preferences.widgetTeachers,
             examSeats: preferences.widget && preferences.widgetExamSeats, synced: kind.syncs,
             failed: status == "error")
+        if preferences.widget && preferences.widgetTasks { snapshot.tasks = WidgetTasks(assignments) }
+        return snapshot
     }
 
     init(_ imported: ImportedTerm, connection: Connection) {
@@ -167,6 +177,7 @@ struct Notebook: Codable, Sendable {
         } else {
             books[id] = TermBook(term: value.term)
         }
+        refreshTaskCourses(in: id)
         if !value.semesters.isEmpty { semesters = value.semesters }
         for book in books.values where !semesters.contains(where: { $0.id == book.term.id }) {
             semesters.append(book.term.semester)
@@ -196,7 +207,8 @@ struct Notebook: Codable, Sendable {
 
     var reminderPlan: [ReminderPlan] {
         ReminderPlan.build(
-            now: .now, agenda: primary.agenda, exams: exams, tasks: assignments, preferences: preferences.reminders)
+            now: .now, agenda: primary.agenda, exams: exams, tasks: locallyNotifiedTasks,
+            preferences: preferences.reminders)
     }
 
     func supports(_ request: AcademicRequest) -> Bool {

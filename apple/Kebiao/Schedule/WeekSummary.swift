@@ -67,3 +67,55 @@ struct WeekSummary: View {
         }.panel(20, padding: fontSize.isAccessibilitySize ? 12 : 18)
     }
 }
+
+struct WeekDeadlines: View {
+    @Environment(AppModel.self) private var model
+    let book: Notebook
+    let selected: Date
+    let now: Date
+
+    var body: some View {
+        let first = Campus.monday(selected)
+        let days = first..<Campus.adding(7, to: first)
+        let exams = book.exams.pending(at: now).filter { $0.start < days.upperBound && $0.end > first }
+        let tasks = book.assignments.filter { !$0.done && $0.day.map(days.contains) == true }.sorted(by: Assignment.ordered)
+        if !exams.isEmpty || !tasks.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                if !exams.isEmpty {
+                    Button("本周考试 · \(exams.count)", systemImage: "pencil.and.list.clipboard") { model.modal = .exams }
+                        .font(.headline).foregroundStyle(.orange).buttonStyle(.plain)
+                    ForEach(exams) { exam in
+                        Button {
+                            model.modal = .exams
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(exam.name).font(.body.weight(.medium))
+                                    if !exam.room.isEmpty { Text(exam.room).font(.footnote).foregroundStyle(.secondary) }
+                                }
+                                Spacer()
+                                Text(
+                                    exam.phase(at: now) == .active
+                                        ? "考试中"
+                                        : [Campus.weekdayText(exam.start), Campus.clock(exam.start)].joinedNonempty(" ")
+                                )
+                                .font(.callout.monospacedDigit()).foregroundStyle(.orange)
+                            }.frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }
+                if !tasks.isEmpty {
+                    if !exams.isEmpty { Divider() }
+                    Button("本周待办 · \(tasks.count)", systemImage: "checklist") { model.modal = .tasks }
+                        .font(.headline).foregroundStyle(Color.brand).buttonStyle(.plain)
+                    ForEach(tasks.prefix(5)) { task in
+                        TaskRow(task: task, showDay: true, now: now) { model.modal = .assignment(task) }
+                    }
+                    if tasks.count > 5 {
+                        Button("还有 \(tasks.count - 5) 项，查看全部待办") { model.modal = .tasks }.font(.subheadline)
+                    }
+                }
+            }.panel(18, padding: 16)
+        }
+    }
+}

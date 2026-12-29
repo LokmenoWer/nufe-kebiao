@@ -1,0 +1,87 @@
+import CryptoKit
+import Foundation
+
+struct CalendarConnection: Codable, Equatable, Sendable {
+    var list: PlannerDestination
+    var owner = UUID()
+    var lessons = true
+    var exams = true
+    var events: [String: CalendarReference] = [:]
+}
+
+struct CalendarReference: Codable, Equatable, Sendable {
+    let identifier: String
+    let end: Date
+}
+
+struct CalendarEntry: Equatable, Sendable {
+    let key: String
+    let title: String
+    let location: String
+    let start: Date
+    let end: Date
+    let url: URL
+
+    init(source: String, title: String, location: String, start: Date, end: Date, owner: UUID, exam: Bool) {
+        key = SHA256.hash(data: Data(source.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        self.title = title
+        self.location = location
+        self.start = start
+        self.end = end
+        let host = exam ? "exams" : "day"
+        url = URL(string: "nufetimetable://\(host)?date=\(Campus.ymd(start))&calendar=\(owner)&event=\(key)")!
+    }
+
+    static func ownedKey(_ url: URL?, owner: UUID) -> String? {
+        guard let url, url.scheme == "nufetimetable", url.host == "day" || url.host == "exams",
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+            query.first(where: { $0.name == "calendar" })?.value == owner.uuidString
+        else { return nil }
+        return query.first { $0.name == "event" }?.value
+    }
+}
+
+/// 日历只接收常用学期的安排。既往日程保留，未来取消的课次和考试才会移除。
+struct CalendarPlan: Sendable {
+    var desired: [String: CalendarEntry] = [:]
+    var obsolete: [String: CalendarReference] = [:]
+    var skipped = 0
+
+    init(book: Notebook, connection: CalendarConnection, now: Date) {
+        if connection.lessons {
+            let term = book.primary.term
+            var seen = Set<String>()
+            var occurrences: [String: Int] = [:]
+            for meeting in book.primary.agenda.meetings {
+                guard book.primary.termBounds.contains(meeting.day) else { continue }
+                let course = meeting.course
+                guard let start = meeting.start, let end = meeting.end, end > start else {
+                    if meeting.day >= Campus.day(now) { skipped += 1 }
+                    continue
+                }
+                // 按课程身份和周次定位，改时间、换教室、教务重新生成本地 UUID 不重建日程。
+                let group = "lesson/\(term.id)/\(course.identity)/\(term.week(meeting.day))"
+                guard
+                    seen.insert("\(group)/\(start.timeIntervalSince1970)/\(end.timeIntervalSince1970)/\(course.location)")
+                        .inserted
+                else { continue }
+                let index = occurrences[group, default: 0]
+                occurrences[group] = index + 1
+                guard end > now else { continue }
+                let entry = CalendarEntry(
+                    source: "\(group)/\(index)", title: course.name, location: course.location,
+                    start: start, end: end, owner: connection.owner, exam: false)
+                desired[entry.key] = entry
+            }
+        }
+        if connection.exams {
+            for exam in book.exams.pending(at: now) {
+                let entry = CalendarEntry(
+                    source: "exam/\(exam.id)", title: "【\(exam.kind)】\(exam.name)",
+                    location: exam.room, start: exam.start, end: exam.end, owner: connection.owner, exam: true)
+                desired[entry.key] = entry
+            }
+        }
+        obsolete = connection.events.filter { $0.value.end > now && desired[$0.key] == nil }
+    }
+}

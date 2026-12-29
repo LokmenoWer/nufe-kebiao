@@ -2,7 +2,7 @@ import Foundation
 
 /// 快捷指令只从现有课表读取结果。无需网络，不返回学号、成绩、考试座位或个人备注。
 enum QuickLookups {
-    case nextLesson, nextExam, today
+    case nextLesson, nextExam, today, pendingTasks
 
     func describe(_ book: Notebook?, at now: Date = .now) -> String {
         guard let book else { return "请先在南财课表中导入课表。" }
@@ -29,6 +29,12 @@ enum QuickLookups {
             } else {
                 result = "本机没有即将进行的考试。"
             }
+        case .pendingTasks:
+            let tasks = book.assignments.pendingTasks()
+            let overdue = tasks.filter { $0.isOverdue(at: now) }.count
+            let details = tasks.prefix(3).map { [$0.title, $0.dueText(at: now)].joinedNonempty("，") }
+            let count = overdue == 0 ? "还有 \(tasks.count) 项待办。" : "还有 \(tasks.count) 项待办，\(overdue) 项逾期。"
+            result = tasks.isEmpty ? "没有待完成的事项。" : count + details.joined(separator: "。") + "。"
         case .today:
             if !book.primary.termBounds.contains(Campus.day(now)) { return prefix + "今天不在已导入的课表范围内。" }
             let rows = agenda.on(now)

@@ -39,7 +39,7 @@ struct BackupCenter: View {
             } header: {
                 Text("导出到文件")
             } footer: {
-                Text("备份包含本机已有学期的课表、颜色、备注、考试和待办。不会导出登录凭证、账号资料、成绩和学业缓存。请单独保管密码，遗失后无法找回。")
+                Text("备份包含本机已有学期的课表、颜色、备注、考试和待办。不会导出登录凭证、账号资料、成绩、系统清单关联、最近删除或学业缓存。请单独保管密码，遗失后无法找回。")
             }
 
             Section {
@@ -84,6 +84,12 @@ struct BackupCenter: View {
         .confirmationDialog("将备份中的自建安排合并到当前账号？", isPresented: $confirm, titleVisibility: .visible) {
             Button("确认合并") { Task { await merge() } }
             Button("取消", role: .cancel) {}
+        } message: {
+            if model.notebook?.hasSystemSync == true || model.prefs.widget && model.prefs.widgetTasks {
+                Text("新合并的课程、考试与待办也会按当前设置同步到系统和桌面小组件。")
+            } else {
+                Text("保留本机已有记录，新增安排按当前学期匹配。")
+            }
         }
     }
 

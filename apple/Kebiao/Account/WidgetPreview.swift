@@ -3,7 +3,7 @@ import SwiftUI
 struct WidgetPreview: View {
     let book: Notebook
     let expired: Bool
-    private enum Kind { case week, day, exams }
+    private enum Kind { case week, day, exams, tasks }
     @State private var kind = Kind.week
     @State private var finished = FinishedLessons.gray
     @State private var page: Date?
@@ -21,9 +21,10 @@ struct WidgetPreview: View {
                         Text("一周课表").tag(Kind.week)
                         Text("下一节课").tag(Kind.day)
                         Text("考试倒计时").tag(Kind.exams)
+                        Text("待办").tag(Kind.tasks)
                     }
                     .pickerStyle(.segmented).accessibilityIdentifier("widgets.kind")
-                    if kind != .exams {
+                    if kind == .week || kind == .day {
                         HStack {
                             if kind == .week {
                                 Picker("排版", selection: $scale) {
@@ -71,6 +72,17 @@ struct WidgetPreview: View {
                                 }
                             }
                             daily(snapshot, now: now, size: .large).frame(height: width + 16)
+                        case .tasks:
+                            WidgetTaskBoard(items: snapshot.tasks, now: now, size: .medium)
+                                .panel(26, padding: 16).frame(height: side)
+                            HStack(spacing: 16) {
+                                WidgetTaskBoard(items: snapshot.tasks, now: now, size: .small)
+                                    .panel(26, padding: 16).frame(width: side, height: side)
+                                Text("只展示未完成事项。锁屏仅显示数量和最近一项的截止时间。")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            WidgetTaskBoard(items: snapshot.tasks, now: now, size: .large)
+                                .panel(26, padding: 16).frame(height: width + 16)
                         case .exams:
                             let plan = WidgetExamPlan(snapshot, now: now)
                             WidgetExamBoard(plan: plan, size: .medium).panel(26, padding: 16).frame(height: side)
@@ -93,10 +105,12 @@ struct WidgetPreview: View {
                             Text("有周末课时自动扩到周六或周日。按时长铺满会折叠整周都空的时段，缺少钟点时按节次排。")
                         case .day:
                             Text("当天没有后续课程时会预告下次安排。小号可在有两项安排时切换为列表。")
+                        case .tasks:
+                            Text("中号和大号可点标题编辑、点加号新建。在主屏幕点圆圈完成待办，旧系统会打开应用处理。预览不会修改待办。")
                         case .exams:
                             Text("考试开始后倒数至交卷，结束后切换到下一场。已结束的记录可在「学业 → 考试安排 → 全部考试」查看。")
                         }
-                        if kind != .exams {
+                        if kind == .week || kind == .day {
                             Text("已上完的课默认变灰，也可以隐藏或保留原色。已结束的考试会自动移出。")
                         }
                         Text("这里的选择只用于预览。长按主屏幕空白处，添加「南财课表」，再长按已添加的组件，选择「编辑小组件」设置排版。")

@@ -123,7 +123,10 @@ struct StudyView: View {
             }
         }
         .navigationTitle("学业")
-        .refreshable { await model.updateSummaries(force: true) }
+        .refreshable {
+            await model.planner.refresh(model)
+            await model.updateSummaries(force: true)
+        }
     }
 }
 

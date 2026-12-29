@@ -16,7 +16,7 @@ struct LocalTermsView: View {
                         }
                     }
                 } footer: {
-                    Text("常用学期供提醒、小组件和快捷指令使用。切换查看的学期不会更改常用学期。")
+                    Text("常用学期供提醒、系统日历、小组件和快捷指令使用。切换查看的学期不会更改常用学期。")
                 }
                 Button("新建学期", systemImage: "calendar.badge.plus") { adding = true }
                     .accessibilityIdentifier("term.add")

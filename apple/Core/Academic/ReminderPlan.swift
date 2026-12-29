@@ -19,6 +19,7 @@ struct ReminderPlan: Sendable, Identifiable, Equatable {
     let title: String
     let body: String
     let target: String
+    var taskID: UUID?
 
     static let prefix = "nufe.scheduled."
     static func build(
@@ -27,15 +28,15 @@ struct ReminderPlan: Sendable, Identifiable, Equatable {
     ) -> [Self] {
         var events: [Self] = []
         var ids = Set<String>()
-        func append(_ at: Date, _ day: Date, _ title: String, _ body: String, _ target: String) {
+        func append(_ at: Date, _ day: Date, _ title: String, _ body: String, _ target: String, taskID: UUID? = nil) {
             guard at > now else { return }
-            let text = "\(at.timeIntervalSince1970)\n\(title)\n\(body)\n\(target)"
+            let text = "\(at.timeIntervalSince1970)\n\(title)\n\(body)\n\(target)\(taskID?.uuidString ?? "")"
             let key = prefix + SHA256.hash(data: Data(text.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
             guard ids.insert(key).inserted else { return }
             events.append(
                 Self(
                     id: key, at: at, day: day, title: p.privateText ? "南财课表" : title,
-                    body: p.privateText ? "有一项安排即将开始，打开查看详情。" : body, target: target))
+                    body: p.privateText ? "有一项安排即将开始，打开查看详情。" : body, target: target, taskID: taskID))
         }
         if p.classes {
             for item in agenda.meetings {
@@ -64,8 +65,9 @@ struct ReminderPlan: Sendable, Identifiable, Equatable {
                 }
             }
         }
-        for task in tasks where task.remind && !task.done {
-            append(task.due, task.due, "待办到期 · \(task.title)", task.note, "tasks")
+        for task in tasks {
+            guard let at = task.alarm else { continue }
+            append(at, at, "待办到期 · \(task.title)", task.note, "tasks", taskID: task.id)
         }
         return Array(events.sorted { ($0.at, $0.id) < ($1.at, $1.id) }.prefix(max(0, limit)))
     }

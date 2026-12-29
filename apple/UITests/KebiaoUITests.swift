@@ -377,6 +377,62 @@ final class KebiaoUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Finish SwiftUI"].waitForExistence(timeout: 5))
     }
 
+    func testTaskDatesCompleteDeleteAndRestore() {
+        launch(["-OfflinePreview", "-Study"])
+        open(app.cells.containing(.staticText, identifier: "待办事项").firstMatch)
+        open(app.buttons["已完成"])
+        open(app.buttons["新建待办"])
+        let name = "No time required"
+        let title = app.textFields["task.title"]
+        open(title)
+        title.typeText(name + "\n")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        open(app.buttons["无日期"])
+        XCTAssertFalse(app.switches["task.alarm"].exists)
+        open(app.buttons["保存"])
+        XCTAssertTrue(app.buttons["待完成"].waitForExistence(timeout: 6))
+        let row = app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["待完成"].isSelected)
+        open(app.buttons.matching(NSPredicate(format: "value == %@ AND label == '标为完成'", name)).firstMatch)
+        open(app.buttons["已完成"])
+        open(row)
+        open(app.buttons["删除待办"])
+        open(app.buttons["删除"])
+        open(app.cells.containing(.staticText, identifier: "最近删除与冲突副本").firstMatch)
+        open(app.buttons["恢复"])
+        XCTAssertTrue(app.staticTexts["没有可恢复的待办"].waitForExistence(timeout: 5))
+        open(app.navigationBars.buttons.firstMatch)
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+    }
+
+    func testTaskConnectionPreviewIsIsolated() {
+        launch(["-OfflinePreview", "-Study"])
+        open(app.cells.containing(.staticText, identifier: "待办事项").firstMatch)
+        open(app.buttons["planner.settings"])
+        let connect = app.buttons["planner.reminders"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 5))
+        XCTAssertFalse(connect.isEnabled)
+        XCTAssertFalse(app.buttons["planner.calendar"].isEnabled)
+    }
+
+    func testCourseAssignmentHasActualCourseLink() {
+        openSampleMonday()
+        open(app.buttons.matching(identifier: "agenda.course").firstMatch)
+        let add = app.buttons["添加关联待办"]
+        if !add.isHittable { app.swipeUp() }
+        open(add)
+        let picker = app.buttons["task.course"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertFalse(picker.label.contains("不关联"))
+        let title = app.textFields["task.title"]
+        open(title)
+        title.typeText("Linked work\n")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        open(app.buttons["保存"])
+        XCTAssertTrue(app.staticTexts["Linked work"].waitForExistence(timeout: 6))
+    }
+
     func testSchoolLoginPrivacyIntro() {
         launch(["-WelcomePreview"])
         open(app.buttons["setup.school"])

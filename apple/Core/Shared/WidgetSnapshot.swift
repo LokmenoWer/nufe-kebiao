@@ -93,6 +93,7 @@ struct WidgetSnapshot: Codable, Sendable {
     var synced: Bool?
     var failed: Bool?
     var subscription: Bool?
+    var tasks: WidgetTasks?
 
     init(
         agenda: Agenda, exams: [Exam], expired: Bool, now: Date = .now, changes: [ScheduleChange] = [],

@@ -28,8 +28,10 @@ struct ScheduleView: View {
                             }
                         } else {
                             if model.mode == .day {
-                                DayStrip(agenda: agenda, date: model.selectedDay, now: tick.date, onSelect: select)
-                                    .padding(.horizontal, -2)
+                                DayStrip(
+                                    agenda: agenda, book: book, date: model.selectedDay, now: tick.date, onSelect: select
+                                )
+                                .padding(.horizontal, -2)
                                 dayContent(tick.date, wide: false)
                             } else {
                                 WeekGrid(
@@ -45,6 +47,7 @@ struct ScheduleView: View {
                             }
                         }
                         if wide || model.mode == .week {
+                            WeekDeadlines(book: book, selected: model.selectedDay, now: tick.date)
                             WeekSummary(agenda: agenda, selected: model.selectedDay, now: tick.date) { day in
                                 select(day)
                                 if !wide { model.mode = .day }
@@ -63,8 +66,8 @@ struct ScheduleView: View {
                             shift(move.width > 0 ? -1 : 1)
                         })
                 }
-                .refreshable { if model.canSync { await model.refresh() } }
-                .accessibilityAction(named: "刷新课表") { if model.canSync { Task { await model.refresh() } } }
+                .refreshable { if model.canRefreshSchedule { await model.refresh() } }
+                .accessibilityAction(named: "刷新课表") { if model.canRefreshSchedule { Task { await model.refresh() } } }
                 .background(Color.canvas)
                 #if os(iOS)
                 .sensoryFeedback(.selection, trigger: Campus.monday(model.selectedDay))
@@ -114,7 +117,7 @@ struct ScheduleView: View {
         ToolbarItemGroup(placement: .primaryAction) {
             if model.loading { ProgressView().controlSize(.small) }
             #if os(macOS)
-            if model.canSync {
+            if model.canRefreshSchedule {
                 Button("刷新", systemImage: "arrow.clockwise") { Task { await model.refresh() } }.disabled(model.loading)
             }
             #endif
@@ -130,7 +133,7 @@ struct ScheduleView: View {
                     .accessibilityIdentifier("schedule.share")
                 Button("学期总览", systemImage: "books.vertical") { model.modal = .semester }
                 Button("通知与提醒", systemImage: "bell") { model.modal = .reminders }
-                if model.canSync {
+                if model.canRefreshSchedule {
                     Button("刷新课表", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
                         .disabled(model.loading)
                 }
@@ -233,7 +236,7 @@ struct ScheduleView: View {
         let next = day == Campus.day(now) ? agenda.next(after: now) : list.first
         let exams = book.exams.filter { $0.shows(on: day, at: now) }.sorted { $0.start < $1.start }
         VStack(alignment: .leading, spacing: 18) {
-            if wide { DayStrip(agenda: agenda, date: day, now: now, onSelect: select) }
+            if wide { DayStrip(agenda: agenda, book: book, date: day, now: now, onSelect: select) }
             CampusCard(next: next, day: day, now: now, agenda: agenda) {
                 if let next {
                     if next.day != day { select(next.day) } else { model.modal = .meeting(next) }
@@ -302,16 +305,21 @@ struct ScheduleView: View {
 
 struct DayStrip: View {
     let agenda: Agenda
+    let book: Notebook
     let date: Date
     let now: Date
     let onSelect: (Date) -> Void
 
     var body: some View {
+        let deadlines = Dictionary(grouping: book.assignments.compactMap { $0.done ? nil : $0.day }, by: { $0 }).mapValues(
+            \.count)
         HStack(spacing: 4) {
             ForEach(Campus.days(of: date), id: \.self) { day in
                 let active = day == date
                 let today = day == Campus.day(now)
                 let courses = agenda.on(day)
+                let due = deadlines[day] ?? 0
+                let exam = book.exams.contains { $0.shows(on: day, at: now) }
                 Button {
                     onSelect(day)
                 } label: {
@@ -323,6 +331,11 @@ struct DayStrip: View {
                             .font(.system(.headline, design: .rounded)).monospacedDigit()
                             .foregroundStyle(active ? .white : today ? Color.brand : Color.primary)
                         HStack(spacing: 3) {
+                            if exam {
+                                Rectangle().fill(active ? .white : Color.orange).frame(width: 5, height: 5).rotationEffect(
+                                    .degrees(45))
+                            }
+                            if due > 0 { Capsule().fill(active ? .white : Color.teal).frame(width: 8, height: 4) }
                             ForEach(courses.prefix(3)) { item in
                                 let done = item.phase(at: now) == .finished
                                 Circle().fill(
@@ -341,7 +354,10 @@ struct DayStrip: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(ScheduleTapStyle(shape: .rect))
-                .accessibilityLabel("\(Campus.short(day))，\(Campus.weekdayText(day))，\(courses.count) 次课")
+                .accessibilityLabel(
+                    "\(Campus.short(day))，\(Campus.weekdayText(day))，\(courses.count) 次课" + (due > 0 ? "，\(due) 项待办" : "")
+                        + (exam ? "，有考试" : "")
+                )
                 .accessibilityAddTraits(active ? .isSelected : [])
             }
         }

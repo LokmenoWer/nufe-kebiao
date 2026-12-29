@@ -11,6 +11,8 @@ struct CourseDetail: View {
     @State private var original = ""
     @State private var editing = false
     @State private var addingTask = false
+    @State private var editingTask: Assignment?
+    private var linkedCourse: TaskCourse { TaskCourse(c, term: agenda.term.id) }
     @State private var problem = ""
     @State private var confirm = false
     @State private var active = false
@@ -71,6 +73,13 @@ struct CourseDetail: View {
                         }
                     }.padding(.vertical, 4)
                 }
+            }
+            Section("课程待办") {
+                let tasks = (model.notebook?.assignments ?? []).filter { $0.course?.id == linkedCourse.id }
+                    .sorted(by: Assignment.ordered)
+                ForEach(tasks) { task in
+                    TaskRow(task: task, showDay: true) { editingTask = task }
+                }
                 Button("添加关联待办", systemImage: "checklist") { addingTask = true }
             }
             Section {
@@ -124,13 +133,13 @@ struct CourseDetail: View {
         .confirmationDialog("删除本学期这门自建课程的所有课次？", isPresented: $confirm, titleVisibility: .visible) {
             Button("删除课程", role: .destructive) {
                 if model.change({ book in
-                    book.current.additions.removeAll { $0.id == c.id }
-                    book.current.notes[c.identity] = nil
-                    book.current.colors[c.identity] = nil
+                    book.removeCustomCourse(c)
                 }) {
                     model.modal = nil; dismiss()
                 }
             }
+        } message: {
+            Text("关联待办将保留，并解除与这门课程的关联。")
         }
         .sheet(isPresented: $editing) {
             NavigationStack {
@@ -140,7 +149,10 @@ struct CourseDetail: View {
             }.modalSize()
         }
         .sheet(isPresented: $addingTask) {
-            NavigationStack { TaskEditor(value: nil, suggestion: c.name + " · ") }.modalSize()
+            NavigationStack { TaskEditor(value: nil, linkedCourse: linkedCourse, suggestedDay: meeting.day) }.modalSize()
+        }
+        .sheet(item: $editingTask) { task in
+            NavigationStack { TaskEditor(value: task) }.modalSize()
         }
     }
 

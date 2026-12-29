@@ -76,6 +76,7 @@ struct MineView: View {
                         Label("本机学期", systemImage: "calendar.badge.clock")
                     }
                 }
+                SystemIntegrationLink()
                 NavigationLink {
                     ReminderSettings()
                 } label: {
@@ -99,6 +100,8 @@ struct MineView: View {
                     if book.preferences.widget {
                         Toggle("小组件显示教师", isOn: model.setting(\.widgetTeachers, schedule: true))
                         Toggle("小组件显示考试座位", isOn: model.setting(\.widgetExamSeats, schedule: true))
+                        Toggle("小组件显示待办", isOn: model.setting(\.widgetTasks, schedule: true))
+                            .accessibilityIdentifier("widgets.tasks")
                         NavigationLink {
                             WidgetPreview(book: book, expired: model.requiresLogin)
                         } label: {
@@ -121,7 +124,7 @@ struct MineView: View {
                 Text("桌面与日历")
             } footer: {
                 if model.hasGroup {
-                    Text("小组件显示常用学期的课程、地点、变动及未结束的考试。教师姓名和考试座位号需分别开启。座位号仅在主屏幕「考试倒计时」中显示。导出日历使用所选学期的定时课程及未来考试。")
+                    Text("小组件使用常用学期。待办只共享前八项未完成事项的标题、时间和优先级。座位号仅在主屏幕「考试倒计时」中显示。")
                 } else {
                     Text("此构建未启用共享容器。日历文件包含所选学期已定时间的课程及未来考试。")
                 }
@@ -152,7 +155,7 @@ struct MineView: View {
         .confirmationDialog("清除本机课表、待办、会话和提醒？", isPresented: $exit, titleVisibility: .visible) {
             Button("退出并清除", role: .destructive) { Task { await logout() } }
         } message: {
-            Text("本机自建的安排和备注将无法恢复。其他设备和学校记录不受影响。")
+            Text("本机自建的安排和备注将无法恢复。系统提醒事项、日历、其他设备和学校记录会保留。")
         }
         .confirmationDialog("暂时无法注销网站会话。仍要清除此设备？", isPresented: $confirmLocal, titleVisibility: .visible) {
             Button("只清除本机", role: .destructive) { model.erase() }

@@ -1,0 +1,305 @@
+@preconcurrency import EventKit
+import Foundation
+
+enum SystemArea: String, CaseIterable, Identifiable {
+    case reminders = "提醒事项", calendar = "日历"
+    var id: Self { self }
+    var entity: EKEntityType { self == .reminders ? .reminder : .event }
+    var title: String { self == .reminders ? "南财课表 · 待办" : "南财课表 · 课程与考试" }
+    var authorized: Bool { EKEventStore.authorizationStatus(for: entity) == .fullAccess }
+    var permissionError: CampusError { .invalid("请在系统设置中允许南财课表完全访问“\(rawValue)”。") }
+    var unavailable: MissingPlannerDestination { MissingPlannerDestination(area: self) }
+}
+
+struct MissingPlannerDestination: LocalizedError {
+    let area: SystemArea
+    var errorDescription: String? {
+        "找不到原\(area == .reminders ? "清单" : "日历")，或已变为只读。请检查系统账户。原有本机记录已保留。"
+    }
+}
+
+struct ExistingTaskList: Identifiable {
+    var destination: PlannerDestination
+    var account: String
+    var id: String { destination.identifier }
+}
+
+@MainActor
+final class PlannerStore {
+    private var store = EKEventStore()
+    private(set) lazy var calendarWriter = CalendarWriter()
+
+    func authorize(_ area: SystemArea) async throws {
+        if !area.authorized {
+            let allowed: Bool
+            switch area {
+            case .reminders: allowed = try await store.requestFullAccessToReminders()
+            case .calendar: allowed = try await store.requestFullAccessToEvents()
+            }
+            guard allowed else { throw area.permissionError }
+            // 另一项服务可能已在授权前缓存了旧权限。丢弃旧对象，并等待系统状态与授权回调一致。
+            store.reset()
+            store = EKEventStore()
+            if area == .calendar { calendarWriter = CalendarWriter() }
+            if EKEventStore.authorizationStatus(for: area.entity) == .notDetermined {
+                store.refreshSourcesIfNecessary()
+                _ = store.calendars(for: area.entity)
+            }
+            for _ in 0..<8 {
+                if area.authorized { return }
+                try await Task.sleep(for: .milliseconds(125))
+            }
+            guard area.authorized else {
+                throw CampusError.invalid("系统已同意访问“\(area.rawValue)”，权限状态尚未更新。请稍后重试。")
+            }
+        }
+    }
+
+    func existingTaskLists() throws -> [ExistingTaskList] {
+        guard SystemArea.reminders.authorized else { throw SystemArea.reminders.permissionError }
+        reset()
+        let name = SystemArea.reminders.title
+        return store.calendars(for: .reminder).compactMap { list in
+            let title = list.title
+            let suffix = title.dropFirst(name.count + 1)
+            guard list.allowsContentModifications,
+                title == name || (title.hasPrefix(name + " ") && !suffix.isEmpty && suffix.allSatisfy(\.isNumber))
+            else { return nil }
+            return ExistingTaskList(
+                destination: PlannerDestination(identifier: list.calendarIdentifier, title: title),
+                account: list.source?.title ?? "")
+        }.sorted { $0.destination.title < $1.destination.title }
+    }
+
+    func create(_ area: SystemArea) throws -> PlannerDestination {
+        guard area.authorized else { throw area.permissionError }
+        let existing = store.calendars(for: area.entity)
+        let preferred = area == .reminders ? store.defaultCalendarForNewReminders() : store.defaultCalendarForNewEvents
+        guard
+            let source = preferred?.source ?? existing.first(where: \.allowsContentModifications)?.source
+                ?? store.sources.first(where: { $0.sourceType == .local })
+        else { throw CampusError.invalid("请先在系统“\(area.rawValue)”中启用可写的账户，再回来连接。") }
+        let calendar = EKCalendar(for: area.entity, eventStore: store)
+        calendar.source = source
+        var title = area.title
+        var index = 1
+        while existing.contains(where: { $0.title == title }) {
+            index += 1
+            title = "\(area.title) \(index)"
+        }
+        calendar.title = title
+        calendar.cgColor = CGColor(red: 0.09, green: 0.51, blue: 0.50, alpha: 1)
+        try store.saveCalendar(calendar, commit: true)
+        return PlannerDestination(identifier: calendar.calendarIdentifier, title: title)
+    }
+
+    func destination(_ target: PlannerDestination, area: SystemArea) throws -> EKCalendar {
+        try store.destination(target, area: area)
+    }
+
+    // 前台恢复后同一个 store 可能仍然返回旧对象。每轮批量修改独立提交，轮次间不保留 EK 对象。
+    func reset() { store.reset() }
+
+    func fetch(_ target: PlannerDestination) async throws -> [SystemReminder] {
+        reset()
+        let list = try destination(target, area: .reminders)
+        let predicate = store.predicateForReminders(in: [list])
+        let values: [SystemReminder]? = await withCheckedContinuation { continuation in
+            _ = store.fetchReminders(matching: predicate) { items in
+                continuation.resume(returning: items?.map(SystemReminder.init))
+            }
+        }
+        try Task.checkCancellation()
+        _ = try destination(target, area: .reminders)
+        guard let values else { throw CampusError.invalid("暂时无法读取提醒事项，请稍后重试。") }
+        return values
+    }
+
+    func apply(_ merge: inout ReminderMerge, to target: PlannerDestination, original: [SystemReminder]) throws {
+        let list = try destination(target, area: .reminders)
+        guard !merge.writes.isEmpty || !merge.deletes.isEmpty else { return }
+        let snapshot = Dictionary(uniqueKeysWithValues: original.map { ($0.identifier, $0) })
+        func existing(_ identifier: String) throws -> EKReminder {
+            guard let row = store.calendarItem(withIdentifier: identifier) as? EKReminder,
+                row.calendar.calendarIdentifier == target.identifier,
+                let prior = snapshot[identifier], prior.fields != nil, SystemReminder(row).fields == prior.fields
+            else { throw CampusError.invalid("系统待办刚刚发生变化，请重新同步。") }
+            return row
+        }
+        var written: [UUID: EKReminder] = [:]
+        for task in merge.writes {
+            guard let link = merge.links[task.id] else { continue }
+            let item: EKReminder
+            if link.identifier.isEmpty {
+                item = EKReminder(eventStore: store)
+                item.calendar = list
+                item.url = task.url
+            } else {
+                item = try existing(link.identifier)
+            }
+            item.apply(link.baseline, previous: snapshot[link.identifier]?.fields)
+            try store.save(item, commit: false)
+            written[task.id] = item
+        }
+        for id in merge.deletes { try store.remove(existing(id), commit: false) }
+        try store.commit()
+        for (id, item) in written {
+            merge.links[id]?.identifier = item.calendarItemIdentifier
+            merge.links[id]?.externalID = item.calendarItemExternalIdentifier
+        }
+    }
+
+}
+
+private extension SystemReminder {
+    init(_ item: EKReminder) {
+        identifier = item.calendarItemIdentifier
+        externalID = item.calendarItemExternalIdentifier
+        marker = Assignment.linkID(item.url)
+        guard !item.hasRecurrenceRules, let title = item.title, !title.trimmed.isEmpty else { fields = nil; return }
+        var value = Assignment(title: title, due: .distantPast, note: item.notes ?? "", done: item.isCompleted)
+        value.priorityValue = TaskPriority(systemValue: item.priority)
+        if let components = item.dueDateComponents {
+            var calendar = Campus.calendar
+            if components.hour != nil { calendar.timeZone = components.timeZone ?? Campus.zone }
+            var date = components
+            date.calendar = calendar
+            date.timeZone = calendar.timeZone
+            guard date.year != nil, date.month != nil, date.day != nil, let due = calendar.date(from: date) else {
+                fields = nil
+                return
+            }
+            value.due = due
+            if components.hour == nil { value.dateMode = .allDay }
+            value.remind = item.alarms?.contains { $0.isDueAlarm(at: due) } == true
+        } else {
+            value.dateMode = .undated
+        }
+        fields = TaskFields(value)
+    }
+}
+
+private extension EKAlarm {
+    func isDueAlarm(at date: Date) -> Bool {
+        guard structuredLocation == nil, proximity == .none else { return false }
+        if let absoluteDate { return abs(absoluteDate.timeIntervalSince(date)) < 60 }
+        return relativeOffset == 0
+    }
+}
+
+private extension EKReminder {
+    func apply(_ value: TaskFields, previous: TaskFields?) {
+        if value.title != previous?.title { title = value.title }
+        if value.note != previous?.note { notes = value.note.isEmpty ? nil : value.note }
+        if value.priority != previous?.priority { priority = value.priority.rawValue }
+        if value.date != previous?.date || value.remind != previous?.remind {
+            if case .time(let old) = previous?.date {
+                for alarm in alarms ?? [] where alarm.isDueAlarm(at: old) { removeAlarm(alarm) }
+            }
+            if value.date != previous?.date {
+                var components: DateComponents?
+                switch value.date {
+                case .none: break
+                case .day(let day):
+                    components = Campus.calendar.dateComponents([.year, .month, .day], from: day)
+                case .time(let date):
+                    components = Campus.calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+                    components?.timeZone = Campus.zone
+                }
+                components?.calendar = Campus.calendar
+                startDateComponents = components
+                dueDateComponents = components
+            }
+            if value.remind, case .time(let date) = value.date {
+                addAlarm(EKAlarm(absoluteDate: date))
+            }
+        }
+        if value.done != isCompleted { isCompleted = value.done }
+    }
+}
+
+private extension EKEventStore {
+    func destination(_ target: PlannerDestination, area: SystemArea) throws -> EKCalendar {
+        guard area.authorized else { throw area.permissionError }
+        guard let list = calendar(withIdentifier: target.identifier), list.allowsContentModifications,
+            list.allowedEntityTypes.contains(area == .reminders ? .reminder : .event)
+        else { throw area.unavailable }
+        return list
+    }
+
+}
+
+/// 整学期的 EventKit 批量查询与提交不占用界面线程，只有值类型的计划和结果跨越隔离边界。
+actor CalendarWriter {
+    private let store = EKEventStore()
+
+    func writeCalendar(_ book: Notebook, connection: CalendarConnection, now: Date) throws -> CalendarConnection {
+        try Task.checkCancellation()
+        store.reset()
+        defer { store.reset() }
+        let list = try store.destination(connection.list, area: .calendar)
+        let plan = CalendarPlan(book: book, connection: connection, now: now)
+        // 批量查询只限于专用日历。分段以覆盖跨学期的远期考试。
+        let starts = plan.desired.values.map(\.start)
+        var lookup: [String: EKEvent] = [:]
+        if var start = starts.min(), let end = plan.desired.values.map(\.end).max() {
+            while start < end {
+                try Task.checkCancellation()
+                let until = min(end, Campus.adding(1000, to: start))
+                guard until > start else { throw CampusError.invalid("日程日期范围无效。") }
+                let query = store.predicateForEvents(withStart: start, end: until, calendars: [list])
+                for item in store.events(matching: query) where !item.hasRecurrenceRules {
+                    if let key = CalendarEntry.ownedKey(item.url, owner: connection.owner) { lookup[key] = item }
+                }
+                start = until
+            }
+        }
+        func linked(_ key: String, editing: Bool) throws -> EKEvent? {
+            guard let old = connection.events[key], old.end > now,
+                let event = store.calendarItem(withIdentifier: old.identifier) as? EKEvent,
+                event.calendar.calendarIdentifier == list.calendarIdentifier
+            else { return nil }
+            guard !event.hasRecurrenceRules, CalendarEntry.ownedKey(event.url, owner: connection.owner) == key else {
+                // 账户移除了来源链接或把日程改成了重复系列时，不覆盖也不反复添加副本。
+                if editing { throw CampusError.invalid("日历中有日程无法核对来源。请检查专用日历，暂未覆盖或重复写入。") }
+                return nil
+            }
+            return event
+        }
+        var changed = false
+        var saved: [String: EKEvent] = [:]
+        for (key, entry) in plan.desired {
+            try Task.checkCancellation()
+            let item = try lookup[key] ?? linked(key, editing: true) ?? EKEvent(eventStore: store)
+            if item.calendar == nil { item.calendar = list }
+            if item.title != entry.title || item.location ?? "" != entry.location || item.startDate != entry.start
+                || item.endDate != entry.end || item.url != entry.url || item.isAllDay
+            {
+                item.title = entry.title
+                item.location = entry.location.isEmpty ? nil : entry.location
+                item.isAllDay = false
+                item.timeZone = Campus.zone
+                item.startDate = entry.start
+                item.endDate = entry.end
+                item.url = entry.url
+                try store.save(item, span: .thisEvent, commit: false)
+                changed = true
+            }
+            saved[key] = item
+        }
+        for key in plan.obsolete.keys {
+            try Task.checkCancellation()
+            guard let item = try linked(key, editing: false), item.endDate > now else { continue }
+            try store.remove(item, span: .thisEvent, commit: false)
+            changed = true
+        }
+        try Task.checkCancellation()
+        if changed { try store.commit() }
+        var result = connection
+        result.list.title = list.title
+        result.list.skipped = plan.skipped
+        result.events = saved.mapValues { CalendarReference(identifier: $0.calendarItemIdentifier, end: $0.endDate) }
+        if changed || result != connection || connection.list.lastChange == nil { result.list.lastChange = now }
+        return result
+    }
+}

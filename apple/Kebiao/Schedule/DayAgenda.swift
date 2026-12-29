@@ -239,7 +239,7 @@ struct DayTasks: View {
     let day: Date
 
     var body: some View {
-        let tasks = book.assignments.filter { Campus.day($0.due) == day }.sorted { $0.due < $1.due }
+        let tasks = book.assignments.filter { $0.day == day }.sorted(by: Assignment.ordered)
         VStack(spacing: 12) {
             HStack {
                 Button {
@@ -247,6 +247,10 @@ struct DayTasks: View {
                 } label: {
                     HStack(spacing: 6) {
                         Text("待办").font(.title3.bold())
+                        if !tasks.isEmpty {
+                            Text("\(tasks.filter(\.done).count)/\(tasks.count)")
+                                .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                        }
                         Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
                     }
                 }.buttonStyle(.plain)
@@ -278,10 +282,13 @@ struct DayTasks: View {
 struct TaskRow: View {
     @Environment(AppModel.self) var model
     let task: Assignment
+    var detail = false
+    var showDay = false
+    var now = Date.now
     var open: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             Button {
                 model.change { book in
                     if let index = book.assignments.firstIndex(where: { $0.id == task.id }) {
@@ -291,17 +298,39 @@ struct TaskRow: View {
             } label: {
                 Image(systemName: task.done ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(task.done ? Color.green : Color.secondary)
-                    .font(.title3)
+                    .font(.title2)
+                    .frame(width: 38, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain).accessibilityLabel(task.done ? "标为未完成" : "标为完成")
+            .accessibilityValue(task.title)
             Button(action: open) {
-                HStack {
-                    Text(task.title).strikethrough(task.done).lineLimit(2).foregroundStyle(
-                        task.done ? .secondary : .primary)
-                    Spacer()
-                    Text(Campus.clock(task.due)).monospacedDigit().font(.callout)
-                        .foregroundStyle(task.due < Date() && !task.done ? Color.orange : Color.secondary)
-                }.contentShape(Rectangle())
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        if task.priority != .none {
+                            Text(task.priority.symbol).font(.subheadline.bold()).foregroundStyle(.orange)
+                                .accessibilityLabel(task.priority.label + "优先级")
+                        }
+                        Text(task.title).strikethrough(task.done).lineLimit(2).foregroundStyle(
+                            task.done ? .secondary : .primary)
+                        Spacer(minLength: 2)
+                        if task.alarm != nil { Image(systemName: "bell.fill").font(.caption2).foregroundStyle(.secondary) }
+                        if task.timing != .undated && !showDay {
+                            Text(task.timeText).monospacedDigit().font(.callout)
+                                .foregroundStyle(task.isOverdue(at: now) ? Color.orange : Color.secondary).fixedSize()
+                        }
+                    }
+                    if let course = task.course, !showDay {
+                        Label(course.name, systemImage: "book.closed").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if detail && !task.note.isEmpty {
+                        Text(task.note).font(.footnote).lineLimit(2).foregroundStyle(.secondary)
+                    }
+                    if showDay {
+                        Text(task.dueText(at: now)).font(.footnote)
+                            .foregroundStyle(task.isOverdue(at: now) ? Color.orange : Color.secondary)
+                    }
+                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
             }.buttonStyle(.plain)
         }
     }
