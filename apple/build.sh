@@ -69,7 +69,7 @@ package_source() {
     mkdir -p "$project/apple/Kebiao.xcodeproj/xcshareddata/xcschemes" "$project/apple/Config"
     mkdir -p "$project/web/src/assets" "$project/examples" "$project/$fixtures"
     # 白名单收集源文件，避免打包个人签名配置、编译缓存和开发者本机状态。
-    cp README.md build.sh test-system-sync.sh test-simulator.sh .gitignore .swift-format Package.swift "$project/apple/"
+    cp README.md 功能检查.md build.sh test-system-sync.sh test-simulator.sh .gitignore .swift-format Package.swift "$project/apple/"
     cp Config/{App,Base,UITests,Widgets}.xcconfig Config/Local.xcconfig.example \
         Config/{Info,WidgetInfo}.plist Config/{iOS,iOSLocal,Mac,MacLocal,MacWidget,MacWidgetLocal}.entitlements \
         "$project/apple/Config/"
