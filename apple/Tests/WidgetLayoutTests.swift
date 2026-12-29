@@ -193,3 +193,20 @@ private func unwrap(_ line: WidgetCard.Line?) -> String {
         }
     }
 }
+
+@Test func simultaneousStartsKeepExtraPeriodVisibleWithExamFooter() throws {
+    let term = SampleTerm.make(now: monday)
+    let data = WidgetSnapshot(agenda: Agenda(term), exams: SampleTerm.exams(now: monday), expired: false, now: monday)
+    let week = WidgetWeek(data, now: monday)
+    for available in [CGFloat(111), 116, 120, 123, 127] {
+        let board = WidgetBoardLayout(grid: week.grid, now: monday, width: 356, height: available, compact: true)
+        let long = try #require(board.columns[0].first { $0.block.top == 3 })
+        let short = try #require(board.columns[1].first { $0.block.top == 3 })
+        #expect(long.y == short.y)
+        #expect(long.height > short.height * 1.4)
+        for cell in board.columns.joined() {
+            #expect(cell.y + cell.height + board.header <= available + 0.01)
+            #expect(cell.text.height <= cell.height + 0.1)
+        }
+    }
+}

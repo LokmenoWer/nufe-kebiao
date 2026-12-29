@@ -149,11 +149,15 @@ struct DayAgenda: View {
 
 struct CourseRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var scheme
     let meeting: Meeting
     let now: Date
     let conflicts: Bool
     let showTeacher: Bool
     let note: Bool
+    private var past: Bool { meeting.phase(at: now) == .finished }
+    private var gray: CompletedPalette { CompletedPalette(scheme) }
+    private var color: Color { past ? gray.accent : Color(rgb: meeting.color) }
 
     var body: some View {
         if typeSize.isAccessibilitySize {
@@ -162,14 +166,18 @@ struct CourseRow: View {
                 Text(c.name).font(.headline)
                 Text(c.clock.or(c.units)).font(.body.monospacedDigit())
                 let location = [c.room, showTeacher ? c.teachers : ""].joinedNonempty()
-                if !location.isEmpty { Text(location).font(.subheadline).foregroundStyle(.secondary) }
-                if conflicts { Label("时段冲突", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                if !location.isEmpty {
+                    Text(location).font(.subheadline).foregroundStyle(past ? gray.text : Color.secondary)
+                }
+                if conflicts && !past { Label("时段冲突", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                if past { Label("已下课", systemImage: "checkmark.circle") }
                 if meeting.isCurrent(now) { Text("上课中").foregroundStyle(Color.brand) }
                 if note { Label("有备注", systemImage: "note.text").font(.footnote) }
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(.leading, 16)
-            .overlay(alignment: .leading) { Capsule().fill(Color(rgb: meeting.color)).frame(width: 5) }
+            .foregroundStyle(past ? gray.text : Color.primary)
+            .overlay(alignment: .leading) { Capsule().fill(color).frame(width: 5) }
             .interactiveArea().padding(16)
             .accessibilityElement(children: .combine)
         } else {
@@ -180,14 +188,12 @@ struct CourseRow: View {
     private var row: some View {
         let c = meeting.course
         let active = meeting.isCurrent(now)
-        let past = meeting.end.map { $0 <= now } ?? (meeting.day < Campus.day(now))
-        let color = Color(rgb: meeting.color)
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(c.startMinute.map(Campus.clock) ?? "第\(c.startUnit)节")
                     .font(.system(.body, design: .rounded, weight: .semibold))
                 Text(c.endMinute.map(Campus.clock) ?? "第\(c.endUnit)节")
-                    .font(.system(.callout, design: .rounded)).foregroundStyle(.secondary)
+                    .font(.system(.callout, design: .rounded)).foregroundStyle(past ? gray.text : Color.secondary)
             }
             .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
             .frame(minWidth: 50, alignment: .leading)
@@ -195,27 +201,32 @@ struct CourseRow: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 5) {
                     Text(c.name).font(.headline).lineLimit(2)
-                    if note { Image(systemName: "note.text").font(.caption).foregroundStyle(.secondary) }
+                    if note {
+                        Image(systemName: "note.text").font(.caption).foregroundStyle(past ? gray.text : Color.secondary)
+                    }
                 }
                 HStack(spacing: 4) {
                     if !c.room.isEmpty { Image(systemName: "mappin").imageScale(.small) }
                     Text([c.room, showTeacher ? c.teachers : ""].joinedNonempty().or(c.units))
                 }
-                .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                .font(.subheadline).foregroundStyle(past ? gray.text : Color.secondary).lineLimit(2)
             }
             Spacer(minLength: 0)
-            if conflicts || active {
+            if past {
+                Label("已下课", systemImage: "checkmark.circle")
+                    .font(.caption2.weight(.medium)).foregroundStyle(gray.text).fixedSize()
+            } else if conflicts || active {
                 Text(conflicts ? "冲突" : "上课中").font(.caption2.weight(.semibold))
                     .padding(.horizontal, 7).padding(.vertical, 4)
                     .foregroundStyle(conflicts ? Color.orange : Color.green)
                     .background((conflicts ? Color.orange : Color.green).opacity(0.12), in: Capsule())
                     .fixedSize()
             } else {
-                Image(systemName: past ? "checkmark.circle" : "chevron.right")
+                Image(systemName: "chevron.right")
                     .font(.caption.weight(.medium)).foregroundStyle(.tertiary)
             }
         }
-        .opacity(past ? 0.66 : 1)
+        .foregroundStyle(past ? gray.text : Color.primary)
         .padding(.horizontal, 15).padding(.vertical, 15)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)

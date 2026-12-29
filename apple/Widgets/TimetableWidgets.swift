@@ -6,6 +6,7 @@ struct KebiaoBundle: WidgetBundle {
     var body: some Widget {
         TodayWidget()
         WeekWidget()
+        ExamWidget()
         #if os(iOS)
         LessonLiveActivity()
         #endif
@@ -18,14 +19,31 @@ struct Entry: TimelineEntry {
     var selection: Date?
     var display = WidgetDisplay()
 
-    var focus: WidgetItem? { snapshot.flatMap { WidgetDay($0, from: date, mode: display.day)?.focus(at: date) } }
+    var focus: WidgetItem? {
+        snapshot.flatMap { WidgetDay($0, from: date, mode: display.day, finished: display.finished)?.focus(at: date) }
+    }
 
     var link: URL? { focus?.link }
 
-    static func sample() -> Self {
+    static func sample(exams: Bool = false) -> Self {
         let now = Date()
-        let snapshot = WidgetSnapshot(agenda: Agenda(SampleTerm.make(now: now)), exams: [], expired: false, now: now)
+        let snapshot = WidgetSnapshot(
+            agenda: Agenda(SampleTerm.make(now: now)), exams: exams ? SampleTerm.exams(now: now) : [], expired: false,
+            now: now)
         return Entry(date: now, snapshot: snapshot)
+    }
+
+    static func timeline(display: WidgetDisplay = .init(), examsOnly: Bool = false) -> Timeline<Entry> {
+        let now = Date(), data = WidgetFile.read()
+        let times = data?.timeline(from: now, examsOnly: examsOnly) ?? [now]
+        let page = examsOnly ? nil : WidgetFile.readPage()
+        let entries = times.map {
+            Entry(date: $0, snapshot: data, selection: page?.selected(at: $0, in: data), display: display)
+        }
+        let refresh = now.addingTimeInterval(6 * 3600)
+        // 超出常规条数额外预排的考试不能推迟下次排课。
+        let lastRegular = times.prefix(WidgetSnapshot.regularTimelineCount).last ?? refresh
+        return Timeline(entries: entries, policy: .after(data == nil ? refresh : min(lastRegular, refresh)))
     }
 }
 
@@ -45,17 +63,7 @@ struct Provider<Intent: TimetableIntent>: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: Intent, in context: Context) async -> Timeline<Entry> {
-        let now = Date(), data = WidgetFile.read()
-        // 课程开始、结束和跨日再刷新。控制一次归档的视图数量，避免翻周时构建整周的重复网格。
-        let times = (data?.timeline(from: now) ?? [now]).prefix(14)
-        let page = WidgetFile.readPage()
-        let entries = times.map {
-            Entry(
-                date: $0, snapshot: data, selection: page?.selected(at: $0, in: data),
-                display: configuration.display)
-        }
-        let refresh = min(times.last ?? .distantFuture, now.addingTimeInterval(6 * 3600))
-        return Timeline(entries: entries, policy: .after(data == nil ? now.addingTimeInterval(6 * 3600) : refresh))
+        Entry.timeline(display: configuration.display)
     }
 }
 
@@ -91,7 +99,7 @@ struct WeekWidget: Widget {
         }
         .contentMarginsDisabled()
         .configurationDisplayName("一周课表")
-        .description("按节次或按时长铺满。点箭头翻周，点课程查看当天安排。")
+        .description("上完的课默认变灰，也可隐藏或保留原色。点箭头翻周，点课程看当天安排。")
         .supportedFamilies([.systemMedium, .systemLarge, .systemExtraLarge])
     }
 }
@@ -173,7 +181,7 @@ private struct TodayView: View {
                 WidgetAgenda(
                     snapshot: data, now: entry.date,
                     size: family == .systemLarge ? .large : (family == .systemMedium ? .medium : .small),
-                    mode: entry.display.day, list: entry.display.list)
+                    mode: entry.display.day, list: entry.display.list, finished: entry.display.finished)
             } else {
                 EmptyWidget()
             }

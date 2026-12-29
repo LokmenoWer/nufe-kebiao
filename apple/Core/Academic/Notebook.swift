@@ -94,6 +94,11 @@ struct Preferences: Codable, Equatable, Sendable {
         get { includeTeacherNames == true }
         set { includeTeacherNames = newValue }
     }
+    private var includeExamSeats: Bool?
+    var widgetExamSeats: Bool {
+        get { includeExamSeats == true }
+        set { includeExamSeats = newValue }
+    }
     var redactScores = true
     var reminders = Reminders()
     var background = true
@@ -124,7 +129,8 @@ struct Notebook: Codable, Sendable {
     func widgetSnapshot(expired: Bool, now: Date = .now) -> WidgetSnapshot {
         WidgetSnapshot(
             agenda: primary.agenda, exams: exams, expired: expired, now: now, changes: primary.changes,
-            teachers: preferences.widget && preferences.widgetTeachers, synced: kind.syncs,
+            teachers: preferences.widget && preferences.widgetTeachers,
+            examSeats: preferences.widget && preferences.widgetExamSeats, synced: kind.syncs,
             failed: status == "error")
     }
 

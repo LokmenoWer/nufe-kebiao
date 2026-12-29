@@ -119,8 +119,7 @@ struct Meeting: Identifiable, Hashable, Sendable {
     var id: String { "\(course.id)-\(Int(day.timeIntervalSince1970))" }
 
     func isCurrent(_ date: Date) -> Bool {
-        guard let start, let end else { return false }
-        return start <= date && date < end
+        phase(at: date) == .active
     }
     func overlaps(_ other: Meeting) -> Bool {
         guard day == other.day, id != other.id else { return false }

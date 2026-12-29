@@ -2,6 +2,17 @@ import Foundation
 
 /// 主应用和小组件图库共用相同的虚构课表、节次和上课地点。
 enum SampleTerm {
+    static func exams(now: Date) -> [Exam] {
+        [
+            Exam(
+                id: "sample-1", name: "线性代数", start: Campus.at(540, on: Campus.adding(3, to: now)),
+                end: Campus.at(660, on: Campus.adding(3, to: now)), room: "德正楼 Z3-117", seat: "18", kind: "期中考试"),
+            Exam(
+                id: "sample-2", name: "统计学", start: Campus.at(840, on: Campus.adding(8, to: now)),
+                end: Campus.at(960, on: Campus.adding(8, to: now)), room: "德业楼 Z4-118", seat: "24", kind: "期中考试"),
+        ]
+    }
+
     static func make(now: Date) -> Term {
         let first = Campus.adding(-7 * 7, to: Campus.monday(now))
         let all = Array(1...17)

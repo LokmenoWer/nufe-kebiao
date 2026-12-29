@@ -2,6 +2,7 @@ import SwiftUI
 
 /// 主应用预览和 WidgetKit 共同使用这一张表，按组件的可用尺寸排版。
 struct WidgetTimetable<Controls: View>: View {
+    @Environment(\.colorScheme) private var scheme
     let week: WidgetWeek
     let now: Date
     let compact: Bool
@@ -11,7 +12,9 @@ struct WidgetTimetable<Controls: View>: View {
         VStack(spacing: compact ? 1 : 3) {
             header
             if !week.grid.bands.isEmpty {
-                WeeklyBoard(grid: week.grid, now: now, compact: compact)
+                WeeklyBoard(
+                    grid: week.grid, now: now, compact: compact, finished: week.finished,
+                    nextID: week.live == nil ? week.progress.next?.id : nil)
             }
             if !week.reminders.isEmpty {
                 supplementary
@@ -37,7 +40,13 @@ struct WidgetTimetable<Controls: View>: View {
                 HStack(spacing: 7) {
                     dateRange; status
                 }.fixedSize()
-                if week.notice != nil || week.hasChanges || week.countdown != nil { status } else { dateRange }
+                if week.notice != nil || week.hasChanges || week.countdown != nil || week.live != nil
+                    || week.progress.total > 0
+                {
+                    status
+                } else {
+                    dateRange
+                }
             }
             .layoutPriority(1)
             Spacer(minLength: 0)
@@ -72,14 +81,28 @@ struct WidgetTimetable<Controls: View>: View {
                 Text("排课变动").foregroundStyle(.orange).font(.system(size: compact ? 10 : 11, weight: .semibold))
             }
         } else if let active = week.live {
-            HStack(spacing: 3) {
+            HStack(spacing: 4) {
                 Circle().frame(width: 5, height: 5)
-                Text(active.exam ? "考试中" : "上课中")
+                Text(active.exam ? "距交卷" : "距下课")
+                Text(timerInterval: now...active.end, countsDown: true)
+                    .monospacedDigit().frame(
+                        width: active.end.timeIntervalSince(now) >= 3600 ? 50 : 34, alignment: .leading)
             }
-            .foregroundStyle(.blue)
+            .foregroundStyle(active.exam ? Color.red : .blue)
             .font(.system(size: compact ? 10 : 11, weight: .semibold))
         } else if let countdown = week.countdown, !week.grid.bands.isEmpty || !week.reminders.isEmpty {
             Text(countdown).foregroundStyle(.secondary).font(.system(size: compact ? 10 : 11, weight: .medium))
+        } else if week.progress.total > 0 {
+            let progress = week.progress
+            HStack(spacing: 6) {
+                if let next = progress.next {
+                    Text("下节 \(Campus.clock(next.start))").foregroundStyle(.blue).fontWeight(.semibold)
+                }
+                Text(progress.completed == progress.total ? "今天已上完" : "已上 \(progress.completed)/\(progress.total)")
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("今天共 \(progress.total) 次课，已上完 \(progress.completed) 次")
+            }
+            .font(.system(size: compact ? 10 : 11, weight: .medium, design: .rounded))
         }
     }
 
@@ -97,18 +120,23 @@ struct WidgetTimetable<Controls: View>: View {
         let expanded = week.grid.bands.isEmpty
         let limit = expanded ? (compact ? 4 : 8) : (compact ? 1 : 2)
         let rows = week.reminders
-        let first = rows.firstIndex { $0.end > now } ?? 0
-        let index = min(first, max(0, rows.count - limit))
-        let visible = rows.dropFirst(index).prefix(limit)
+        let visible = rows.prefix(limit)
         return VStack(alignment: .leading, spacing: expanded ? 7 : 2) {
             ForEach(visible) { item in
+                let muted = item.muted(at: now, finished: week.finished)
+                let gray = CompletedPalette(scheme)
+                let tint = muted ? gray.text : (item.exam ? Color.red : .inkBlue)
                 Link(destination: item.link) {
                     HStack(spacing: compact ? 5 : 7) {
-                        Text(item.change?.rawValue ?? (item.exam ? "考试" : "课程"))
-                            .fontWeight(.semibold)
-                            .foregroundStyle(item.exam ? Color.red : .inkBlue)
-                            .padding(.vertical, 1).padding(.horizontal, 4)
-                            .background((item.exam ? Color.red : .inkBlue).opacity(0.11), in: Capsule())
+                        Text(
+                            muted
+                                ? "已下课"
+                                : item.change?.rawValue ?? (item.exam ? (item.active(at: now) ? "考试中" : "考试") : "课程")
+                        )
+                        .fontWeight(.semibold)
+                        .foregroundStyle(tint)
+                        .padding(.vertical, 1).padding(.horizontal, 4)
+                        .background(tint.opacity(0.11), in: Capsule())
                         Text(Campus.weekdayText(item.start))
                         Text(item.hasTime ? Campus.interval(item.start, item.end) : item.units).monospacedDigit()
                         Text(item.name).fontWeight(.semibold).layoutPriority(0.1)
@@ -120,8 +148,8 @@ struct WidgetTimetable<Controls: View>: View {
                         }
                     }
                     .font(.system(size: expanded ? (compact ? 12 : 14) : (compact ? 10 : 12)))
-                    .foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.8)
-                    .accessibilityElement(children: .ignore).accessibilityLabel(item.spoken)
+                    .foregroundStyle(muted ? gray.text : Color.primary).lineLimit(1).minimumScaleFactor(0.8)
+                    .accessibilityElement(children: .ignore).accessibilityLabel(item.spoken(at: now))
                     .padding(.horizontal, 4)
                 }
             }
@@ -154,6 +182,8 @@ private struct WeeklyBoard: View {
     let grid: WidgetGrid
     let now: Date
     let compact: Bool
+    let finished: FinishedLessons
+    let nextID: String?
 
     var body: some View {
         GeometryReader { geo in
@@ -186,10 +216,12 @@ private struct WeeklyBoard: View {
                             ForEach(layout.columns[i]) { cell in
                                 let row = cell.block.primary(at: now)
                                 Link(destination: row.link) {
-                                    WidgetLessonBlock(cell: cell, row: row, now: now, width: layout.width)
+                                    WidgetLessonBlock(
+                                        cell: cell, row: row, now: now, width: layout.width, finished: finished,
+                                        next: row.id == nextID)
                                 }
                                 .accessibilityElement(children: .ignore)
-                                .accessibilityLabel(cell.block.items.map(\.spoken).joinedNonempty("，同一时段，"))
+                                .accessibilityLabel(cell.block.items.map { $0.spoken(at: now) }.joinedNonempty("，同一时段，"))
                                 .offset(y: cell.y)
                             }
                         }
@@ -249,10 +281,13 @@ private struct WidgetLessonBlock: View {
     let row: WidgetItem
     let now: Date
     let width: CGFloat
+    let finished: FinishedLessons
+    let next: Bool
 
     var body: some View {
         let active = row.active(at: now)
-        let past = row.hasTime && row.end <= now
+        let past = row.muted(at: now, finished: finished)
+        let gray = CompletedPalette(scheme)
         let dark = scheme == .dark
         let shape = RoundedRectangle(cornerRadius: min(cell.height / 3, 7), style: .continuous)
         let tint = Color(rgb: row.color)
@@ -260,10 +295,16 @@ private struct WidgetLessonBlock: View {
             if let pair = cell.pair {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("撞课").font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
+                        .foregroundStyle(past ? gray.text : .orange).frame(maxWidth: .infinity, alignment: .leading)
                     content(pair.first, row: row)
                     Rectangle().fill(Color.primary.opacity(0.18)).frame(height: 1)
                     content(pair.second, row: pair.other)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background {
+                            if pair.other.muted(at: now, finished: finished) {
+                                gray.background.padding(.horizontal, -cell.padding).padding(.vertical, -3)
+                            }
+                        }
                 }
             } else {
                 content(cell.text, row: row)
@@ -272,21 +313,24 @@ private struct WidgetLessonBlock: View {
         .multilineTextAlignment(.leading)
         .padding(.horizontal, cell.padding)
         .frame(width: width, height: cell.height, alignment: .leading)
-        .background(tint.opacity(row.cancelled ? 0.05 : (dark ? 0.28 : 0.145)))
+        .background(past ? gray.background : tint.opacity(row.cancelled ? 0.05 : (dark ? 0.28 : 0.145)))
         .clipShape(shape)
         .overlay {
             if active {
                 shape.strokeBorder(tint, lineWidth: cell.height < 38 ? 1 : 1.8)
-            } else if row.change != nil || cell.pair != nil {
+            } else if row.pending(at: now) && (row.change != nil || cell.pair != nil) {
                 shape.strokeBorder(.orange, style: StrokeStyle(lineWidth: 1.1, dash: row.cancelled ? [3, 2] : []))
+            } else if next {
+                shape.strokeBorder(tint, style: StrokeStyle(lineWidth: 1.1, dash: [4, 2]))
             }
         }
-        .opacity(past ? 0.69 : 1)
         .contentShape(Rectangle())
     }
 
     private func content(_ card: WidgetCard, row: WidgetItem) -> some View {
-        let ink = row.ink(scheme)
+        let muted = row.muted(at: now, finished: finished)
+        let gray = CompletedPalette(scheme)
+        let ink = muted ? gray.text : row.ink(scheme)
         let dark = scheme == .dark
         return VStack(alignment: .leading, spacing: card.gap) {
             if let clock = card.clock {
@@ -294,17 +338,18 @@ private struct WidgetLessonBlock: View {
             }
             if card.inline, let room = card.room {
                 HStack(spacing: card.gap) {
-                    line(card.title, weight: .semibold).foregroundStyle(.primary)
+                    line(card.title, weight: .semibold).foregroundStyle(muted ? gray.text : Color.primary)
                     line(room, weight: .medium).foregroundStyle(ink)
                 }
             } else {
                 line(card.title, weight: .semibold)
-                    .foregroundStyle(row.cancelled ? Color.orange : Color.primary.opacity(0.93))
+                    .foregroundStyle(muted ? gray.text : row.cancelled ? Color.orange : Color.primary.opacity(0.93))
                 if let room = card.room {
-                    line(room, weight: .medium).foregroundStyle(Color.primary.opacity(dark ? 0.82 : 0.73))
+                    line(room, weight: .medium).foregroundStyle(
+                        muted ? gray.text : Color.primary.opacity(dark ? 0.82 : 0.73))
                 }
             }
-            if let extra = card.extra { line(extra, weight: .regular).foregroundStyle(.secondary) }
+            if let extra = card.extra { line(extra, weight: .regular).foregroundStyle(muted ? gray.text : Color.secondary) }
         }
     }
 

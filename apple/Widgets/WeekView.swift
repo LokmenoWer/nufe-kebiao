@@ -25,7 +25,9 @@ struct WeekView: View {
 
     var body: some View {
         if let snapshot = entry.snapshot {
-            let week = WidgetWeek(snapshot, now: entry.date, selection: entry.selection, scale: entry.display.scale)
+            let week = WidgetWeek(
+                snapshot, now: entry.date, selection: entry.selection, scale: entry.display.scale,
+                finished: entry.display.finished)
             let compact = family == .systemMedium
             WidgetTimetable(week: week, now: entry.date, compact: compact) { date, label in
                 Button(intent: SelectWidgetWeek(date)) { label }

@@ -98,6 +98,7 @@ struct MineView: View {
                     Toggle("允许桌面小组件读取安排", isOn: model.setting(\.widget, schedule: true))
                     if book.preferences.widget {
                         Toggle("小组件显示教师", isOn: model.setting(\.widgetTeachers, schedule: true))
+                        Toggle("小组件显示考试座位", isOn: model.setting(\.widgetExamSeats, schedule: true))
                         NavigationLink {
                             WidgetPreview(book: book, expired: model.requiresLogin)
                         } label: {
@@ -120,7 +121,7 @@ struct MineView: View {
                 Text("桌面与日历")
             } footer: {
                 if model.hasGroup {
-                    Text("小组件显示常用学期的课名、地点和调课信息。只有打开「小组件显示教师」后才会共享教师姓名。导出日历使用所选学期的定时课程及未来考试。")
+                    Text("小组件显示常用学期的课程、地点、变动及未结束的考试。教师姓名和考试座位号需分别开启。座位号仅在主屏幕「考试倒计时」中显示。导出日历使用所选学期的定时课程及未来考试。")
                 } else {
                     Text("此构建未启用共享容器。日历文件包含所选学期已定时间的课程及未来考试。")
                 }

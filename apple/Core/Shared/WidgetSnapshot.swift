@@ -1,6 +1,6 @@
 import Foundation
 
-/// 仅携带桌面展示所需字段。教师名需另行开启，不传变动原文、备注、学号、考试座位或会话。
+/// 仅携带桌面展示所需字段。教师名与考试座位分别授权，不传变动原文、备注、学号或会话。
 struct WidgetItem: Identifiable, Codable, Hashable, Sendable {
     enum Change: String, Codable, Sendable {
         case added = "新增"
@@ -17,6 +17,7 @@ struct WidgetItem: Identifiable, Codable, Hashable, Sendable {
     var units: String
     var periods: ClosedRange<Int>?
     var teacher: String?
+    var seat: String?
     var change: Change?
     var former: String?
     var cancelled: Bool { change == .cancelled }
@@ -43,9 +44,10 @@ struct WidgetItem: Identifiable, Codable, Hashable, Sendable {
         return String(code.reversed())
     }
 
-    func active(at now: Date) -> Bool { !cancelled && start <= now && now < end }
+    func active(at now: Date) -> Bool { phase(at: now) == .active }
     func pending(at now: Date) -> Bool {
-        hasTime ? end > now : currentDate >= Campus.day(now)
+        if exam { return hasTime && end > now }
+        return phase(at: now) != .finished
     }
 
     mutating func mark(_ edit: ScheduleChange) {
@@ -94,7 +96,7 @@ struct WidgetSnapshot: Codable, Sendable {
 
     init(
         agenda: Agenda, exams: [Exam], expired: Bool, now: Date = .now, changes: [ScheduleChange] = [],
-        teachers: Bool = false, synced: Bool = false, failed: Bool = false
+        teachers: Bool = false, examSeats: Bool = false, synced: Bool = false, failed: Bool = false
     ) {
         firstMonday = agenda.term.firstMonday
         lastDay = agenda.term.range?.upperBound ?? agenda.term.lastDay
@@ -128,16 +130,24 @@ struct WidgetSnapshot: Codable, Sendable {
         for (index, edit) in changes.enumerated() where edit.after.isEmpty && edit.day >= Campus.day(now) {
             items.append(.cancellation(edit, index: index))
         }
-        for exam in exams where exam.end > cutoff {
+        for exam in exams where exam.isPending(at: now) {
             items.append(
                 WidgetItem(
                     id: "exam" + exam.id, name: exam.name, room: exam.room, start: exam.start,
-                    end: exam.end, color: 0xca5545, exam: true, units: exam.kind))
+                    end: exam.end, color: 0xca5545, exam: true, units: exam.kind,
+                    seat: examSeats && !exam.seat.isEmpty ? exam.seat : nil))
         }
-        entries = items.sorted { $0.start < $1.start }
+        entries = items.sorted { a, b in
+            if a.start != b.start { return a.start < b.start }
+            if a.exam != b.exam { return a.exam }
+            return a.end < b.end
+        }
     }
 
-    func next(_ now: Date) -> WidgetItem? { entries.first { !$0.cancelled && $0.hasTime && $0.end > now } }
+    func next(_ now: Date) -> WidgetItem? {
+        entries.activeExam(at: now)
+            ?? entries.first { !$0.cancelled && $0.hasTime && $0.end > now }
+    }
 
     func notice(at now: Date) -> String? {
         if expired { return "需重新登录" }
@@ -161,7 +171,7 @@ struct WidgetSnapshot: Codable, Sendable {
         }
         if weekly { return "这周没有排课" }
         if mode == .tomorrow { return "明天没课" }
-        let today = entries.filter { $0.currentDate == Campus.day(now) && !$0.cancelled }
+        let today = entries.filter { $0.currentDate == Campus.day(now) && !$0.cancelled && !$0.exam }
         if !today.isEmpty && !today.contains(where: { $0.pending(at: now) }) {
             return "今天的课都上完了"
         }
@@ -170,23 +180,43 @@ struct WidgetSnapshot: Codable, Sendable {
 
     func suggestedMonday(_ now: Date) -> Date {
         let next = entries.first { $0.pending(at: now) }
-        return Campus.monday(next?.start ?? now)
+        return Campus.monday(next?.displayDay(at: now) ?? now)
     }
 
-    func week(_ now: Date, monday: Date? = nil) -> [WidgetItem] {
+    func week(_ now: Date, monday: Date? = nil, finished: FinishedLessons = .gray) -> [WidgetItem] {
         let start = monday ?? suggestedMonday(now)
         let range = start..<Campus.adding(7, to: start)
-        return entries.filter { range.contains($0.start) && (!$0.cancelled || $0.pending(at: now)) }
+        return entries.filter {
+            range.contains($0.exam ? $0.displayDay(at: now) : $0.start) && $0.visible(at: now, finished: finished)
+        }
     }
-    func timeline(from now: Date) -> [Date] {
+
+    static let regularTimelineCount = 14
+
+    /// 逐个预排开始、结束与南京零点。课表特别密集时也保留未来一天的考试边界。
+    func timeline(from now: Date, examsOnly: Bool = false) -> [Date] {
         let end = Campus.adding(7, to: now)
+        let tomorrow = Campus.adding(1, to: now)
         var moments = Set([now])
-        for event in entries where event.hasTime && event.start < end {
-            if event.start > now { moments.insert(event.start) }
-            if event.end > now { moments.insert(event.end) }
+        var exams = Set<Date>()
+        // 考试组件还有考试当天的课程及重叠提示，课程结束时也要更新。
+        var examDates = Set<Date>()
+        if examsOnly {
+            for exam in entries where exam.exam && exam.pending(at: now) && exam.start < end {
+                examDates.insert(exam.currentDate)
+                examDates.insert(Campus.day(exam.end))
+            }
+        }
+        for event in entries where event.hasTime && event.start < end && event.end > now {
+            if examsOnly && !event.exam && !examDates.contains(event.currentDate) { continue }
+            for date in [event.start, event.end] where date > now && date <= end {
+                moments.insert(date)
+                if event.exam && date <= tomorrow { exams.insert(date) }
+            }
         }
         for i in 1...7 { moments.insert(Campus.adding(i, to: Campus.day(now))) }
-        return Array(moments.sorted().prefix(50))
+        let first = moments.sorted().prefix(Self.regularTimelineCount)
+        return Array(Set(first).union(exams).sorted().prefix(32))
     }
 }
 

@@ -8,3 +8,17 @@ extension Color {
     }
     static let inkBlue = Color(rgb: 0x2868D9)
 }
+
+/// 用不透明的中性灰盖住课程色和今日底纹，保留可读的文字对比度。
+struct CompletedPalette {
+    let background: Color
+    let text: Color
+    let accent: Color
+
+    init(_ scheme: ColorScheme) {
+        let dark = scheme == .dark
+        background = Color(white: dark ? 0.18 : 0.91)
+        text = Color(white: dark ? 0.73 : 0.37)
+        accent = Color(white: dark ? 0.58 : 0.50)
+    }
+}

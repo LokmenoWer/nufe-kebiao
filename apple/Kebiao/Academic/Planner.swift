@@ -120,10 +120,23 @@ struct ExamsView: View {
     @State private var notifications = false
 
     var body: some View {
-        let rows = book.exams.filter { all || $0.end > .now }.sorted { $0.start < $1.start }
+        TimelineView(.everyMinute) { context in
+            examList(at: context.date)
+        }
+        .navigationTitle("考试安排").compactTitle()
+        .task { await load(false) }
+        .sheet(isPresented: $creating) { NavigationStack { ExamEditor(value: nil) }.modalSize() }
+        .sheet(item: $editing) { exam in NavigationStack { ExamEditor(value: exam) }.modalSize() }
+        .sheet(isPresented: $notifications) {
+            NavigationStack { ReminderSettings().toolbar { CloseSheet() } }.modalSize()
+        }
+    }
+
+    private func examList(at now: Date) -> some View {
+        let rows = all ? book.exams.sorted { $0.start < $1.start } : book.exams.pending(at: now)
         let unstamped =
             model.cached(.exams)?.value["exams"].list.filter { Exam.parse($0) == nil && (all || !$0["finished"].yes) } ?? []
-        List {
+        return List {
             Section {
                 Picker("范围", selection: $all) {
                     Text("未结束").tag(false)
@@ -143,9 +156,13 @@ struct ExamsView: View {
                         HStack(alignment: .firstTextBaseline) {
                             Text(exam.name).font(.headline)
                             Spacer()
-                            let remaining = Campus.distance(.now, exam.start)
-                            Text(exam.end < .now ? "已结束" : remaining <= 0 ? "今天" : "还有 \(remaining) 天")
-                                .font(.callout.weight(.medium)).foregroundStyle(exam.end < .now ? Color.secondary : .orange)
+                            let remaining = Campus.distance(now, exam.start)
+                            let phase = exam.phase(at: now)
+                            Text(
+                                phase == .finished
+                                    ? "已结束" : phase == .active ? "考试中" : remaining <= 0 ? "今天" : "还有 \(remaining) 天"
+                            )
+                            .font(.callout.weight(.medium)).foregroundStyle(phase == .finished ? Color.secondary : .orange)
                         }
                         Label(
                             [Campus.ymd(exam.start), Campus.weekdayText(exam.start), Campus.interval(exam.start, exam.end)]
@@ -176,14 +193,7 @@ struct ExamsView: View {
                     Button("刷新考试", systemImage: "arrow.clockwise") { Task { await load(true) } }.disabled(loading)
                 }
             }
-        }.navigationTitle("考试安排").compactTitle()
-            .task { await load(false) }
-            .refreshable { await load(true) }
-            .sheet(isPresented: $creating) { NavigationStack { ExamEditor(value: nil) }.modalSize() }
-            .sheet(item: $editing) { exam in NavigationStack { ExamEditor(value: exam) }.modalSize() }
-            .sheet(isPresented: $notifications) {
-                NavigationStack { ReminderSettings().toolbar { CloseSheet() } }.modalSize()
-            }
+        }.refreshable { await load(true) }
     }
 
     private func load(_ force: Bool) async {
@@ -207,15 +217,40 @@ struct ExamEditor: View {
     @State private var start = Date.now
     @State private var duration = 120
     @State private var deleting = false
+    private var examStart: Date { Campus.at(Campus.minute(start), on: start) }
+    private let minutes = 5...480
+    private var examEnd: Date { examStart.addingTimeInterval(Double(duration * 60)) }
+    private var endSelection: Binding<Date> {
+        Binding(get: { examEnd }) { date in
+            let length = Int(date.timeIntervalSince(examStart) / 60)
+            duration = min(minutes.upperBound, max(minutes.lowerBound, length))
+        }
+    }
 
     var body: some View {
+        let earliest = examStart.addingTimeInterval(Double(minutes.lowerBound * 60))
+        let latest = examStart.addingTimeInterval(Double(minutes.upperBound * 60))
         Form {
-            Section("考试") {
+            Section {
                 TextField("考试科目", text: $name)
                 TextField("考场", text: $room)
                 TextField("座位号", text: $seat)
                 DatePicker("开考时间", selection: $start)
-                Stepper("时长 \(duration) 分钟", value: $duration, in: 5...480, step: 5)
+                Stepper("时长 \(duration) 分钟", value: $duration, in: minutes, step: 5)
+                DatePicker(
+                    "结束时间", selection: endSelection, in: earliest...latest,
+                    displayedComponents: Campus.day(latest) == Campus.day(examStart)
+                        ? .hourAndMinute : [.date, .hourAndMinute])
+            } header: {
+                Text("考试")
+            } footer: {
+                TimelineView(.everyMinute) { tick in
+                    if examEnd <= tick.date {
+                        Text("这场考试已结束，保存后只在「全部考试」中显示。")
+                    } else {
+                        Text("结束后自动移出课表和小组件，记录保留在「全部考试」。")
+                    }
+                }
             }
             if value != nil { Button("删除考试", role: .destructive) { deleting = true } }
         }
@@ -226,8 +261,8 @@ struct ExamEditor: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button("保存") {
                     let exam = Exam(
-                        id: value?.id ?? UUID().uuidString, name: name.trimmed, start: start,
-                        end: start.addingTimeInterval(Double(duration) * 60),
+                        id: value?.id ?? UUID().uuidString, name: name.trimmed, start: examStart,
+                        end: examEnd,
                         room: room.trimmed, seat: seat.trimmed, custom: true)
                     if model.change({ book in
                         book.exams.removeAll { $0.id == exam.id && $0.custom }

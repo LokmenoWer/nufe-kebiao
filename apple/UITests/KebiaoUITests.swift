@@ -252,6 +252,29 @@ final class KebiaoUITests: XCTestCase {
         XCTAssertTrue(app.buttons["schedule.date"].label.contains("第 8 周"))
     }
 
+    func testExamPreviewAndFinishedLessonPreferences() {
+        launch(["-OfflinePreview", "-Account"])
+        let preview = app.buttons["widgets.preview"]
+        if !preview.isHittable { app.swipeUp() }
+        open(preview)
+        let menu = app.buttons["widgets.finished"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 4))
+        XCTAssertEqual(menu.value as? String, "变灰")
+        open(menu)
+        open(app.buttons["隐藏"])
+        XCTAssertEqual(menu.value as? String, "隐藏")
+        open(app.buttons["下一节课"])
+        XCTAssertEqual(menu.value as? String, "隐藏")
+        open(menu)
+        open(app.buttons["保留原色"])
+        XCTAssertEqual(menu.value as? String, "保留原色")
+        open(app.buttons["考试倒计时"])
+        XCTAssertTrue(app.staticTexts["还有 3 天"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["后续考试"].firstMatch.exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '号座'")).firstMatch.exists)
+        XCTAssertFalse(menu.exists)
+    }
+
     #if NUFE_WIDGET_TESTS
     // 只在专用测试 bundle 和共享容器中走一次真实的保存流程。
     func testWidgetWrite() throws {

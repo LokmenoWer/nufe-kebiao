@@ -8,10 +8,11 @@ struct WidgetAgenda: View {
     let size: Size
     var mode: WidgetDayMode = .upcoming
     var list = false
+    var finished: FinishedLessons = .gray
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        if let day = WidgetDay(snapshot, from: now, mode: mode), let focus = day.focus(at: now) {
+        if let day = WidgetDay(snapshot, from: now, mode: mode, finished: finished), let focus = day.focus(at: now) {
             if size == .small && list && day.remaining(at: now).count >= 2 {
                 smallList(day)
             } else if size == .small {
@@ -53,7 +54,7 @@ struct WidgetAgenda: View {
                         Text([row.hasTime ? Campus.clock(row.start) : row.units, row.roomCode].joinedNonempty())
                             .font(.system(size: 12, weight: .medium, design: .rounded)).foregroundStyle(row.ink(scheme))
                     }
-                }.accessibilityElement(children: .ignore).accessibilityLabel(row.spoken)
+                }.accessibilityElement(children: .ignore).accessibilityLabel(row.spoken(at: now))
             }
         }
         .lineLimit(1).minimumScaleFactor(0.78)
@@ -62,18 +63,20 @@ struct WidgetAgenda: View {
 
     private func focusCard(_ row: WidgetItem, day: WidgetDay) -> some View {
         let active = row.active(at: now)
-        let same = row.currentDate == Campus.day(now)
+        let same = day.date == Campus.day(now)
         let tint = row.ink(scheme)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Circle().fill(Color(rgb: row.color)).frame(width: 7, height: 7)
                 Text(
                     row.change?.rawValue
-                        ?? (active ? (row.exam ? "考试中" : "上课中") : same ? "下一节" : Campus.relative(row.start, now: now))
+                        ?? (active
+                            ? (row.exam ? "考试中" : "上课中")
+                            : same ? (row.exam ? "下一场" : "下一节") : Campus.relative(row.start, now: now))
                 )
                 .foregroundStyle(tint)
                 Spacer(minLength: 0)
-                Text(row.exam ? "考试" : Campus.weekdayText(row.start)).foregroundStyle(.secondary)
+                Text(row.exam && !active ? "考试" : Campus.weekdayText(day.date)).foregroundStyle(.secondary)
                 warning
             }
             .font(.system(size: 12, weight: .semibold))
@@ -98,15 +101,17 @@ struct WidgetAgenda: View {
 
     private func agenda(_ day: WidgetDay, focus: WidgetItem) -> some View {
         let large = size == .large
-        let second = large && day.items.count <= 3 ? WidgetDay(snapshot, from: Campus.adding(1, to: day.date)) : nil
+        let previewNext = large ? day.items.count <= 3 : day.items.count == 1 && day.date == Campus.day(now)
+        let second = previewNext ? WidgetDay(snapshot, from: day.date, mode: .tomorrow, finished: finished) : nil
         return GeometryReader { geo in
             let header: CGFloat = large ? 30 : 23
             let gap: CGFloat = large ? 5 : 3
             let available = geo.size.height - header - (second == nil ? 0 : header + 10)
             let limit = large ? max(4, Int(available / 39)) : (geo.size.height >= 119 ? 4 : 3)
             let firstLimit = min(day.items.count, limit)
-            let nextLimit = min(max(0, limit - firstLimit), second?.items.count ?? 0)
-            let height = min(large ? 76 : 60, available / CGFloat(max(1, firstLimit + nextLimit))) - gap
+            let nextLimit = min(large ? max(0, limit - firstLimit) : 1, second?.items.count ?? 0)
+            let height =
+                min(large ? 76 : firstLimit == 1 ? 100 : 60, available / CGFloat(max(1, firstLimit + nextLimit))) - gap
             VStack(spacing: 0) {
                 group(day, focus: focus, limit: firstLimit, height: height, header: header, gap: gap)
                 if let second {
@@ -160,13 +165,16 @@ struct WidgetAgenda: View {
 
     private func line(_ row: WidgetItem, height: CGFloat, selected: Bool) -> some View {
         let tall = height >= 34
-        let ended = row.hasTime && row.end <= now
-        let tint = Color(rgb: row.color)
+        let ended = row.phase(at: now) == .finished
+        let muted = row.muted(at: now, finished: finished)
+        let gray = CompletedPalette(scheme)
+        let tint = muted ? gray.accent : Color(rgb: row.color)
         return HStack(spacing: tall ? 10 : 7) {
             if tall && row.hasTime {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(Campus.clock(row.start)).font(.system(size: 15, weight: .semibold, design: .rounded))
-                    Text(Campus.clock(row.end)).font(.system(size: 12, design: .rounded)).foregroundStyle(.secondary)
+                    Text(Campus.clock(row.end)).font(.system(size: 12, design: .rounded)).foregroundStyle(
+                        muted ? gray.text : Color.secondary)
                 }
                 .frame(width: 48)
             } else {
@@ -181,26 +189,32 @@ struct WidgetAgenda: View {
                 if tall { place(row, font: height >= 38 ? 12 : 11) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if row.change != nil || row.exam || (tall && !row.units.isEmpty) {
-                Text(row.change?.rawValue ?? (row.exam ? "考试" : row.units))
+            if ended && !tall {
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 10)).foregroundStyle(gray.accent)
+            } else if ended || row.change != nil || row.exam || (tall && !row.units.isEmpty) {
+                Text(ended ? "已下课" : row.change?.rawValue ?? (row.exam ? (row.active(at: now) ? "考试中" : "考试") : row.units))
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(row.change != nil ? Color.orange : row.ink(scheme))
+                    .foregroundStyle(muted ? gray.text : row.change != nil && !ended ? Color.orange : row.ink(scheme))
                     .padding(.horizontal, 6).padding(.vertical, 3)
                     .background(tint.opacity(0.13), in: Capsule())
             }
             if !tall && !row.room.isEmpty {
-                Text(row.roomCode).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                    .frame(maxWidth: 73, alignment: .trailing)
+                Text(row.roomCode).font(.system(size: 12, weight: .medium)).foregroundStyle(
+                    muted ? gray.text : Color.secondary
+                )
+                .frame(maxWidth: 73, alignment: .trailing)
             }
         }
         .padding(.horizontal, 6)
         .frame(height: height)
-        .foregroundStyle(.primary)
+        .foregroundStyle(muted ? gray.text : Color.primary)
         .lineLimit(1).minimumScaleFactor(0.8)
-        .background(selected ? tint.opacity(0.13) : Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
-        .opacity(ended ? 0.65 : 1)
+        .background(
+            muted ? gray.background : selected ? tint.opacity(0.13) : Color.primary.opacity(0.035),
+            in: RoundedRectangle(cornerRadius: 8)
+        )
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(row.spoken)
+        .accessibilityLabel(row.spoken(at: now))
     }
 
     @ViewBuilder private var warning: some View {
@@ -227,6 +241,7 @@ struct WidgetAgenda: View {
             Text(row.room.or("地点待定")).fixedSize()
             Text(row.roomCode.or("地点待定"))
         }
-        .font(.system(size: font, weight: .medium)).lineLimit(1).foregroundStyle(.secondary)
+        .font(.system(size: font, weight: .medium)).lineLimit(1).foregroundStyle(
+            row.muted(at: now, finished: finished) ? CompletedPalette(scheme).text : Color.secondary)
     }
 }

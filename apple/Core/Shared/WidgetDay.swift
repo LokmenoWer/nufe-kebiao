@@ -16,7 +16,7 @@ struct WidgetGlance {
     init(_ item: WidgetItem, now: Date) {
         let active = item.active(at: now)
         let target = active ? item.end : item.start
-        let today = item.currentDate == Campus.day(now)
+        let today = item.displayDay(at: now) == Campus.day(now)
         date = today ? "" : Campus.relative(item.start, now: now)
         title = [item.change?.rawValue ?? (item.exam ? "考试" : ""), item.name].joinedNonempty(" ")
         if item.cancelled {
@@ -38,22 +38,28 @@ struct WidgetDay {
     let items: [WidgetItem]
     let note: String?
 
-    init?(_ snapshot: WidgetSnapshot, from now: Date, mode: WidgetDayMode = .upcoming) {
+    init?(_ snapshot: WidgetSnapshot, from now: Date, mode: WidgetDayMode = .upcoming, finished: FinishedLessons = .gray) {
         let today = Campus.day(now)
         let target = mode == .tomorrow ? Campus.adding(1, to: today) : now
-        guard let first = snapshot.entries.first(where: { $0.pending(at: target) }) else {
+        guard
+            let first = snapshot.entries.first(where: {
+                $0.pending(at: target) && (mode != .tomorrow || $0.start >= target)
+            })
+        else {
             return nil
         }
-        let start = first.currentDate
+        let start = first.displayDay(at: now)
         date = start
         if start > Campus.day(target) {
-            let finished = snapshot.entries.contains { $0.currentDate == today && !$0.cancelled }
-            note = snapshot.beforeTerm(at: now) ?? (mode == .tomorrow ? "明天没课" : (finished ? "今天已结束" : "今天没课"))
+            let done = snapshot.entries.contains { $0.currentDate == today && !$0.cancelled && !$0.exam }
+            note = snapshot.beforeTerm(at: now) ?? (mode == .tomorrow ? "明天没课" : (done ? "今天已结束" : "今天没课"))
         } else {
             note = nil
         }
         let range = start..<Campus.adding(1, to: start)
-        let rows = snapshot.entries.filter { range.contains($0.start) && (!$0.cancelled || $0.pending(at: target)) }
+        let rows = snapshot.entries.filter {
+            range.contains($0.exam ? $0.displayDay(at: now) : $0.start) && $0.visible(at: target, finished: finished)
+        }
         if rows.contains(where: { !$0.hasTime }) && rows.allSatisfy({ $0.unitRange != nil }) {
             items = rows.sorted { ($0.unitRange?.lowerBound ?? 0) < ($1.unitRange?.lowerBound ?? 0) }
         } else {
@@ -62,19 +68,26 @@ struct WidgetDay {
     }
 
     func focus(at now: Date) -> WidgetItem? {
-        items.first { $0.active(at: now) } ?? items.first { !$0.cancelled && $0.hasTime && $0.end > now }
-            ?? items.first { !$0.cancelled && !$0.hasTime } ?? items.first { $0.cancelled }
+        items.activeExam(at: now) ?? items.first { $0.active(at: now) }
+            ?? items.first { !$0.cancelled && $0.hasTime && $0.end > now }
+            ?? items.first { !$0.cancelled && !$0.hasTime && $0.pending(at: now) }
+            ?? items.first { $0.cancelled && $0.pending(at: now) }
     }
 
     /// 当天排课很多时，优先保留当前和紧随的安排。余位用来显示刚结束的课。
     func visible(at now: Date, limit: Int) -> ArraySlice<WidgetItem> {
+        let rows = items.filter { $0.visible(at: now, finished: .gray) }
         let focus = focus(at: now)
-        let first = items.firstIndex { $0.id == focus?.id } ?? 0
-        let start = min(first, max(0, items.count - limit))
-        return items.dropFirst(start).prefix(limit)
+        let first = rows.firstIndex { $0.id == focus?.id } ?? 0
+        let start = min(first, max(0, rows.count - limit))
+        return rows.dropFirst(start).prefix(limit)
     }
 
     func remaining(at now: Date) -> [WidgetItem] {
-        items.filter { $0.pending(at: now) && !$0.cancelled }
+        var remaining = items.filter { $0.pending(at: now) && !$0.cancelled }
+        if let exam = remaining.activeExam(at: now), let index = remaining.firstIndex(of: exam), index > 0 {
+            remaining.insert(remaining.remove(at: index), at: 0)
+        }
+        return remaining
     }
 }

@@ -2,7 +2,8 @@ import Foundation
 
 extension WidgetGrid.Block {
     func primary(at now: Date) -> WidgetItem {
-        items.first { $0.active(at: now) } ?? items.first { !$0.cancelled } ?? items[0]
+        items.first { $0.active(at: now) } ?? items.first { !$0.cancelled && $0.pending(at: now) }
+            ?? items.first { $0.pending(at: now) } ?? items[0]
     }
 }
 
@@ -67,6 +68,7 @@ struct WidgetBoardLayout {
         /// 对每个下课边界，取按比例的下界及所有跨到这里的卡片高度下界中的最大值。
         func place(_ weight: CGFloat, needs: [String: CGFloat], alignLabels: Bool = true) -> [Axis] {
             var top: [Int: CGFloat] = [:]
+            var sharedStart: [Int: (unit: Int, y: CGFloat)] = [:]
             var placements: [Axis] = []
             var y: CGFloat = 0
             var nextLabel: CGFloat = 0
@@ -84,6 +86,15 @@ struct WidgetBoardLayout {
                 for block in ending[band.end] ?? [] {
                     if let minHeight = needs[block.id], let start = top[block.top] {
                         end = max(end, start + minHeight)
+                        // 同一节开课、不同节下课时，不能把多出的一节全让给相邻课程的文字。
+                        if !grid.byTime, let prev = sharedStart[block.top] {
+                            end = max(end, prev.y + CGFloat(band.end - prev.unit) * point)
+                        }
+                    }
+                }
+                if !grid.byTime {
+                    for block in ending[band.end] ?? [] {
+                        sharedStart[block.top] = (band.end, end)
                     }
                 }
                 placements.append(Axis(band: band, y: y, height: end - y, gap: spacer))

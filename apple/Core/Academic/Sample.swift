@@ -10,14 +10,7 @@ enum Sample {
             Assignment(title: "提交统计学实验报告", due: Campus.at(21 * 60, on: now), note: "附上数据表和分析图。"),
             Assignment(title: "复习线性代数第三章", due: Campus.at(19 * 60, on: Campus.adding(1, to: now))),
         ]
-        book.exams = [
-            Exam(
-                id: "sample-1", name: "线性代数", start: Campus.at(540, on: Campus.adding(3, to: now)),
-                end: Campus.at(660, on: Campus.adding(3, to: now)), room: "德正楼 Z3-117", seat: "18", kind: "期中考试"),
-            Exam(
-                id: "sample-2", name: "统计学", start: Campus.at(840, on: Campus.adding(8, to: now)),
-                end: Campus.at(960, on: Campus.adding(8, to: now)), room: "德业楼 Z4-118", seat: "24", kind: "期中考试"),
-        ]
+        book.exams = SampleTerm.exams(now: now)
         let grades: [JSON] = ["高等数学", "大学英语", "统计学", "宏观经济学", "大学体育"].enumerated().map { i, name in
             let score = [93, 88, 84, 91, 86][i]
             return [

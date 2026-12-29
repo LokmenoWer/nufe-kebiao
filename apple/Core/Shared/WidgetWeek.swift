@@ -19,11 +19,16 @@ struct WidgetWeek {
     let empty: String
     let hasChanges: Bool
     let live: WidgetItem?
+    let finished: FinishedLessons
+    let progress: LessonProgress
     var sunday: Date { Campus.adding(6, to: monday) }
     var previous: Date? { monday > current ? Campus.adding(-7, to: monday) : nil }
     var following: Date? { monday < last ? Campus.adding(7, to: monday) : nil }
 
-    init(_ snapshot: WidgetSnapshot, now: Date, selection: Date? = nil, scale: WidgetScale = .periods) {
+    init(
+        _ snapshot: WidgetSnapshot, now: Date, selection: Date? = nil, scale: WidgetScale = .periods,
+        finished: FinishedLessons = .gray
+    ) {
         current = Campus.monday(now)
         last = Campus.monday(max(snapshot.lastDay ?? now, snapshot.entries.last?.start ?? now, now))
         let requested = selection.map(Campus.monday) ?? snapshot.suggestedMonday(now)
@@ -32,17 +37,25 @@ struct WidgetWeek {
         title = monday > (snapshot.lastDay ?? .distantFuture) || number < 1 ? "一周课表" : "第 \(number) 周"
         notice = snapshot.notice(at: now)
         countdown = snapshot.beforeTerm(at: now)
-        empty = snapshot.emptyText(at: now, weekly: true)
-        let items = snapshot.week(now, monday: monday)
-        hasChanges = items.contains { $0.change != nil }
-        live = items.first { $0.active(at: now) }
+        self.finished = finished
+        let all = snapshot.week(now, monday: monday)
+        progress = LessonProgress(all, at: now)
+        let items = finished == .hidden ? all.filter { $0.pending(at: now) } : all
+        empty = !all.isEmpty && items.isEmpty ? "本周的课都上完了" : snapshot.emptyText(at: now, weekly: true)
+        hasChanges = items.contains { $0.change != nil && $0.pending(at: now) }
+        live = items.activeExam(at: now) ?? progress.active
         var courses = items.filter { !$0.exam && ($0.hasTime || $0.unitRange != nil) }
         if courses.contains(where: { $0.unitRange == nil }) { Self.fillUnits(&courses) }
         // 课时缺失时不能按分钟臆测位置。反之，有准确时间且节次无法补齐时改用时间轴。
         let byTime = courses.allSatisfy(\.hasTime) && (scale == .duration || Self.requiresClock(courses))
         grid = WidgetGrid(courses, monday: monday, byTime: byTime)
         let inGrid = Set(grid.columns.joined().flatMap { $0.items.map(\.id) })
-        reminders = items.filter { !inGrid.contains($0.id) }
+        reminders = items.filter { !inGrid.contains($0.id) }.sorted {
+            if $0.exam != $1.exam { return $0.exam }
+            if $0.exam { return $0.placedBefore($1, at: now) }
+            if $0.pending(at: now) != $1.pending(at: now) { return $0.pending(at: now) }
+            return $0.start < $1.start
+        }
     }
 
     /// 同一天内两套作息有可能把不同时段标为同一节，或把同一时段标成相邻两节。

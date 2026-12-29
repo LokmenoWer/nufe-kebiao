@@ -141,11 +141,14 @@ struct WeekGrid: View {
     }
 
     private func cell(_ group: WeekLayout.Block, width: CGFloat, height: CGFloat) -> some View {
-        let item = group.meetings.first { $0.isCurrent(now) } ?? group.meetings[0]
+        let item =
+            group.meetings.first { $0.isCurrent(now) } ?? group.meetings.first { $0.phase(at: now) != .finished }
+            ?? group.meetings[0]
         let active = item.isCurrent(now)
-        let past = item.end.map { $0 < now } ?? false
+        let past = item.phase(at: now) == .finished
+        let gray = CompletedPalette(scheme)
         let c = item.course
-        let tint = Color(rgb: item.color)
+        let tint = past ? gray.accent : Color(rgb: item.color)
         let narrow = width < 65
         let room = narrow ? compactRoom(c.room) : c.room
         let textSize: CGFloat = min(max(11, width / 4.8), 14)
@@ -166,22 +169,23 @@ struct WeekGrid: View {
                 }
                 if group.meetings.count > 1 {
                     Text("+\(group.meetings.count - 1)").font(.caption2.bold())
-                        .padding(.horizontal, 4).background(.orange.opacity(0.28), in: Capsule())
+                        .padding(.horizontal, 4).background(
+                            (past ? gray.accent : Color.orange).opacity(0.28), in: Capsule())
                 }
             }
             .padding(.horizontal, narrow ? 4 : 6).padding(.vertical, 6)
             .frame(width: width, height: height, alignment: .topLeading)
-            .foregroundStyle(active ? .white : Color.primary)
-            .background(active ? tint : tint.opacity(scheme == .dark ? 0.32 : 0.145))
+            .foregroundStyle(past ? gray.text : active ? .white : Color.primary)
+            .background(past ? gray.background : active ? tint : tint.opacity(scheme == .dark ? 0.32 : 0.145))
             .overlay(alignment: .top) { Capsule().fill(tint).frame(height: 3).padding(.horizontal, 3) }
             .clipShape(shape)
-            .opacity(past ? 0.72 : 1)
         }
         .buttonStyle(ScheduleTapStyle(shape: shape))
         .accessibilityLabel(
             [
                 Campus.weekdayText(item.day), c.units, c.name, c.clock, c.room,
                 group.meetings.count > 1 ? "另有 \(group.meetings.count - 1) 门" : "",
+                past ? "已下课" : active ? "上课中" : "",
             ].joinedNonempty())
     }
 

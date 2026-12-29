@@ -20,9 +20,11 @@ enum QuickLookups {
                 result = "当前课表中没有接下来已定时间的课程。"
             }
         case .nextExam:
-            let future = book.exams.filter { $0.end > now }.min { $0.start < $1.start }
+            let future = book.exams.pending(at: now).first
             if let exam = future {
-                let time = exam.start < now ? "正在考试" : Campus.relative(exam.start, now: now) + Campus.clock(exam.start)
+                let time =
+                    exam.phase(at: now) == .active
+                    ? "正在考试" : Campus.relative(exam.start, now: now) + Campus.clock(exam.start)
                 result = [exam.name, time, exam.room].joinedNonempty("，") + "。"
             } else {
                 result = "本机没有即将进行的考试。"

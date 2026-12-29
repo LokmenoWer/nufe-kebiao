@@ -10,10 +10,13 @@ struct StudyView: View {
                 NavigationLink {
                     ExamsView(book: model.notebook ?? book)
                 } label: {
-                    let next = book.exams.filter { $0.end > .now }.min { $0.start < $1.start }
-                    StudyRow(
-                        symbol: "pencil.and.list.clipboard", color: .orange, name: "考试安排",
-                        detail: next.map { [Campus.short($0.start), $0.name, $0.detail].joinedNonempty() } ?? "查看考试或补充考场信息")
+                    TimelineView(.everyMinute) { context in
+                        let next = book.exams.pending(at: context.date).first
+                        StudyRow(
+                            symbol: "pencil.and.list.clipboard", color: .orange, name: "考试安排",
+                            detail: next.map { [Campus.short($0.start), $0.name, $0.detail].joinedNonempty() }
+                                ?? "查看考试或补充考场信息")
+                    }
                 }
                 NavigationLink {
                     TasksView(book: model.notebook ?? book)

@@ -231,7 +231,7 @@ struct ScheduleView: View {
         let day = model.selectedDay
         let list = agenda.on(day)
         let next = day == Campus.day(now) ? agenda.next(after: now) : list.first
-        let exams = book.exams.filter { Campus.day($0.start) == day }.sorted { $0.start < $1.start }
+        let exams = book.exams.filter { $0.shows(on: day, at: now) }.sorted { $0.start < $1.start }
         VStack(alignment: .leading, spacing: 18) {
             if wide { DayStrip(agenda: agenda, date: day, now: now, onSelect: select) }
             CampusCard(next: next, day: day, now: now, agenda: agenda) {
@@ -249,12 +249,14 @@ struct ScheduleView: View {
                         HStack {
                             IconTile(symbol: "pencil", color: .orange)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(exam.kind + " · " + exam.name).font(.headline)
-                                Text([Campus.clock(exam.start), exam.detail].joinedNonempty()).font(.subheadline)
+                                Text([exam.phase(at: now) == .active ? "考试中" : exam.kind, exam.name].joinedNonempty()).font(
+                                    .headline)
+                                Text([Campus.interval(exam.start, exam.end), exam.detail].joinedNonempty()).font(
+                                    .subheadline)
                             }
                             Spacer()
                         }.panel(16, padding: 14)
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.plain).accessibilityIdentifier("agenda.exam")
                 }
             }
             DayAgenda(meetings: list, day: day, now: now, agenda: agenda, showTeachers: model.prefs.showTeachers)
@@ -322,7 +324,12 @@ struct DayStrip: View {
                             .foregroundStyle(active ? .white : today ? Color.brand : Color.primary)
                         HStack(spacing: 3) {
                             ForEach(courses.prefix(3)) { item in
-                                Circle().fill(active ? Color.white.opacity(0.9) : Color(rgb: item.color)).frame(
+                                let done = item.phase(at: now) == .finished
+                                Circle().fill(
+                                    active
+                                        ? Color.white.opacity(done ? 0.45 : 0.9)
+                                        : done ? Color.gray : Color(rgb: item.color)
+                                ).frame(
                                     width: 4, height: 4)
                             }
                         }.frame(height: 4)
