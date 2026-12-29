@@ -6,7 +6,8 @@ case "${1:-sync}" in
     sync) suite=SystemSyncTests ;;
     calendar-first) suite=CalendarFirstTests ;;
     notifications) suite=SystemSyncTests/testLocalNotificationQueueAndPrivacy ;;
-    *) echo '用法  ./test-system-sync.sh [sync|calendar-first|notifications]' >&2; exit 2 ;;
+    delivery) suite=NotificationDeliveryTests ;;
+    *) echo '用法  ./test-system-sync.sh [sync|calendar-first|notifications|delivery]' >&2; exit 2 ;;
 esac
 name="NufeIntegrations-$(uuidgen)"
 device="$(xcrun simctl create "$name" com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro-Max)"
@@ -29,7 +30,7 @@ for app in "$build/Build/Products/Debug-iphonesimulator/"{Kebiao,KebiaoUITests-R
     bundle="$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")"
     [[ "$bundle" == wiki.nufe.kebiao.qa || "$bundle" == wiki.nufe.kebiao.qa.uitests.xctrunner ]]
     xcrun simctl install "$device" "$app"
-    if [[ "$bundle" == wiki.nufe.kebiao.qa.uitests.xctrunner ]]; then
+    if [[ "$suite" != NotificationDeliveryTests && "$bundle" == wiki.nufe.kebiao.qa.uitests.xctrunner ]]; then
         xcrun simctl privacy "$device" grant reminders "$bundle"
         xcrun simctl privacy "$device" grant calendar "$bundle"
     fi

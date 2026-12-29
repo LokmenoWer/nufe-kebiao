@@ -3,9 +3,8 @@ import SwiftUI
 struct PendingAlerts: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var phase
-    @State private var local: [ReminderPlan] = []
     @State private var reading: UUID?
-    private var updating: Bool { reading != nil }
+    private var updating: Bool { reading != nil || model.scheduledAlerts == nil }
 
     var body: some View {
         TimelineView(.everyMinute) { context in
@@ -22,13 +21,13 @@ struct PendingAlerts: View {
     }
 
     private func alerts(now: Date) -> some View {
-        let active = local.filter { $0.at > now }
+        let active = updating ? [] : (model.scheduledAlerts ?? []).filter { $0.at > now }
         let days = Dictionary(grouping: active, by: { Campus.day($0.at) })
         let system = model.notebook?.confirmedTaskAlarms(at: now) ?? []
         return List {
             Section {
                 if updating { ProgressView("正在核对系统通知…") }
-                if let issue = model.reminderError { NoteBox(message: issue, color: .orange) }
+                if !updating, let issue = model.reminderError { NoteBox(message: issue, color: .orange) }
                 if !model.allowsSystemWrites { NoteBox(message: "隔离预览不安排系统通知。") }
                 if model.notebook?.taskList?.listMissing == true {
                     NoteBox(message: "找不到系统清单，已改由本机尝试排期。请核对通知权限和下方的实际队列。", color: .orange)
@@ -36,7 +35,7 @@ struct PendingAlerts: View {
                     NoteBox(message: "暂时无法核对系统闹钟，下方显示上次同步的结果。", color: .orange)
                 }
                 if !updating { LabeledContent("本机通知", value: "\(active.count) / \(ReminderPlan.capacity)") }
-                if model.reminderOverflow > 0 {
+                if !updating && model.reminderOverflow > 0 {
                     Text("另有 \(model.reminderOverflow) 条较晚的提醒等待补排。打开应用或刷新后，会按时间补入空位。").font(.footnote).foregroundStyle(
                         .secondary)
                 }
@@ -105,7 +104,6 @@ struct PendingAlerts: View {
         defer { if reading == ticket { reading = nil } }
         await model.planner.waitForPendingWrites()
         guard reading == ticket, !Task.isCancelled else { return }
-        let result = await model.refreshAlerts()
-        if reading == ticket, !Task.isCancelled { local = result }
+        await model.refreshAlerts()
     }
 }

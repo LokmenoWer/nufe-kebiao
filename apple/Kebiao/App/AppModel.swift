@@ -49,7 +49,7 @@ final class AppModel {
     var missingCalendar: MissingCalendar?
     var requiresLogin = false
     var widgetWarning = false
-    var scheduledCount = 0
+    private(set) var scheduledAlerts: [ReminderPlan]? = []
     var reminderError: String?
     var reminderOverflow = 0
     var announcementError: String?
@@ -233,7 +233,25 @@ final class AppModel {
     }
 
     func useDemo() {
-        do { try install(Sample.notebook()) } catch { alert = error.localizedDescription }
+        do {
+            #if DEBUG && os(iOS) && targetEnvironment(simulator)
+            // 仅一次性测试机在点入示例时创建短时提醒。后台唤醒或再次启动时从原存档读取。
+            if Bundle.main.bundleIdentifier == "wiki.nufe.kebiao.qa",
+                ProcessInfo.processInfo.arguments.contains("-NotificationDeliveryFixture"),
+                ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"]?.hasPrefix("NufeIntegrations-") == true
+            {
+                var demo = Sample.notebook()
+                let start = Date(timeIntervalSince1970: floor(Date.now.timeIntervalSince1970))
+                demo.assignments = [
+                    Assignment(title: "复核实验数据", due: start.addingTimeInterval(50), note: "保存记录", remind: true),
+                    Assignment(title: "请带教材", due: start.addingTimeInterval(85), note: "线性代数", remind: true),
+                ]
+                try install(demo)
+                return
+            }
+            #endif
+            try install(Sample.notebook())
+        } catch { alert = error.localizedDescription }
     }
 
     func open(_ url: URL) {
@@ -338,6 +356,8 @@ final class AppModel {
 
     private func updateReminders(_ book: Notebook) {
         lastPlan = .now
+        scheduledAlerts = nil
+        reminderError = nil
         let previous = planUpdate
         previous?.cancel()
         planUpdate = Task {
@@ -351,11 +371,11 @@ final class AppModel {
                 reminderOverflow = all.count - next.count
                 let receipt = try await reminders.schedule(next, needsPermission: book.needsNotifications)
                 try Task.checkCancellation()
-                scheduledCount = receipt.count
+                scheduledAlerts = receipt.scheduled
                 reminderError = receipt.message
             } catch is CancellationError { return } catch {
                 guard !Task.isCancelled else { return }
-                scheduledCount = 0
+                scheduledAlerts = []
                 reminderError = (error as? CampusError)?.localizedDescription ?? "有提醒未能排入系统，请打开提醒明细重新排期。"
             }
         }
@@ -373,20 +393,15 @@ final class AppModel {
         }
     }
 
-    func refreshAlerts() async -> [ReminderPlan] {
-        guard allowsSystemWrites, let book = notebook else { return [] }
+    func refreshAlerts() async {
+        guard allowsSystemWrites, let book = notebook else { return }
         updateReminders(book)
         // 前台恢复、隐私开关和系统清单变动都可能触发新排期。只展示最近一轮的队列。
         while !Task.isCancelled, notebook?.id == book.id {
             let update = planUpdate
             await update?.value
-            guard update == planUpdate else { continue }
-            let actual = await reminders.pending()
-            guard update == planUpdate, notebook?.id == book.id else { continue }
-            scheduledCount = actual.count
-            return actual
+            if update == planUpdate { return }
         }
-        return []
     }
 
     func finishBackgroundUpdate() async {
@@ -443,7 +458,7 @@ final class AppModel {
             requiresLogin = false
             restored = true
             restoreError = nil
-            scheduledCount = 0
+            scheduledAlerts = []
             reminderError = nil
             reminderOverflow = 0
             announcementError = nil

@@ -6,6 +6,12 @@ final class ReminderService: NSObject, UNUserNotificationCenterDelegate {
     private let center = UNUserNotificationCenter.current()
     private var generation = 0
     private var cleared = 0
+    private var grantTime: ContinuousClock.Instant?
+    private var permissionRequest: Task<Void, Error>?
+    private var recentlyGranted: Bool {
+        guard let grantTime else { return false }
+        return grantTime.duration(to: .now) < .seconds(60)
+    }
     var onOpen: ((URL) -> Void)?
     var onComplete: (@MainActor (UUID, Date) async -> Void)?
     nonisolated private static let category = "nufe.task"
@@ -21,12 +27,36 @@ final class ReminderService: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func request() async throws {
-        let granted = try await center.requestAuthorization(options: [.alert, .sound])
-        if !granted { throw CampusError.invalid("通知权限未开启，请在系统设置中允许南财课表发送通知。") }
+        if let permissionRequest { return try await permissionRequest.value }
+        let request = Task {
+            let granted = try await center.requestAuthorization(options: [.alert, .sound])
+            guard granted else {
+                grantTime = nil
+                throw CampusError.invalid("通知权限未开启，请在系统设置中允许南财课表发送通知。")
+            }
+            // 仅在刚获准的一分钟内多核对两轮。排期始终还要检查实时系统权限。
+            grantTime = .now
+        }
+        permissionRequest = request
+        defer { permissionRequest = nil }
+        try await request.value
+    }
+
+    func authorization() async -> UNAuthorizationStatus {
+        var status = await center.notificationSettings().authorizationStatus
+        if status == .notDetermined, recentlyGranted {
+            for delay in [120, 330, 650] {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return status }
+                status = await center.notificationSettings().authorizationStatus
+                if status != .notDetermined { break }
+            }
+        }
+        if status == .denied { grantTime = nil }
+        return status
     }
 
     func allowed() async -> Bool {
-        let status = await center.notificationSettings().authorizationStatus
+        let status = await authorization()
         return status == .authorized || status == .provisional
     }
 
@@ -34,7 +64,7 @@ final class ReminderService: NSObject, UNUserNotificationCenterDelegate {
         generation += 1
         let revision = generation
         return try await ReminderQueue.reconcile(
-            reminders, needsPermission: needsPermission,
+            reminders, needsPermission: needsPermission, recentlyGranted: recentlyGranted,
             check: {
                 try Task.checkCancellation()
                 guard revision == self.generation else { throw CancellationError() }
@@ -107,6 +137,7 @@ final class ReminderService: NSObject, UNUserNotificationCenterDelegate {
     func clear() {
         generation += 1
         cleared = generation
+        grantTime = nil
         center.removeAllPendingNotificationRequests()
         center.removeAllDeliveredNotifications()
     }

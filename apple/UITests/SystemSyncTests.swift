@@ -172,6 +172,80 @@ final class CalendarFirstTests: PlannerTestCase {
 }
 
 @MainActor
+final class NotificationDeliveryTests: PlannerTestCase {
+    private func captureScreen(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    /// 用系统横幅执行真实操作，避免直接调用应用内部的回调而绕过通知授权、冷启动和路由。
+    private func banner(_ name: String, timeout: TimeInterval) async throws -> XCUIElement {
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let item = system.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        guard item.waitForExistence(timeout: timeout) else {
+            captureScreen("notification-missing")
+            XCTFail("系统未展示「\(name)」的通知横幅")
+            throw CocoaError(.fileReadUnknown)
+        }
+        try await Task.sleep(for: .milliseconds(460))
+        return item
+    }
+
+    func testCompleteAndOpenFromBanners() async throws {
+        try requireFixture()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN", "-NotificationDeliveryFixture"]
+        app.launch()
+        try tap(app.buttons["setup.demo"])
+        try tap(app.tabBars.buttons["我的"])
+        try tap(app.buttons["alerts.settings"])
+        try tap(app.buttons["申请通知权限"])
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let approve = system.alerts.buttons.matching(NSPredicate(format: "label IN %@", ["允许", "Allow"])).firstMatch
+        guard approve.waitForExistence(timeout: 18) else {
+            captureScreen("notification-permission")
+            return XCTFail("未收到系统通知授权弹窗")
+        }
+        approve.tap()
+        try tap(app.buttons["alerts.queue"])
+        let two = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "2 / 60")).firstMatch
+        guard two.waitForExistence(timeout: 13) else {
+            captureScreen("notification-queue")
+            return XCTFail("系统队列未确认两条待办提醒")
+        }
+        captureScreen("notification-scheduled")
+        app.terminate()
+
+        let first = try await banner("复核实验数据", timeout: 60)
+        captureScreen("notification-banner")
+        first.press(forDuration: 1.2)
+        let done = system.buttons["标为完成"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        captureScreen("notification-expand")
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+
+        let second = try await banner("请带教材", timeout: 55)
+        captureScreen("notification-second")
+        second.tap()
+        let title = app.textFields["task.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 12))
+        XCTAssertEqual(title.value as? String, "请带教材")
+        captureScreen("notification-edit")
+
+        app.terminate()
+        app.launch()
+        try tap(app.tabBars.buttons["学业"])
+        try tap(app.cells.containing(.staticText, identifier: "待办事项").firstMatch)
+        try tap(app.buttons["已完成"])
+        XCTAssertTrue(app.staticTexts["复核实验数据"].firstMatch.waitForExistence(timeout: 7))
+        XCTAssertFalse(app.staticTexts["请带教材"].firstMatch.exists)
+        captureScreen("notification-done")
+    }
+}
+
+@MainActor
 final class SystemSyncTests: PlannerTestCase {
     func testLocalNotificationQueueAndPrivacy() async throws {
         try requireFixture()

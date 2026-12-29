@@ -20,12 +20,17 @@ private final class LocalQueueDouble {
     var reject: ((ReminderPlan) throws -> Void)?
     var after: ((ReminderPlan) throws -> Void)?
     var ignoreRemoval = false
+    var duringWait: ((Int) -> Void)?
+    var beforePermissionCheck: (() -> Void)?
 
-    func run(_ plans: [ReminderPlan]) async throws -> ReminderQueue.Receipt {
+    func run(_ plans: [ReminderPlan], recentlyGranted: Bool = false) async throws -> ReminderQueue.Receipt {
         try await ReminderQueue.reconcile(
-            plans, needsPermission: !plans.isEmpty,
+            plans, needsPermission: !plans.isEmpty, recentlyGranted: recentlyGranted,
             check: { if self.canceled { throw CancellationError() } },
-            allowed: { self.granted }, pending: { Array(self.records.values) },
+            allowed: {
+                self.beforePermissionCheck?()
+                return self.granted
+            }, pending: { Array(self.records.values) },
             remove: { ids in
                 self.removals.append(contentsOf: ids)
                 if !self.ignoreRemoval { for id in ids { self.records[id] = nil } }
@@ -36,7 +41,10 @@ private final class LocalQueueDouble {
                 self.records[item.id] = item
                 try self.after?(item)
             },
-            wait: { self.waits.append($0) })
+            wait: { delay in
+                self.waits.append(delay)
+                self.duringWait?(delay)
+            })
     }
 }
 
@@ -116,4 +124,128 @@ private final class LocalQueueDouble {
     let receipt = try await device.run([a, b, c])
     #expect(receipt.count == 2 && receipt.missing == 1)
     #expect(device.sends == [a.id, a.id, a.id, b.id, c.id])
+}
+
+@MainActor @Test func freshGrantRetriesTemporaryRejectionAfterRecheckingTheQueue() async throws {
+    let device = LocalQueueDouble()
+    let a = planned("a"), b = planned("b"), c = planned("c")
+    device.reject = { [unowned device] item in
+        if item.id == b.id && device.waits.count < 4 {
+            throw ReminderQueue.Failure.temporary(2003)
+        }
+    }
+    let result = try await device.run([a, b, c], recentlyGranted: true)
+    #expect(result.count == 3 && result.failure == nil)
+    #expect(device.sends.filter { $0 == a.id }.count == 1)
+    #expect(device.sends.filter { $0 == b.id }.count == 5)
+    #expect(device.sends.filter { $0 == c.id }.count == 1)
+    #expect(device.waits.count == 4 && device.waits.reduce(0, +) < 6000)
+}
+
+@MainActor @Test func queueAcknowledgedDuringBackoffIsNotSubmittedAgain() async throws {
+    let device = LocalQueueDouble()
+    let original = planned("late")
+    device.reject = { _ in throw ReminderQueue.Failure.temporary(2003) }
+    device.duringWait = { [unowned device] _ in
+        if device.waits.count == 3 { device.records[original.id] = original }
+    }
+    let result = try await device.run([original], recentlyGranted: true)
+    #expect(result.message == nil && result.count == 1)
+    #expect(device.sends.count == 3 && device.waits.count == 3)
+}
+
+@MainActor @Test func authorizationRevokedAfterGrantStopsAllFurtherWrites() async throws {
+    let device = LocalQueueDouble()
+    let a = planned("a"), b = planned("b")
+    device.reject = { item in
+        if item.id == b.id { throw ReminderQueue.Failure.temporary(2003) }
+    }
+    device.duringWait = { [unowned device] _ in device.granted = false }
+    let result = try await device.run([a, b], recentlyGranted: true)
+    #expect(result.failure == .denied && result.count == 0)
+    #expect(device.sends == [a.id, b.id] && device.removals == [a.id])
+    #expect(device.waits.count == 1)
+}
+
+@MainActor @Test func recentGrantCannotTurnAnInvalidAlarmIntoAPermanentRetry() async throws {
+    let device = LocalQueueDouble()
+    let a = planned("invalid"), b = planned("waiting")
+    device.reject = { item in
+        if item.id == a.id { throw ReminderQueue.Failure.invalid(1400) }
+        throw ReminderQueue.Failure.temporary(2003)
+    }
+    let receipt = try await device.run([a, b], recentlyGranted: true)
+    #expect(receipt.count == 0 && receipt.missing == 2)
+    #expect(receipt.message?.contains("2003") == true)
+    #expect(device.sends.filter { $0 == a.id }.count == 1)
+    #expect(device.sends.filter { $0 == b.id }.count == 5)
+    #expect(device.waits.count == 4)
+}
+
+@MainActor @Test func discardingAPlanInTheLongerWaitDoesNotLeakAnOldAlert() async throws {
+    let device = LocalQueueDouble()
+    let a = planned("old")
+    device.reject = { _ in throw ReminderQueue.Failure.temporary(2003) }
+    device.duringWait = { [unowned device] _ in
+        if device.waits.count == 3 { device.canceled = true }
+    }
+    await #expect(throws: CancellationError.self) {
+        try await device.run([a], recentlyGranted: true)
+    }
+    #expect(device.sends.count == 3 && device.records.isEmpty)
+}
+
+@MainActor @Test func latePermissionRevocationStillCleansUpAfterLastWrite() async throws {
+    let device = LocalQueueDouble()
+    let a = planned("a")
+    device.reject = { [unowned device] _ in
+        if device.sends.count < 3 { throw ReminderQueue.Failure.temporary(2003) }
+    }
+    device.beforePermissionCheck = { [unowned device] in
+        if device.sends.count == 3 { device.granted = false }
+    }
+    let result = try await device.run([a])
+    #expect(result.count == 0 && result.obsolete == 0 && result.failure == .denied)
+    #expect(device.records.isEmpty && device.removals == [a.id])
+}
+
+@MainActor @Test func recoveryOnlyReportsTheReasonForOutstandingAlarms() async throws {
+    let device = LocalQueueDouble()
+    let invalid = planned("invalid"), recovered = planned("recovered")
+    device.reject = { [unowned device] item in
+        if item.id == invalid.id { throw ReminderQueue.Failure.invalid(1401) }
+        if device.waits.isEmpty { throw ReminderQueue.Failure.temporary(2003) }
+    }
+    let receipt = try await device.run([invalid, recovered], recentlyGranted: true)
+    #expect(receipt.count == 1 && receipt.missing == 1)
+    #expect(receipt.failure == .invalid(1401))
+    #expect(receipt.message?.contains("2003") == false)
+}
+
+@MainActor @Test func displayedQueueUsesOnlyConfirmedRowsWhenOldBodiesCannotBeRemoved() async throws {
+    let device = LocalQueueDouble()
+    let old = planned("old"), replacement = planned("old", hidden: true)
+    let valid = planned("approved", hidden: true), unrelated = planned("other", managed: false)
+    device.records = [old.id: old, valid.id: valid, unrelated.id: unrelated]
+    device.ignoreRemoval = true
+    device.reject = { _ in throw ReminderQueue.Failure.temporary(2003) }
+    let result = try await device.run([replacement, valid])
+    #expect(result.obsolete == 1 && result.missing == 1)
+    #expect(result.scheduled == [valid])
+    #expect(result.message?.contains("旧提醒") == true)
+    #expect(result.scheduled.allSatisfy { $0.title == "南财课表" })
+}
+
+@MainActor @Test func displayedQueueIsChronologicalAndReflectsSystemTriggerPrecision() async throws {
+    let device = LocalQueueDouble()
+    let a = planned("a"), z = planned("z")
+    let later = ReminderPlan(
+        id: a.id, at: a.at.addingTimeInterval(10.45), day: a.day, title: a.title, body: a.body, target: a.target)
+    let actual = ReminderPlan(
+        id: a.id, at: a.at.addingTimeInterval(10), day: a.day, title: a.title, body: a.body, target: a.target)
+    device.records = [a.id: actual]
+    let result = try await device.run([later, z])
+    #expect(result.scheduled == [z, actual])
+    #expect(device.sends == [z.id])
+    #expect(result.count == 2 && result.message == nil)
 }

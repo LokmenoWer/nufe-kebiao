@@ -5,7 +5,11 @@ struct ReminderSettings: View {
     @Environment(AppModel.self) var model
     @Environment(\.scenePhase) private var phase
     @State private var issue = ""
-    @State private var permission: UNAuthorizationStatus = .notDetermined
+    @State private var permission: UNAuthorizationStatus?
+    @State private var requesting = false
+    @State private var lastCheck = UUID()
+    @State private var slowResponse = false
+    private var checkingPermission: Bool { permission == nil || requesting }
     var body: some View {
         Form {
             Section {
@@ -51,22 +55,30 @@ struct ReminderSettings: View {
                 NavigationLink {
                     PendingAlerts()
                 } label: {
-                    LabeledContent("已安排本机提醒", value: "\(model.scheduledCount) 条")
-                }
-                .accessibilityIdentifier("alerts.queue")
-                if permission == .notDetermined && model.allowsSystemWrites {
-                    Button("申请通知权限") {
-                        Task { if await requestPermission() { _ = await model.refreshAlerts() } }
+                    TimelineView(.everyMinute) { context in
+                        let count = model.scheduledAlerts?.filter { $0.at > context.date }.count
+                        LabeledContent("已安排本机提醒", value: count.map { "\($0) 条" } ?? "正在核对…")
                     }
                 }
-                if permission == .denied {
+                .accessibilityIdentifier("alerts.queue")
+                if requesting {
+                    ProgressView("正在等待系统确认通知权限…").accessibilityIdentifier("alerts.requesting")
+                } else if model.allowsSystemWrites && (permission == nil || permission == .notDetermined) {
+                    Button("申请通知权限") {
+                        Task { if await requestPermission() { await model.refreshAlerts() } }
+                    }
+                }
+                if slowResponse && checkingPermission {
+                    NoteBox(message: "系统还没有返回通知权限。可以先使用其他功能，稍后回到这里重新核对。", color: .orange)
+                }
+                if permission == .denied || (slowResponse && checkingPermission) {
                     #if os(iOS)
                     if let url = URL(string: UIApplication.openSettingsURLString) { Link("打开系统设置", destination: url) }
                     #else
                     Text("请在系统设置的「通知」中允许南财课表发送通知。").foregroundStyle(.secondary)
                     #endif
                 }
-                if let error = model.reminderError { NoteBox(message: error, color: .orange) }
+                if !requesting, let error = model.reminderError { NoteBox(message: error, color: .orange) }
                 if let last = model.announcementError { NoteBox(message: last, color: .orange) }
                 if !model.allowsSystemWrites { NoteBox(message: "预览不会申请通知权限或写入通知。") }
                 if !issue.isEmpty { NoteBox(message: issue, color: .orange) }
@@ -77,12 +89,19 @@ struct ReminderSettings: View {
             }
         }
         .formStyle(.grouped).navigationTitle("通知与提醒").compactTitle()
-        .task(id: phase) { if phase == .active { await check(); _ = await model.refreshAlerts() } }
+        .task(id: phase) { if phase == .active { await check(); await model.refreshAlerts() } }
+        .task(id: checkingPermission) {
+            slowResponse = false
+            guard checkingPermission, model.allowsSystemWrites else { return }
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            if !Task.isCancelled { slowResponse = true }
+        }
     }
 
     private var permissionText: String {
         switch permission {
-        case .notDetermined: "尚未请求"
+        case nil: requesting ? "等待确认" : "正在查询…"
+        case .notDetermined: requesting ? "等待确认" : "尚未请求"
         case .denied: "已关闭"
         case .provisional: "仅静默通知"
         default: "已允许"
@@ -90,12 +109,17 @@ struct ReminderSettings: View {
     }
 
     private func check() async {
-        permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        let ticket = UUID()
+        lastCheck = ticket
+        let latest = await model.reminders.authorization()
+        if ticket == lastCheck, !Task.isCancelled { permission = latest }
     }
 
     private func requestPermission() async -> Bool {
+        guard !requesting, model.allowsSystemWrites else { return false }
+        requesting = true
+        defer { requesting = false }
         issue = ""
-        guard model.allowsSystemWrites else { return false }
         do { try await model.reminders.request() } catch { issue = error.localizedDescription }
         await check()
         return issue.isEmpty
@@ -107,7 +131,7 @@ struct ReminderSettings: View {
             set: { value in
                 Task {
                     issue = ""
-                    guard let owner = model.notebook?.id else { return }
+                    guard !requesting, let owner = model.notebook?.id else { return }
                     if value, !(await requestPermission()) { return }
                     guard owner == model.notebook?.id else { return }
                     guard
