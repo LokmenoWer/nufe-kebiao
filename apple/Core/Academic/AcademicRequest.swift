@@ -78,6 +78,15 @@ enum AcademicRequest: Hashable, Sendable {
     }
 
     /// 仅缓存具有离线价值的个人学业摘要。名单、查询结果和选课写入依据不持久化。
+    var supportsRemoteRefresh: Bool {
+        switch self {
+        case .exams, .grades, .notices, .program, .roomOptions, .textbooks, .lessons, .classes,
+            .classTable, .otherExams, .studentInfo, .trend:
+            true
+        default: false
+        }
+    }
+
     var cacheKey: String? {
         switch self {
         case .exams, .notices, .program, .otherExams, .roomOptions, .trend: return endpoint.0
@@ -102,14 +111,7 @@ extension ServiceClient {
     func academic(_ request: AcademicRequest, refresh: Bool = false) async throws -> JSON {
         if case .teachers = request { throw CampusError.invalid("服务模式下请直接输入教师姓名检索课程。") }
         var (name, query) = request.endpoint
-        if refresh {
-            switch request {
-            case .exams, .grades, .notices, .program, .roomOptions, .textbooks, .lessons, .classes,
-                .classTable, .otherExams, .studentInfo, .trend:
-                query["refresh"] = "true"
-            default: break
-            }
-        }
+        if refresh && request.supportsRemoteRefresh { query["refresh"] = "true" }
         if case .free(let params) = request {
             try params.validate(); return try await call("/api/" + name, body: params.payload)
         }

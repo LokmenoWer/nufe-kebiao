@@ -75,6 +75,7 @@ final class AppModel {
     }
     @ObservationIgnored private var planUpdate: Task<Void, Never>?
     @ObservationIgnored private var pendingLink: URL?
+    @ObservationIgnored private let reads = AcademicReads()
     @ObservationIgnored private var recordTickets: [AcademicRequest: UUID] = [:]
     @ObservationIgnored private var operation = UUID()
     @ObservationIgnored private var lastPlan = Date.distantPast
@@ -209,6 +210,7 @@ final class AppModel {
         if saving && !preview { try vault.save(book) }
         planner.reset()
         lastAttempt = .distantPast
+        reads.cancel()
         recordTickets.removeAll()
         connections = ConnectionHistory()
         operation = UUID()
@@ -411,6 +413,7 @@ final class AppModel {
         do {
             let keyIssue = preview ? nil : try vault.erase()
             planner.reset()
+            reads.cancel()
             recordTickets.removeAll()
             connections = ConnectionHistory()
             operation = UUID()
@@ -684,6 +687,16 @@ extension AppModel {
             return cached.value
         }
         let ticket = operation
+        let refresh = force && web != nil && request.supportsRemoteRefresh
+        return try await reads.load(request, refresh: refresh) { [self] in
+            guard operation == ticket else { throw CancellationError() }
+            return try await loadAcademic(request, original: original, ticket: ticket, refresh: refresh)
+        }
+    }
+
+    private func loadAcademic(_ request: AcademicRequest, original: Notebook, ticket: UUID, refresh: Bool) async throws
+        -> JSON
+    {
         let revision = UUID()
         recordTickets[request] = revision
         defer { if recordTickets[request] == revision { recordTickets[request] = nil } }
@@ -691,7 +704,7 @@ extension AppModel {
             let value: JSON
             let connection: Connection
             if let web {
-                value = try await web.academic(request, refresh: force)
+                value = try await web.academic(request, refresh: refresh)
                 connection = .web(await web.credentials)
             } else if let school {
                 var term = original.current.term
@@ -750,7 +763,11 @@ extension AppModel {
             if ticket == operation && recordTickets[request] == revision {
                 connections.add(.read(request), .failure(error))
             }
-            if ticket == operation && (error as? CampusError)?.requiresLogin == true { markExpired() }
+            if ticket == operation && recordTickets[request] == revision && !Task.isCancelled
+                && (error as? CampusError)?.requiresLogin == true
+            {
+                markExpired()
+            }
             throw error
         }
     }
@@ -776,6 +793,7 @@ extension AppModel {
                 throw CampusError.unavailable
             }
             guard var current = notebook, operation == ticket else { throw CancellationError() }
+            reads.cancel(.notices)
             recordTickets[.notices] = nil
             current.connection = connection
             current.markNotice(row, onServer: true)
