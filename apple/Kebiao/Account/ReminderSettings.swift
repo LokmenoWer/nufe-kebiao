@@ -34,6 +34,14 @@ struct ReminderSettings: View {
                 }
                 if model.kind == .web || model.kind == .school {
                     Toggle("新成绩、考试变动和教务通知", isOn: toggle(\.academics))
+                    Toggle("选课批次变动提醒", isOn: toggle(\.watchSelection)).accessibilityIdentifier("alerts.selection")
+                    if model.prefs.reminders.watchSelection {
+                        if let date = model.notebook?.selectionCheck?.checked {
+                            LabeledContent("批次核对时间", value: Campus.stamp(date))
+                        }
+                        Text("首次核对只建立记录。之后发现批次或开放时间变化时提醒。自动检查需要开启自动刷新，后台时机由系统决定。不会提交志愿。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
             }
             Section {
@@ -102,7 +110,19 @@ struct ReminderSettings: View {
                     guard let owner = model.notebook?.id else { return }
                     if value, !(await requestPermission()) { return }
                     guard owner == model.notebook?.id else { return }
-                    model.change { $0.preferences.reminders[keyPath: key] = value }
+                    guard
+                        model.change({ book in
+                            book.preferences.reminders[keyPath: key] = value
+                            if !book.preferences.reminders.watchSelection { book.selectionCheck = nil }
+                        })
+                    else { return }
+                    if key == \Reminders.watchSelection && value {
+                        do { _ = try await model.academic(.turns, force: true) } catch {
+                            if owner == model.notebook?.id && !Task.isCancelled {
+                                issue = "批次提醒已启用，首次核对未完成。" + error.localizedDescription
+                            }
+                        }
+                    }
                     await check()
                 }
             })

@@ -116,6 +116,11 @@ struct Preferences: Codable, Equatable, Sendable {
         get { includeTasks == true }
         set { includeTasks = newValue }
     }
+    private var keepSelection: Bool?
+    var selectionOffline: Bool {
+        get { keepSelection != false }
+        set { keepSelection = newValue }
+    }
     var redactScores = true
     var reminders = Reminders()
     var background = true
@@ -135,6 +140,8 @@ struct Notebook: Codable, Sendable {
     var status = "ok"
     var lastCheck = Date()
     var cache: [String: AcademicCache] = [:]
+    var selectionPreview: SelectionPreview?
+    var selectionCheck: SelectionCheck?
     var exams: [Exam] = []
     var assignments: [Assignment] = []
     var taskList: ReminderConnection?
@@ -267,7 +274,8 @@ struct Notebook: Codable, Sendable {
     var needsNotifications: Bool {
         let settings = preferences.reminders
         return settings.classes || settings.exams || (settings.changes && kind.syncs)
-            || (settings.academics && (kind == .school || kind == .web)) || !locallyNotifiedTasks.isEmpty
+            || ((settings.academics || settings.watchSelection) && (kind == .school || kind == .web))
+            || !locallyNotifiedTasks.isEmpty
     }
 
     func supports(_ request: AcademicRequest) -> Bool {

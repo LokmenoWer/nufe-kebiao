@@ -388,7 +388,9 @@ final class KebiaoUITests: XCTestCase {
     private func confirmServer() {
         let terms = app.switches["service.terms"]
         XCTAssertTrue(terms.waitForExistence(timeout: 5))
-        terms.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.50)).tap()
+        terms.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+            .withOffset(CGVector(dx: -40, dy: 0)).tap()
+        XCTAssertEqual(terms.value as? String, "1")
         XCTAssertTrue(app.buttons["service.login"].isEnabled)
         open(app.buttons["service.login"])
     }
@@ -888,6 +890,47 @@ final class KebiaoUITests: XCTestCase {
         confirmServer()
         XCTAssertTrue(app.buttons["刷新二维码"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["schedule.date"].waitForExistence(timeout: 25))
+    }
+
+    func testSelectionFallbackIsReadOnlyAndCanBeCleared() throws {
+        try XCTSkipUnless(Bundle(for: Self.self).bundleIdentifier == "wiki.nufe.kebiao.qa.uitests")
+        launch(["-OfflinePreview", "-SelectionOfflineFixture"])
+        let warning = textContaining("只读预览")
+        XCTAssertTrue(warning.waitForExistence(timeout: 10))
+        open(app.cells.containing(.staticText, identifier: "体育课只读示例").firstMatch)
+        let lesson = textContaining("体育专项")
+        XCTAssertTrue(lesson.waitForExistence(timeout: 10))
+        XCTAssertTrue(warning.exists)
+        XCTAssertFalse(app.buttons["selection.review"].exists)
+        XCTAssertFalse(app.buttons["selection.course.99"].exists)
+        XCTAssertFalse(app.buttons["更新课程人数"].exists)
+        XCTAssertFalse(app.buttons["selection.deadline"].exists)
+        evidence("selection-offline")
+        open(app.navigationBars.buttons.firstMatch)
+        open(app.buttons["完成"].firstMatch)
+        navigate(to: "我的")
+        open(app.buttons["connections.open"].firstMatch)
+        XCTAssertTrue(app.buttons["selection.erase"].waitForExistence(timeout: 6))
+        evidence("connection-issue")
+        open(app.buttons["selection.erase"])
+        XCTAssertTrue(app.buttons["selection.erase"].waitForNonExistence(timeout: 6))
+    }
+
+    func testSelectionDeadlineOpensEditableTask() throws {
+        try enterDemoService(account: "2099105035")
+        studyItem("选课批次与志愿")
+        open(app.cells.containing(.staticText, identifier: "2026-2027-2 体育2选课（演示）").firstMatch)
+        let deadline = app.buttons["selection.deadline"].firstMatch
+        if !deadline.waitForExistence(timeout: 4) || !deadline.isHittable { app.swipeUp() }
+        open(deadline)
+        let title = app.textFields["task.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 6))
+        XCTAssertTrue((title.value as? String)?.hasPrefix("选课截止") == true)
+        XCTAssertTrue(app.datePickers.firstMatch.exists)
+        evidence("selection-task")
+        open(app.buttons["保存"])
+        XCTAssertTrue(title.waitForNonExistence(timeout: 6))
+        XCTAssertTrue(deadline.exists)
     }
 
     func testServiceSelectionPreview() throws {

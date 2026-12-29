@@ -69,6 +69,7 @@ struct LocalStore: Sendable {
             let clear = try AES.GCM.open(box, using: secret)
             var book = try JSONDecoder().decode(Notebook.self, from: clear)
             book.upgradeLocalSchedule()
+            book.selectionPreview?.prune(at: .now)
             try book.validate()
             return book
         } catch {

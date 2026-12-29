@@ -6,6 +6,9 @@ struct SelectionEditor: View {
     let previous: JSON?
     let student: Int
     let id: Int
+    let previewOnly: Bool
+    @State private var stale = false
+    @State private var milestone: SelectionMilestone?
     @State private var draft = SelectionDraft()
     @State private var query = ""
     @State private var available = false
@@ -23,11 +26,12 @@ struct SelectionEditor: View {
     @State private var countRevision = UUID()
     var onSaved: ((JSON) -> Void)?
 
-    init(turn: JSON, previous: JSON?, student: Int, id: Int, onSaved: ((JSON) -> Void)? = nil) {
+    init(turn: JSON, previous: JSON?, student: Int, id: Int, previewOnly: Bool = false, onSaved: ((JSON) -> Void)? = nil) {
         self.turn = turn
         self.previous = previous
         self.student = student
         self.id = id
+        self.previewOnly = previewOnly
         self.onSaved = onSaved
         _draft = State(initialValue: SelectionDraft(previous: previous))
     }
@@ -45,6 +49,12 @@ struct SelectionEditor: View {
         countTime = nil
         counted = [:]
         countError = ""
+        stale = data["stale"].yes
+        if stale || previewOnly {
+            liveTurn = nil
+            confirm = false
+            return
+        }
         if data["turn"]["id"].int == id, data["turn"]["student_id"].int == student {
             liveTurn = data["turn"]
         }
@@ -52,7 +62,7 @@ struct SelectionEditor: View {
     }
 
     private var locked: Bool {
-        model.web == nil || (liveTurn ?? turn)["virtual_wallet"].yes || previous?.planLocked == true
+        previewOnly || stale || model.web == nil || (liveTurn ?? turn)["virtual_wallet"].yes || previous?.planLocked == true
             || previous?.matchesTurn(turn) == false || receipt != nil
     }
     var body: some View {
@@ -79,7 +89,26 @@ struct SelectionEditor: View {
                 if let count = turn["limit_count"].int, turn["limit_count_known"] != .bool(false) {
                     LabeledContent("批次限选", value: "\(count) 门")
                 }
-                ForEach(turn["rules"].strings, id: \.self) { Text($0).font(.subheadline) }
+                ForEach(Array(turn["rules"].strings.enumerated()), id: \.offset) { _, rule in Text(rule).font(.subheadline)
+                }
+                if !data["stale"].yes && !previewOnly {
+                    TimelineView(.everyMinute) { clock in
+                        let milestones = SelectionWindow(turn).milestones(after: clock.date)
+                        if !milestones.isEmpty {
+                            HStack(spacing: 20) {
+                                ForEach(milestones) { event in
+                                    Button(event.opening ? "开选待办" : "截止待办", systemImage: "checklist") {
+                                        milestone = event
+                                    }
+                                    .accessibilityIdentifier(event.opening ? "selection.begin" : "selection.deadline")
+                                    .accessibilityValue(Campus.stamp(event.date))
+                                }
+                            }.buttonStyle(.borderless).font(.subheadline.weight(.medium)).frame(minHeight: 38)
+                        }
+                    }
+                } else if previewOnly && !data["stale"].yes {
+                    NoteBox(message: "批次列表仍是旧记录，请先返回更新批次。当前页面只供核对。", color: .orange)
+                }
                 if model.web == nil {
                     NoteBox(message: "直连可查课程与人数，请在学校系统提交。")
                 }
@@ -109,6 +138,14 @@ struct SelectionEditor: View {
         }
         .navigationTitle(model.web == nil ? "批次课程" : "选课志愿").compactTitle()
         .searchable(text: $query, prompt: "课程、教师、课号或时间")
+        .sheet(item: $milestone) { item in
+            NavigationStack {
+                TaskEditor(
+                    value: nil, suggestedTitle: item.title + " · " + item.name,
+                    suggestedNote: "请在学校选课系统核对批次与选课结果。此待办不会执行选课。",
+                    suggestedDue: item.date)
+            }.modalSize()
+        }
         .interactiveDismissDisabled(working)
         #if os(iOS)
         .navigationBarBackButtonHidden(working)
@@ -172,7 +209,8 @@ struct SelectionEditor: View {
 
     @ViewBuilder
     private func catalog(_ data: JSON) -> some View {
-        let all = data["lessons"].list.map(published)
+        let readOnly = locked || data["stale"].yes
+        let all = data["stale"].yes ? data["lessons"].list : data["lessons"].list.map(published)
         let rows = all.filter { row in
             let hasSpace = (row.remainingPlaces ?? 0) > 0
             let matches =
@@ -189,7 +227,7 @@ struct SelectionEditor: View {
                 }
             }
             Toggle("只看有余量", isOn: $available)
-            if model.web != nil, !all.isEmpty {
+            if model.web != nil, !previewOnly, !data["stale"].yes, !all.isEmpty {
                 Button {
                     Task { await counts(all) }
                 } label: {
@@ -205,7 +243,7 @@ struct SelectionEditor: View {
             RecordRows(rows, empty: "未找到相关课程") { row in
                 let index = row["id"].int.flatMap { draft.ids.firstIndex(of: $0) }
                 let label = row["selected"].yes ? "已选" : row.isCoursePack ? "课程包" : index.map { "志愿 \($0 + 1)" } ?? ""
-                if locked || row["selected"].yes || row.isCoursePack || row["id"].int == nil {
+                if readOnly || row["selected"].yes || row.isCoursePack || row["id"].int == nil {
                     SelectionLabel(row: row, picked: label)
                 } else {
                     Button {

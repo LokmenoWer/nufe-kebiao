@@ -132,6 +132,24 @@ final class AppModel {
                     if args.contains("-Dark") { book.preferences.appearance = "深色" }
                     try install(book)
                     #if os(iOS) && targetEnvironment(simulator)
+                    if args.contains("-SelectionOfflineFixture"), Bundle.main.bundleIdentifier == "wiki.nufe.kebiao.qa" {
+                        let origin = try ServiceAddress("http://127.0.0.1:8765")
+                        book.connection = .web(ServiceCredentials(address: origin, cookies: [], csrf: ""))
+                        let turn: JSON = [
+                            "id": 41, "student_id": 5, "name": "体育课只读示例",
+                            "start_at": .number(Date.now.addingTimeInterval(600).timeIntervalSince1970),
+                            "end_at": .number(Date.now.addingTimeInterval(3600).timeIntervalSince1970),
+                        ]
+                        book.keepSelectionPreview(.turns, result: ["turns": [turn]])
+                        book.keepSelectionPreview(
+                            .catalog(5, 41, ""),
+                            result: [
+                                "turn": turn,
+                                "lessons": [["id": 99, "name": "体育专项", "limit_count": 20, "selected_count": 4]],
+                            ])
+                        try install(book)
+                        modal = .selection
+                    }
                     if args.contains("-PublishedFixture"), let source = book.current.term.waiting.first {
                         let local = source.draft(in: book.current.term, on: .now)
                         book.current.additions = [local]
@@ -579,13 +597,21 @@ extension AppModel {
 
     func updateSummaries(background: Bool = false, force: Bool = false) async {
         guard let original = notebook else { return }
-        let requests: [AcademicRequest] = [
+        var requests: [AcademicRequest] = [
             .exams, .grades(force ? original.selectedID : original.primaryID), .notices, .program,
         ]
+        if original.preferences.reminders.watchSelection,
+            force || Date.now.timeIntervalSince(original.selectionCheck?.checked ?? .distantPast) >= 1800
+        {
+            requests.append(.turns)
+        }
         var failures: [String] = []
         for request in requests where original.supports(request) && original.kind.syncs {
             guard !Task.isCancelled, notebook?.id == original.id, !requiresLogin else { return }
-            if background && !original.preferences.reminders.academics && request != .exams { continue }
+            if request == .turns && !prefs.reminders.watchSelection { continue }
+            if background && !original.preferences.reminders.academics && request != .exams && request != .turns {
+                continue
+            }
             let age: TimeInterval = request == .program ? 86_400 : 3_600
             if !force, let key = request.cacheKey, let cached = notebook?.cache[key],
                 cached.canReuse(interval: age)
@@ -698,6 +724,20 @@ extension AppModel {
                         }
                     await announce(title: "学业动态", body: text, target: page)
                 }
+            } else if request.isSelectionList && !value["stale"].yes {
+                book.keepSelectionPreview(request, result: value)
+                var changed = false
+                if request == .turns, book.preferences.reminders.watchSelection,
+                    let check = SelectionCheck(value, at: .now)
+                {
+                    changed = check.changed(from: book.selectionCheck, at: value["server_time"].date ?? .now)
+                    book.selectionCheck = check
+                }
+                book.connection = connection
+                try commit(book, schedule: false)
+                if changed {
+                    await announce(title: "选课批次变化", body: "批次或开放时间有变化，请打开选课批次核对。", target: "selection")
+                }
             } else if book.connection.sessionChanged(connection) {
                 book.connection = connection
                 try commit(book, schedule: false)
@@ -760,6 +800,8 @@ extension AppModel {
             }
             _ = try old.merge(imported, primary: true, now: .now)
             old.connection = connection
+            old.selectionPreview = nil
+            old.selectionCheck = nil
             old.selectedID = old.semesterPinned ? old.primaryID : imported.term.id
             old.id = UUID()
             result = old

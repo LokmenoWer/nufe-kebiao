@@ -45,7 +45,15 @@ extension AcademicRequest {
             return
         case .rooms, .free: lists = ["rooms"]
         case .roomOptions: lists = ["campuses", "units"]
-        case .lessons, .catalog: lists = ["lessons"]
+        case .lessons: lists = ["lessons"]
+        case .catalog(let student, let turn, let scope):
+            if response["turn"] != .null {
+                try require(response["turn"]["id"].int == turn && response["turn"]["student_id"].int == student)
+            }
+            if !scope.isEmpty && !response["active_scope"].text.isEmpty {
+                try require(response["active_scope"].text == scope)
+            }
+            lists = ["lessons"]
         case .teachers: lists = ["teachers"]
         case .classes: lists = ["adminclasses"]
         case .roomTable, .classTable: lists = ["activities"]

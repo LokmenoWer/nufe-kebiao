@@ -3,25 +3,43 @@ import SwiftUI
 struct SelectionView: View {
     @Environment(AppModel.self) private var model
     @State private var updated: [Int: JSON] = [:]
+    @State private var serverOffset: TimeInterval = 0
     var body: some View {
-        AcademicList(request: .turns, onValue: { _ in updated = [:] }) { data in
+        TimelineView(.everyMinute) { clock in
+            turns(at: clock.date.addingTimeInterval(serverOffset))
+        }.navigationTitle("选课批次").compactTitle()
+    }
+
+    private func turns(at now: Date) -> some View {
+        AcademicList(
+            request: .turns,
+            onValue: { result in
+                updated = [:]
+                serverOffset = result["server_time"].date?.timeIntervalSinceNow ?? 0
+            }
+        ) { data in
             let plans = data["plans"].list
             Section("选课批次") {
                 RecordRows(data["turns"].list, empty: "暂无开放批次") { turn in
                     let prior =
                         turn["id"].int.flatMap { updated[$0] } ?? plans.first { $0["turn_id"].int == turn["id"].int }
-                    let ended = (turn["end_at"].date ?? .distantFuture) < (data["server_time"].date ?? .now)
+                    let window = SelectionWindow(turn)
+                    let ended = (window.closes ?? .distantFuture) <= now
                     NavigationLink {
                         if let student = turn["student_id"].int, let id = turn["id"].int {
-                            SelectionEditor(turn: turn, previous: prior, student: student, id: id) { updated[id] = $0 }
+                            SelectionEditor(
+                                turn: turn, previous: prior, student: student, id: id, previewOnly: data["stale"].yes
+                            ) { updated[id] = $0 }
                         }
                     } label: {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(turn["name"].text).font(.headline)
+                            Text(window.name).font(.headline)
+                            Text(window.status(at: now)).font(.caption.bold()).foregroundStyle(
+                                ended ? Color.secondary : Color.inkBlue)
                             Text(turn["start_text"].text.or(turn["start_at"].date.map(Campus.stamp) ?? "开放时间待定"))
                                 .font(.subheadline).foregroundStyle(.secondary)
                             if let end = turn["end_at"].date {
-                                Text(ended ? "已结束" : "截止 " + Campus.stamp(end)).font(.caption).foregroundStyle(.secondary)
+                                Text("截止 " + Campus.stamp(end)).font(.caption).foregroundStyle(.secondary)
                             }
                             if let prior { Label(prior.planStatus, systemImage: "bookmark.fill").font(.footnote) }
                         }.padding(.vertical, 6)
@@ -34,7 +52,7 @@ struct SelectionView: View {
                         ? "学校直连可查看课程与余量。需要选课时请使用学校官方选课系统。" : "提交后的计划由所选南财课表服务执行。请遵守学校选课规定，并到教务系统核实最终结果。",
                     symbol: "info.circle")
             }.listRowBackground(Color.clear)
-        }.navigationTitle("选课批次").compactTitle()
+        }
     }
 }
 

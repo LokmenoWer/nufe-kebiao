@@ -38,7 +38,11 @@ struct AcademicList<Content: View, Controls: View>: View {
                 }
             }
             if let value, displayedRequest == request {
-                if value["stale"].yes {
+                if request.isSelectionList && value["stale"].yes {
+                    let stamp = value["preview_time"].date.map { " · " + Campus.stamp($0) } ?? ""
+                    NoteBox(message: "只读预览" + stamp + "。余量和状态可能已变化，无法在这里提交或替换计划。", color: .orange)
+                        .accessibilityIdentifier("selection.readonly")
+                } else if value["stale"].yes {
                     NoteBox(message: "未能从教务系统更新，当前是服务缓存。请联网后重试。", color: .orange)
                 }
                 content(value)
@@ -89,6 +93,9 @@ struct AcademicList<Content: View, Controls: View>: View {
             value = result
         } catch {
             guard revision == token, !Task.isCancelled else { return }
+            if request.isSelectionList {
+                value = model.notebook?.selectionFallback(for: request)
+            }
             self.error = error.localizedDescription + (value == nil ? "" : " 正在显示上次查询结果。")
         }
     }

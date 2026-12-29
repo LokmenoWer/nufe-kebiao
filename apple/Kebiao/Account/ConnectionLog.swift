@@ -38,6 +38,29 @@ struct ConnectionLog: View {
                 Text("记录本次运行中最近 \(ConnectionHistory.limit) 次课表与学业请求。仅在内存保留时间、功能名和结果，不含账号、地址或查询内容。读本机缓存不计入，更新会话或退出后清空。")
             }
 
+            if let book = model.notebook, book.supports(.turns) {
+                Section {
+                    Toggle(
+                        "保留选课只读预览",
+                        isOn: Binding(
+                            get: { model.prefs.selectionOffline },
+                            set: { enabled in
+                                model.change(
+                                    { value in
+                                        value.preferences.selectionOffline = enabled
+                                        if !enabled { value.selectionPreview = nil }
+                                    }, schedule: false)
+                            })
+                    ).accessibilityIdentifier("selection.keep")
+                    if let count = book.selectionPreview?.count, count > 0 {
+                        Button("清除 \(count) 份预览", role: .destructive) {
+                            model.change({ $0.selectionPreview = nil }, schedule: false)
+                        }.accessibilityIdentifier("selection.erase")
+                    }
+                } footer: {
+                    Text("刷新失败时可查看本机加密保留的批次（7 天）和最近 6 份课程目录（24 小时）。预览只供核对，不保存选课计划和提交参数。关闭会清空预览。")
+                }
+            }
             Section("按完成时间 · 北京时间") {
                 if rows.isEmpty {
                     Text(issuesOnly ? "没有异常记录。" : "还没有连接记录。").foregroundStyle(.secondary)

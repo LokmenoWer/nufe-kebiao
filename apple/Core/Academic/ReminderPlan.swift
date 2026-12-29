@@ -9,6 +9,11 @@ struct Reminders: Codable, Equatable, Sendable {
     var evening = true
     var changes = false
     var academics = false
+    var selectionAlerts: Bool? = nil
+    var watchSelection: Bool {
+        get { selectionAlerts == true }
+        set { selectionAlerts = newValue }
+    }
     var privateText = false
 }
 
