@@ -7,6 +7,7 @@ struct MergeOptions: Equatable, Sendable {
     var notes = true
     var favorites = true
     var missingTerms = false
+    var display: PersonalArchive.Display?
     var target: [Int: Int] = [:]
 }
 
@@ -17,11 +18,12 @@ struct MergeReport: Equatable, Sendable {
     var annotations = 0
     var favorites = 0
     var terms = 0
+    var previousDisplay: PersonalArchive.Display?
     var skipped = 0
     var unlinked = 0
     var unresolved: [Int] = []
     var mapping: [Int: Int] = [:]
-    var count: Int { assignments + exams + additions + annotations + favorites + terms }
+    var count: Int { assignments + exams + additions + annotations + favorites + terms + (previousDisplay == nil ? 0 : 1) }
 }
 
 extension Notebook {
@@ -136,6 +138,11 @@ extension Notebook {
                 next.favorites[key] = name
                 report.favorites += 1
             }
+        }
+        if let display = options.display {
+            let original = PersonalArchive.Display(preferences)
+            display.apply(to: &next.preferences)
+            if original != PersonalArchive.Display(next.preferences) { report.previousDisplay = original }
         }
         return (next, report)
     }

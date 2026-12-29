@@ -11,30 +11,62 @@ struct NoticesView: View {
     private func read(_ row: JSON) -> Bool { model.notebook?.isRead(row) ?? row["read"].yes }
     @State private var query = ""
     @State private var unread = false
+    @State private var scope = NoticeScope.all
+    @State private var reading: Selection?
+
+    private struct Selection: Identifiable {
+        let id = UUID()
+        let row: JSON
+    }
 
     var body: some View {
         AcademicList(request: .notices) { data in
             let notices = data["notices"].list
-            let items = notices.filter { (!unread || !read($0)) && $0.contains(query, keys: ["title", "content"]) }
-            Toggle("只看未读（\(notices.filter { !read($0) }.count)）", isOn: $unread)
+            let scopeItems = notices.filter {
+                scope.includes($0) && $0.contains(query, keys: ["title", "content", "send_time"])
+            }
+            let items = scopeItems.filter { !unread || !read($0) }
+            Section {
+                Picker("通知范围", selection: $scope) {
+                    ForEach(NoticeScope.allCases) { option in
+                        Text(option.rawValue + "（\(notices.filter(option.includes).count)）").tag(option)
+                    }
+                }.accessibilityIdentifier("notice.scope")
+                Toggle("只看未读（\(scopeItems.filter { !read($0) }.count)）", isOn: $unread)
+                    .accessibilityIdentifier("notice.unread")
+            }
             Section {
                 RecordRows(items, empty: unread ? "没有匹配的未读通知" : "暂无相关通知") { row in
-                    NavigationLink {
-                        NoticeReader(row: row)
+                    Button {
+                        reading = Selection(row: row)
                     } label: {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Circle().fill(read(row) ? Color.clear : Color.brand).frame(width: 8, height: 8)
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(row["title"].text.or("系统通知")).font(.headline)
                                 Text(row["content"].text).font(.subheadline).lineLimit(2)
-                                Text(row["send_time"].text).font(.caption).foregroundStyle(.secondary)
+                                Text(
+                                    [
+                                        row["force_confirm"].yes ? "需确认" : "",
+                                        row["archived"].yes ? "已归档" : "",
+                                        row["kind"].text == "notification" ? "系统提醒" : "",
+                                        row["send_time"].text,
+                                    ].joinedNonempty(" · ")
+                                )
+                                .font(.caption).foregroundStyle(row["force_confirm"].yes ? Color.orange : Color.secondary)
                             }
-                        }.padding(.vertical, 6)
-                    }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                        }.padding(.vertical, 6).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                        .accessibilityIdentifier("notice.row")
+                        .accessibilityValue(read(row) ? "已读" : "未读")
                 }
             }
-        }
-        .navigationTitle("教务通知").compactTitle().searchable(text: $query, prompt: "标题或正文")
+        }.navigationTitle("教务通知").compactTitle().searchable(text: $query, prompt: "标题、正文或日期")
+            .sheet(item: $reading) { selection in
+                NavigationStack { NoticeReader(row: selection.row).toolbar { CloseSheet() } }.modalSize()
+            }
     }
 }
 
@@ -54,11 +86,18 @@ private struct NoticeReader: View {
                 Divider()
                 Text(row["content"].text.or("此通知没有文字正文，请在教务系统查看。"))
                     .lineSpacing(6).textSelection(.enabled)
+                if let url = SchoolNotice.original(row), !model.demo {
+                    Link("在学校教务系统查看原文", destination: url)
+                        .accessibilityIdentifier("notice.original")
+                } else if (row["force_confirm"].yes || row["content"].text.isEmpty) && !model.demo {
+                    Link("前往学校教务系统", destination: School.sso)
+                }
                 if row["force_confirm"].yes {
                     NoteBox(message: "这条通知需要确认，请到教务系统完成。", symbol: "exclamationmark.circle", color: .orange)
                 } else if row["read"].yes || sent {
                     Label("已读", systemImage: "checkmark.circle").foregroundStyle(.secondary)
-                } else if (model.web != nil || model.school != nil), row["kind"].text == "notice", row["id"].int != nil {
+                } else if (model.web != nil || model.school != nil), row["kind"].text == "notice", (row["id"].int ?? 0) > 0
+                {
                     Button("在教务系统标为已读", systemImage: "checkmark.circle") {
                         Task { await mark() }
                     }.disabled(sending)
@@ -68,13 +107,14 @@ private struct NoticeReader: View {
                         model.change({ $0.markNotice(row, onServer: false) }, schedule: false)
                     }
                 }
-                Button("添加到待办", systemImage: "checklist") { makeTask = true }
+                Button("添加到待办", systemImage: "checklist") { makeTask = true }.accessibilityIdentifier("notice.task")
                 if !error.isEmpty { Text(error).foregroundStyle(.orange) }
             }.frame(maxWidth: 700, alignment: .leading).padding(22)
         }.navigationTitle("通知详情").compactTitle()
             .sheet(isPresented: $makeTask) {
                 NavigationStack {
-                    TaskEditor(value: nil, suggestedTitle: row["title"].text, suggestedNote: row["content"].text)
+                    TaskEditor(
+                        value: nil, suggestedTitle: row["title"].text.or("查看教务通知"), suggestedNote: row["content"].text)
                 }
                 .modalSize()
             }

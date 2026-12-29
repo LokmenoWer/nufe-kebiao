@@ -446,6 +446,33 @@ final class KebiaoUITests: XCTestCase {
         XCTAssertTrue(app.buttons["schedule.date"].label.contains("第 8 周"))
     }
 
+    func testNoticeUnreadAndTaskFromDetail() throws {
+        launch(["-OfflinePreview", "-Study"])
+        studyItem("教务通知")
+        let unread = app.switches["notice.unread"].firstMatch
+        XCTAssertTrue(unread.waitForExistence(timeout: 6))
+        unread.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        let row = app.buttons["notice.row"].firstMatch
+        open(row)
+        open(app.buttons["在本机标为已读"].firstMatch)
+        XCTAssertTrue(app.buttons["在本机标为未读"].firstMatch.waitForExistence(timeout: 6))
+        evidence("notice-detail")
+        open(app.buttons["notice.task"].firstMatch)
+        let title = app.textFields["task.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 6))
+        XCTAssertEqual(title.value as? String, "关于本学期考试安排的通知")
+        open(app.buttons["保存"])
+        XCTAssertTrue(title.waitForNonExistence(timeout: 6))
+        open(app.buttons["完成"].firstMatch)
+        XCTAssertTrue(textContaining("没有匹配的未读通知").waitForExistence(timeout: 6))
+        unread.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 6))
+        XCTAssertEqual(row.value as? String, "已读")
+        open(app.navigationBars.buttons.firstMatch)
+        studyItem("待办事项")
+        XCTAssertTrue(textContaining("关于本学期考试安排的通知").waitForExistence(timeout: 6))
+    }
+
     func testCombinedTaskScope() throws {
         launch(["-OfflinePreview", "-Study"])
         studyItem("待办事项")
@@ -513,6 +540,15 @@ final class KebiaoUITests: XCTestCase {
         open(app.buttons["backup.preview"])
         XCTAssertTrue(app.buttons["backup.apply"].waitForExistence(timeout: 6))
         XCTAssertTrue(textContaining("手动考试").exists)
+        let display = app.switches["backup.display"].firstMatch
+        XCTAssertTrue(display.waitForExistence(timeout: 5))
+        XCTAssertEqual(display.value as? String, "0")
+        if !display.isHittable { app.swipeUp() }
+        display.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        XCTAssertTrue(
+            textContaining("默认日课表").waitForExistence(timeout: 5)
+                || app.descendants(matching: .any).matching(NSPredicate(format: "value CONTAINS '默认日课表'")).firstMatch.exists
+        )
         evidence("backup-preview")
         open(app.buttons["取消"])
         app.terminate()

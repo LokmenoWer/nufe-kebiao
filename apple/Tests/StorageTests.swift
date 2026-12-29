@@ -121,6 +121,10 @@ private func archiveExample() -> Notebook {
     book.preferences.appearance = "深色"
     book.preferences.weekFirst = true
     book.preferences.widgetExamSeats = true
+    book.preferences.widgetTeachers = true
+    book.preferences.widgetTasks = true
+    book.preferences.widgetDisplay = WidgetDisplay(
+        scale: .duration, day: .tomorrow, list: true, finished: .hidden, week: .following, weekends: true)
     book.preferences.reminders.classes = true
     book.preferences.redactScores = false
     book.favorites = [101: "教学楼 101"]
@@ -131,6 +135,26 @@ private func archiveExample() -> Notebook {
     #expect(result.favorites == book.favorites)
     #expect(result.preferences.redactScores && !result.preferences.widget && !result.preferences.widgetExamSeats)
     #expect(!result.preferences.reminders.classes && !result.hasSystemSync)
+    #expect(!result.preferences.widgetTeachers && !result.preferences.widgetTasks)
+    #expect(result.preferences.widgetDisplay == book.preferences.widgetDisplay)
+    var current = result
+    current.preferences = Preferences()
+    current.preferences.widget = false
+    let unchanged = current.merging(result, options: MergeOptions())
+    #expect(unchanged.0.preferences == current.preferences && unchanged.1.previousDisplay == nil)
+    let settings = try #require(PersonalArchive.preview(backup, password: password).display)
+    let merged = current.merging(result, options: MergeOptions(display: settings))
+    #expect(merged.1.previousDisplay != nil)
+    #expect(merged.1.count == unchanged.1.count + 1)
+    #expect(merged.0.preferences == result.preferences)
+    #expect(merged.0.merging(result, options: MergeOptions(display: settings)).1.previousDisplay == nil)
+    let old = try JSONDecoder().decode(
+        PersonalArchive.Display.self,
+        from: Data(
+            #"{"appearance":"浅色","weekFirst":true,"showTeachers":false,"hideWeekend":true}"#.utf8))
+    var local = merged.0.preferences
+    old.apply(to: &local)
+    #expect(local.widgetDisplay == settings.widgets && local.appearance == "浅色" && !local.widget)
 }
 
 @Test func ambiguousArchivesDoNotDuplicatePrivateCoursesOrResurrectRecentlyDeletedTasks() {

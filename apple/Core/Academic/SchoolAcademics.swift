@@ -86,19 +86,7 @@ extension SchoolClient {
         case .notices:
             let data = try await json("/student/my-notification/get-notices")
             let alerts = try await json("/student/ws/notification/get-alert-notifications")
-            guard data["notices"].isArray && alerts["alertNotifications"].isArray else {
-                throw CampusError.invalid("未找到通知列表。")
-            }
-            let notices = (data["notices"].list + alerts["alertNotifications"].list).map { row -> JSON in
-                [
-                    "id": row["id"], "title": .string(row.pick("title", "item")),
-                    "content": .string(row["content"].text.plainHTML),
-                    "send_time": .string(row.pick("sendDateTime", "createDateTime")), "read": row["read"],
-                    "force_confirm": .bool(row["forceConfirm"].yes), "archived": .bool(row["archived"].yes),
-                    "kind": row["item"] == .null ? "notice" : "notification",
-                ]
-            }
-            return ["notices": .array(notices)]
+            return try SchoolNotice.combine(data, alerts)
         case .program:
             return try AcademicParser.program(await html("/student/for-std/program-completion-preview"))
         case .roomOptions:

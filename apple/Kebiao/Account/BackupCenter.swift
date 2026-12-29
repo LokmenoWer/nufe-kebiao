@@ -40,7 +40,7 @@ struct BackupCenter: View {
             } header: {
                 Text("导出到文件")
             } footer: {
-                Text("备份包含本机已有学期的课表、颜色、备注、考试、待办、收藏教室和常用显示偏好。不会导出登录凭证、账号资料、成绩、系统清单关联、最近删除或学业缓存。请单独保管密码，遗失后无法找回。")
+                Text("备份包含本机已有学期的课表、颜色、备注、考试、待办、收藏教室、显示偏好和小组件排版。不会导出登录凭证、账号资料、成绩、系统清单关联、最近删除或学业缓存。请单独保管密码，遗失后无法找回。")
             }
 
             Section {
@@ -56,7 +56,7 @@ struct BackupCenter: View {
                 Text("合并到当前课表")
             } footer: {
                 Text(
-                    "可分别合并自建课程、备注、配色、待办、手动考试和收藏教室。确认前会列出新增和跳过的数量。本机课表还能导入缺少的学期。恢复的待办默认关闭提醒。若需整份离线恢复，请先导出当前备份，再从欢迎页选择「导入文件」。"
+                    "可分别合并自建课程、备注、配色、待办、手动考试和收藏教室。默认保留本机外观和排版，也可在预览中选择替换。本机课表还能导入缺少的学期。恢复的待办默认关闭提醒。若需整份离线恢复，请先导出当前备份，再从欢迎页选择「导入文件」。"
                 )
             }
             if busy { ProgressView("正在处理备份…") }
@@ -135,11 +135,11 @@ struct BackupCenter: View {
         defer { busy = false }
         do {
             let source = try await Task.detached(priority: .userInitiated) {
-                try PersonalArchive.open(selectedFile, password: key)
+                try PersonalArchive.preview(selectedFile, password: key)
             }.value
             guard model.notebook?.id == id else { return }
             unlock = ""
-            preview = RestorePreview(archive: source, owner: id)
+            preview = RestorePreview(archive: source.book, display: source.display, owner: id)
         } catch { issue = error.localizedDescription }
     }
 }
@@ -147,5 +147,6 @@ struct BackupCenter: View {
 struct RestorePreview: Identifiable {
     let id = UUID()
     let archive: Notebook
+    let display: PersonalArchive.Display?
     let owner: UUID
 }

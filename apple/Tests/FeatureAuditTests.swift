@@ -216,3 +216,36 @@ import Testing
     #expect(MenuDay(book, selection: exam.start, now: monday).exams == [exam])
     #expect(MenuDay(book, selection: exam.start, now: exam.end).exams.first?.name == book.exams.last?.name)
 }
+
+@Test func noticeOriginSeparatesMissingFieldsAndPreservesSchoolOnlyLinks() throws {
+    let primary: JSON = [
+        "id": 9, "title": "通知", "item": "补充", "content": "<p>考试安排</p>", "archived": true, "read": true,
+    ]
+    let alert: JSON = [
+        "id": 9, "title": "提醒", "infoUrl": "/student/for-std/grade/sheet?a=2&b=3", "content": "消息",
+    ]
+    let result = try SchoolNotice.combine(["notices": [primary]], ["alertNotifications": [alert]])
+    let rows = result["notices"].list
+    #expect(result["unread"].int == 1)
+    #expect(rows[0]["kind"].text == "notice" && rows[0]["title"].text == "通知")
+    #expect(rows[1]["kind"].text == "notification" && rows[1]["title"].text == "提醒")
+    #expect(NoticeScope.alerts.includes(rows[1]) && NoticeScope.archived.includes(rows[0]))
+    #expect(!NoticeScope.confirmation.includes(rows[1]))
+    #expect(
+        SchoolNotice.original(rows[1])?.absoluteString == "https://jwxt.nufe.edu.cn/student/for-std/grade/sheet?a=2&b=3")
+    for invalid in [
+        "//other.example/student/test", "http://jwxt.nufe.edu.cn/student/a", "https://other.example/student/a",
+        "/student/login", "",
+    ] {
+        #expect(SchoolNotice.original(["info_url": .string(invalid)]) == nil)
+    }
+    #expect(throws: CampusError.self) {
+        try SchoolNotice.combine(["notices": [primary]], ["alertNotifications": [.null]])
+    }
+    let noID: JSON = ["title": "图书馆", "send_time": "2026-09-05", "kind": "notification"]
+    var book = Sample.notebook(now: monday)
+    book.markNotice(noID, onServer: false)
+    #expect(book.isRead(noID))
+    book.markNotice(noID, onServer: false)
+    #expect(!book.isRead(noID))
+}

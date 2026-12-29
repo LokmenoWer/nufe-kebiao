@@ -19,11 +19,29 @@ enum PersonalArchive {
     }
 
     /// 不携带系统授权、登录信息或展示私人信息的开关。
-    private struct Display: Codable {
+    struct Display: Codable, Equatable, Sendable {
         var appearance: String
         var weekFirst: Bool
         var showTeachers: Bool
         var hideWeekend: Bool
+        var widgets: WidgetDisplay?
+
+        init(_ preferences: Preferences) {
+            appearance = preferences.appearance
+            weekFirst = preferences.weekFirst
+            showTeachers = preferences.showTeachers
+            hideWeekend = preferences.hideWeekend
+            widgets = preferences.widgetDisplay
+        }
+
+        func apply(to preferences: inout Preferences) {
+            if ["系统", "浅色", "深色"].contains(appearance) { preferences.appearance = appearance }
+            preferences.weekFirst = weekFirst
+            preferences.showTeachers = showTeachers
+            preferences.hideWeekend = hideWeekend
+            // 旧备份没有小组件排版，不清掉本机现有的排版。此处绝不恢复共享开关。
+            if let widgets { preferences.widgetDisplay = widgets }
+        }
     }
 
     private struct Envelope: Codable {
@@ -52,9 +70,7 @@ enum PersonalArchive {
 
     static func create(_ book: Notebook, password: String) throws -> Data {
         try book.validateImportedArchive()
-        let p = book.preferences
-        let display = Display(
-            appearance: p.appearance, weekFirst: p.weekFirst, showTeachers: p.showTeachers, hideWeekend: p.hideWeekend)
+        let display = Display(book.preferences)
         let terms = book.books.values.map {
             TermBook(term: $0.term, additions: $0.additions, notes: $0.notes, colors: $0.colors)
         }
@@ -73,6 +89,10 @@ enum PersonalArchive {
     }
 
     static func open(_ data: Data, password: String) throws -> Notebook {
+        try preview(data, password: password).book
+    }
+
+    static func preview(_ data: Data, password: String) throws -> (book: Notebook, display: Display?) {
         guard data.count <= maxBytes, let file = try? JSONDecoder().decode(Envelope.self, from: data),
             file.format == marker, file.salt.count == 16,
             let box = try? AES.GCM.SealedBox(combined: file.sealed)
@@ -101,16 +121,11 @@ enum PersonalArchive {
         }
         book.exams = payload.exams
         book.favorites = payload.favorites ?? [:]
-        if let display = payload.display {
-            if ["系统", "浅色", "深色"].contains(display.appearance) { book.preferences.appearance = display.appearance }
-            book.preferences.weekFirst = display.weekFirst
-            book.preferences.showTeachers = display.showTeachers
-            book.preferences.hideWeekend = display.hideWeekend
-        }
+        payload.display?.apply(to: &book.preferences)
         // 离线恢复不会默认将私人数据发布到系统表面。
         book.preferences.widget = false
         try book.validateImportedArchive()
-        return book
+        return (book, payload.display)
     }
 }
 

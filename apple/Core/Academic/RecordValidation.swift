@@ -60,8 +60,14 @@ extension AcademicRequest {
 extension Notebook {
     /// 未读提醒中的平台消息不一定支持回写，单独记录已在本机查看的项。
     static func noticeKey(_ row: JSON) -> String? {
-        guard !row["id"].text.isEmpty, !row["force_confirm"].yes else { return nil }
-        return [row["kind"].text, row["id"].text, row["send_time"].text].joined(separator: "|")
+        guard !row["force_confirm"].yes else { return nil }
+        var parts = [row["kind"].text, row["id"].text, row["send_time"].text]
+        if row["id"].text.isEmpty {
+            guard !row["title"].text.isEmpty || !row["content"].text.isEmpty else { return nil }
+            parts.append(row["title"].text)
+            parts.append(row["content"].text)
+        }
+        return parts.joined(separator: "|")
     }
 
     func isRead(_ row: JSON) -> Bool {
