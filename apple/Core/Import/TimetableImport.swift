@@ -79,10 +79,22 @@ enum TimetableImport {
             } else {
                 return nil
             }
+            let indices = row["weekIndexes"].list
+            let supplied = indices.compactMap(\.int)
+            var knownWeeks: [Int]?
+            if indices.isEmpty {
+                knownWeeks = try? weeks(row["weeksStr"].text)
+            } else if indices.count == supplied.count && supplied.allSatisfy({ (1...60).contains($0) }) {
+                knownWeeks = Set(supplied).sorted()
+            }
+            let location = [row["campus"].text, row.pick("room", "building")].joinedNonempty(" ")
             let value = UnscheduledCourse(
                 name: row["courseName"].text, code: row["lessonCode"].text,
                 teachers: instructors(row["teachers"]), lessonID: row["lessonId"].int ?? row["lesson_id"].int,
-                reason: reason)
+                reason: reason, weekday: row["weekday"].int.flatMap { (1...7).contains($0) ? $0 : nil },
+                weeks: knownWeeks, startUnit: row["startUnit"].int, endUnit: row["endUnit"].int,
+                startMinute: Campus.minute(row["startTime"].text), endMinute: Campus.minute(row["endTime"].text),
+                location: location.isEmpty ? nil : location)
             return seen.insert(value).inserted ? value : nil
         }
         return result.isEmpty ? nil : result

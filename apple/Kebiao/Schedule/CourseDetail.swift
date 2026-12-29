@@ -17,6 +17,8 @@ struct CourseDetail: View {
     @State private var problem = ""
     @State private var confirm = false
     @State private var removingOne = false
+    @State private var owner: UUID?
+    @State private var confirmingSchedule = false
     @Environment(\.scenePhase) private var phase
     @State private var changingActivity = false
     @State private var active = false
@@ -49,7 +51,9 @@ struct CourseDetail: View {
                 if let id = c.lessonID, model.web != nil || model.school != nil {
                     NavigationLink("查看同班同学") { ClassmatesView(semester: agenda.term.id, lesson: id) }
                 }
-                let conflicts = agenda.conflicts(with: meeting)
+                let conflicts =
+                    c.coveredWeeks(in: agenda.term).contains(agenda.term.week(meeting.day))
+                    ? [] : agenda.conflicts(with: meeting)
                 if let a = meeting.start, let b = meeting.end {
                     let exams = (model.notebook?.exams ?? []).filter { $0.start < b && a < $0.end }
                     if !exams.isEmpty {
@@ -61,6 +65,9 @@ struct CourseDetail: View {
                         message: "时间冲突 · " + conflicts.map(\.course.name).joinedNonempty("、"),
                         symbol: "exclamationmark.triangle", color: .orange)
                 }
+            }
+            if let source = c.waitingSource {
+                publishedSection(source)
             }
             Section("个人记录") {
                 TextField("添加课程备注", text: $note, axis: .vertical).lineLimit(2...5)
@@ -153,6 +160,7 @@ struct CourseDetail: View {
         }
         .onAppear {
             if !beganEditing {
+                owner = model.notebook?.id
                 original = model.notebook?.books[agenda.term.id]?.notes[c.identity] ?? ""
                 note = original
                 beganEditing = true
@@ -208,13 +216,65 @@ struct CourseDetail: View {
         }
     }
 
+    private func publishedSection(_ source: UnscheduledCourse) -> some View {
+        let rows = source.published(in: agenda.term)
+        let covered = c.coveredWeeks(in: agenda.term)
+        return Section {
+            LabeledContent(source.name, value: source.code.or(source.reason))
+            if rows.isEmpty {
+                Text("这是按待定课程补排的本机安排，暂未匹配到同一教学班的正式课次。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else {
+                ForEach(rows) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text([item.name, item.code].joinedNonempty()).font(.headline)
+                        Text(
+                            [
+                                "周" + Campus.weekdays[item.weekday - 1], item.clock.or(item.units),
+                                "第 \(Course.weekText(item.weeks)) 周", item.location,
+                            ].joinedNonempty()
+                        )
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                if !covered.isEmpty {
+                    Text("第 \(Course.weekText(Array(covered))) 周与本机补排完全重合，已只显示正式课次。")
+                        .foregroundStyle(.secondary).font(.footnote)
+                }
+                Button("改用教务排课", systemImage: "checkmark.circle") {
+                    confirmingSchedule = true
+                }.accessibilityIdentifier("pending.adopt")
+                    .alert("将这条补排合入教务课程？", isPresented: $confirmingSchedule) {
+                        Button("取消", role: .cancel) {}
+                        Button("合并并移除补排", role: .destructive) {
+                            guard saveNote(), let book = model.notebook, book.id == owner,
+                                book.selectedID == agenda.term.id, book.current.additions.contains(c),
+                                source.published(in: book.current.term) == rows
+                            else {
+                                if problem.isEmpty { problem = "排课已变化，请返回学期总览重新核对。" }
+                                return
+                            }
+                            if model.change({ $0.adoptPublished(c, term: agenda.term.id, expected: rows) }) {
+                                model.modal = nil
+                                dismiss()
+                            }
+                        }
+                    } message: {
+                        Text("将合并课程备注并转移关联待办。已有教务配色优先。本条补排的全部 \(c.weeks.count) 次安排（含未重合周次）都会移除。教务数据不变。")
+                    }
+            }
+        } header: {
+            Text(rows.isEmpty ? "本机补排" : "教务已排课，请核对")
+        }
+    }
+
     private func detail(_ title: String, _ value: String) -> some View {
         LabeledContent(title) { Text(value).textSelection(.enabled) }
     }
 
     @discardableResult private func saveNote() -> Bool {
         let id = agenda.term.id
-        guard beganEditing, note.trimmed != original, let entry = model.notebook?.books[id],
+        guard beganEditing, model.notebook?.id == owner, note.trimmed != original, let entry = model.notebook?.books[id],
             !c.custom || entry.additions.contains(where: { $0.id == c.id })
         else { return true }
         if (entry.notes[c.identity] ?? "") != original {

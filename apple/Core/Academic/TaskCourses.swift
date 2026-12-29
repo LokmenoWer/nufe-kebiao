@@ -40,6 +40,26 @@ extension Notebook {
         return true
     }
 
+    /// 仅在用户确认后移除补排，迁移个人数据；已有教务配色和备注优先。
+    @discardableResult
+    mutating func adoptPublished(_ local: Course, term: Int, expected: [Course]) -> Bool {
+        guard selectedID == term, local.custom, current.additions.contains(local),
+            let source = local.waitingSource, let official = expected.first,
+            source.published(in: current.term) == expected
+        else { return false }
+        let old = local.identity
+        let new = official.identity
+        if let original = current.notes[old], !original.isEmpty {
+            let existing = current.notes[new] ?? ""
+            if existing != original { current.notes[new] = [existing, original].joinedNonempty("\n") }
+        }
+        if current.colors[new] == nil { current.colors[new] = current.colors[old] ?? local.tint }
+        let target = TaskCourse(official, term: term)
+        updateLinks { $0.term == term && $0.identity == old ? target : $0 }
+        removeCustomCourse(local)
+        return true
+    }
+
     mutating func unlinkTasks(from term: Int) {
         updateLinks { $0.term == term ? nil : $0 }
     }
@@ -56,8 +76,16 @@ extension Notebook {
     }
 
     func nextMeeting(for course: TaskCourse, at now: Date) -> Meeting? {
-        books[course.term]?.agenda.meetings.first {
-            $0.course.identity == course.identity && ($0.start ?? $0.day) > now
+        guard let entry = books[course.term] else { return nil }
+        let local = entry.additions.first { $0.identity == course.identity }
+        let published = local?.waitingSource?.published(in: entry.term).first
+        let covered = local?.coveredWeeks(in: entry.term) ?? []
+        return entry.agenda.meetings.first { row in
+            guard (row.start ?? row.day) > now else { return false }
+            if row.course.identity == course.identity { return true }
+            guard let local, row.course.identity == published?.identity else { return false }
+            return row.course.weekday == local.weekday && row.course.startMinute == local.startMinute
+                && row.course.endMinute == local.endMinute && covered.contains(entry.term.week(row.day))
         }
     }
 }

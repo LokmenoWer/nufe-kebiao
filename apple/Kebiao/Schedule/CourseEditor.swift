@@ -20,12 +20,27 @@ struct CourseEditor: View {
     @State private var conflict = ""
     @State private var pending: Course?
     @State private var initialized = false
+    @State private var owner: UUID?
+    @State private var verified = false
+    @State private var problem = ""
+    private var origin: UnscheduledCourse? { value?.waitingSource ?? suggestion?.waitingSource }
+    private var needsCheck: Bool { value == nil && origin != nil && !verified }
 
     // 移动教务的作息只用于新建时预填，手动修改后以用户输入的时间为准。
     private static let periods = MobileRecords.periods
 
     var body: some View {
         Form {
+            if let origin {
+                Section("补排来源") {
+                    LabeledContent(origin.name, value: origin.reason)
+                    if !origin.details.isEmpty {
+                        Text(origin.details).foregroundStyle(.secondary).font(.callout)
+                    }
+                    Text("缺失的日期、周次或时间已按所选日期和参考作息预填，请按实际安排修改。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
             Section("课程") {
                 TextField("课程名称", text: $name).autocorrectionDisabled()
                     .submitLabel(.next).onSubmit { editingRoom = true }
@@ -91,19 +106,43 @@ struct CourseEditor: View {
             } footer: {
                 Text("自建课程保留在本机，不会改动教务系统。")
             }
+            if value == nil && origin != nil {
+                Section {
+                    Toggle("已核对补排日期、周次和时间", isOn: $verified)
+                        .accessibilityIdentifier("course.verify")
+                } footer: {
+                    if let first = weeks.min(), let last = weeks.max() {
+                        let a = Campus.ymd(Campus.adding(day - 1, to: agenda.term.monday(first)))
+                        let b = Campus.ymd(Campus.adding(day - 1, to: agenda.term.monday(last)))
+                        Text(
+                            [
+                                first == last ? a : "\(a) 至 \(b)",
+                                Campus.clock(Campus.minute(start)) + "–" + Campus.clock(Campus.minute(end)),
+                                "共 \(weeks.count) 次",
+                            ].joinedNonempty())
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
-        .navigationTitle(value == nil ? "添加课程" : "编辑课程").compactTitle()
+        .navigationTitle(value == nil ? (origin == nil ? "添加课程" : "本机补排") : "编辑课程").compactTitle()
+        .alert("未能保存课程", isPresented: Binding(get: { !problem.isEmpty }, set: { if !$0 { problem = "" } })) {
+            Button("好") { problem = "" }
+        } message: {
+            Text(problem)
+        }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
             ToolbarItem(placement: .confirmationAction) {
                 Button("保存") { submit() }.accessibilityIdentifier("course.save")
-                    .disabled(name.trimmed.isEmpty || weeks.isEmpty || Campus.minute(start) >= Campus.minute(end))
+                    .disabled(
+                        needsCheck || name.trimmed.isEmpty || weeks.isEmpty || Campus.minute(start) >= Campus.minute(end))
             }
         }
         .onAppear {
             guard !initialized else { return }
             initialized = true
+            owner = model.notebook?.id
             let value = value ?? suggestion
             day = value?.weekday ?? Campus.weekday(model.selectedDay)
             name = value?.name ?? ""
@@ -137,12 +176,15 @@ struct CourseEditor: View {
     }
 
     private func submit() {
+        guard !needsCheck else { return }
         let course = Course(
             id: value?.id ?? UUID(), name: name.trimmed, teachers: teacher.trimmed, room: room.trimmed,
             weekday: day, weeks: weeks.sorted(), startUnit: units.lowerBound, endUnit: units.upperBound,
             startMinute: Campus.minute(start), endMinute: Campus.minute(end), code: value?.code ?? suggestion?.code ?? "",
-            credits: value?.credits ?? suggestion?.credits ?? "", remark: remark.trimmed, custom: true)
-        let conflicts = weeks.flatMap { week in
+            credits: value?.credits ?? suggestion?.credits ?? "", remark: remark.trimmed, custom: true, tint: value?.tint,
+            waitingSource: origin)
+        let covered = course.coveredWeeks(in: agenda.term)
+        let conflicts = weeks.subtracting(covered).flatMap { week in
             let date = Campus.adding(day - 1, to: agenda.term.monday(week))
             return agenda.conflicts(with: Meeting(course: course, day: date, color: 0))
         }
@@ -156,6 +198,26 @@ struct CourseEditor: View {
     }
 
     private func save(_ course: Course) {
+        guard let book = model.notebook, book.id == owner, book.selectedID == agenda.term.id,
+            book.current.term.firstMonday == agenda.term.firstMonday, book.current.term.weeks == agenda.term.weeks,
+            value.map({ book.current.additions.contains($0) }) ?? true
+        else {
+            problem = "本机课程或学期已经变化，请返回课表重新核对。"
+            return
+        }
+        if let origin {
+            let duplicate = book.current.additions.contains { other in
+                guard other.id != course.id, let source = other.waitingSource,
+                    origin == source || origin.matches(source)
+                else { return false }
+                return other.weekday == course.weekday && other.startMinute == course.startMinute
+                    && !Set(other.weeks).isDisjoint(with: course.weeks)
+            }
+            if duplicate || (value == nil && !course.coveredWeeks(in: book.current.term).isEmpty) {
+                problem = "已有相同时间的补排或教务课次，请移除重复周次，或从学期总览编辑已有补排。"
+                return
+            }
+        }
         if model.change({ book in
             book.current.additions.removeAll { $0.id == course.id }
             book.current.additions.append(course)

@@ -55,25 +55,39 @@ struct CourseSearch: View {
     let agenda: Agenda
     @State private var text = ""
     @State private var upcomingOnly = false
+    @State private var waitingAction: WaitingAction?
     var body: some View {
+        TimelineView(.everyMinute) { clock in
+            matches(at: clock.date)
+        }
+        .searchable(text: $text, prompt: "课程、教师、教室、日期或备注")
+        .modifier(SheetTitle(title: "查找课程"))
+        .sheet(item: $waitingAction) { WaitingSheet(action: $0, agenda: agenda) }
+    }
+
+    private func matches(at now: Date) -> some View {
         let results = agenda.meetings.filter { item in
-            if upcomingOnly && item.phase(at: .now) == .finished { return false }
+            if upcomingOnly && item.phase(at: now) == .finished { return false }
             let c = item.course
             let notes = model.notebook?.current.notes[c.identity] ?? ""
             return text.trimmed.isEmpty
-                || [c.name, c.teachers, c.location, c.code, notes, c.remark].joinedNonempty()
+                || [
+                    c.name, c.teachers, c.location, c.code, notes, c.remark, Campus.ymd(item.day),
+                    Campus.weekdayText(item.day), agenda.term.label(for: item.day), c.clock, c.units,
+                ].joinedNonempty()
                     .localizedCaseInsensitiveContains(text.trimmed)
         }
-        let waiting = agenda.term.waiting.filter { row in
+        let mobile = model.cached(.courses(agenda.term.id))?.value["courses"].list ?? []
+        let waiting = agenda.term.pendingCourses(mobile: mobile).filter { row in
             !upcomingOnly
                 && (text.trimmed.isEmpty
-                    || [row.name, row.code, row.teachers].joinedNonempty().localizedCaseInsensitiveContains(text.trimmed))
+                    || [row.name, row.details, row.reason].joinedNonempty().localizedCaseInsensitiveContains(text.trimmed))
         }
         let byDay = Dictionary(grouping: results, by: \.day)
-        List {
+        return List {
             Toggle("只看未结束的课程", isOn: $upcomingOnly)
             if results.isEmpty && waiting.isEmpty { ContentUnavailableView.search(text: text) }
-            WaitingList(rows: waiting)
+            WaitingList(rows: waiting, agenda: agenda, action: $waitingAction)
             ForEach(byDay.keys.sorted(), id: \.self) { day in
                 Section([Campus.short(day), Campus.weekdayText(day), agenda.term.label(for: day)].joinedNonempty()) {
                     ForEach(byDay[day] ?? []) { item in
@@ -93,8 +107,6 @@ struct CourseSearch: View {
                 }
             }
         }
-        .searchable(text: $text, prompt: "课程、教师、教室或备注")
-        .modifier(SheetTitle(title: "查找课程"))
     }
 }
 
@@ -117,6 +129,7 @@ struct SemesterView: View {
     @State private var loaded: AcademicRequest?
     @State private var data: JSON?
     @State private var adding: ToDo?
+    @State private var waitingAction: WaitingAction?
     private var request: AcademicRequest {
         switch page {
         case 0: .courses(book.selectedID)
@@ -128,7 +141,6 @@ struct SemesterView: View {
     private var mobileCourses: [JSON] { result["courses"].list }
     private var events: [JSON] { result["events"].list }
     private var todos: [JSON] { result["todos"].list }
-    private var unarranged: [JSON] { mobileCourses.filter { $0["unpublished"].yes || $0["meetings"].list.isEmpty } }
 
     var body: some View {
         let term = book.current.term
@@ -246,19 +258,8 @@ struct SemesterView: View {
                         }
                     }
                 }
-                let reported = Set(unarranged.map { $0["name"].text })
-                WaitingList(rows: term.waiting.filter { !reported.contains($0.name) })
-                if !unarranged.isEmpty {
-                    Section("暂未排课") {
-                        ForEach(Array(unarranged.enumerated()), id: \.offset) { _, item in
-                            if let id = item["lesson_id"].int {
-                                NavigationLink(item["name"].text) { ClassmatesView(semester: term.id, lesson: id) }
-                            } else {
-                                Text(item["name"].text)
-                            }
-                        }
-                    }
-                }
+                LocalSchedules(agenda: agenda)
+                WaitingList(rows: term.pendingCourses(mobile: mobileCourses), agenda: agenda, action: $waitingAction)
             case 1:
                 if let start = Campus.date(result["start"].text), let end = Campus.date(result["end"].text) {
                     Section("学校校历") {
@@ -340,6 +341,7 @@ struct SemesterView: View {
             }
         }
         .modifier(SheetTitle(title: "学期总览"))
+        .sheet(item: $waitingAction) { WaitingSheet(action: $0, agenda: agenda) }
         .task(id: "\(book.selectedID)-\(page)") { await fetch(force: false) }
         .onDisappear { requestTask?.cancel() }
         .refreshable { await fetch(force: true) }
@@ -479,18 +481,11 @@ private struct MobileSemesterView: View {
     var body: some View {
         List {
             Toggle("只看调课", isOn: $changesOnly)
-            let matching = courses.filter { row in
-                let hit =
-                    row.contains(query, keys: ["name", "code", "course_type"])
-                    || row["meetings"].list.contains {
-                        $0.contains(query, keys: ["date", "original_date", "teacher", "room"])
-                    }
-                    || row["teachers"].strings.contains { $0.localizedCaseInsensitiveContains(query.trimmed) }
-                return hit && (!changesOnly || row["meetings"].list.contains { !$0["original_date"].text.isEmpty })
-            }
+            let matching = MobileCourseResult.filter(courses, query: query, changesOnly: changesOnly)
             if matching.isEmpty { Text("没有符合条件的课次。").foregroundStyle(.secondary) }
-            ForEach(Array(matching.enumerated()), id: \.offset) { _, row in
-                let records = row["meetings"].list.filter { !changesOnly || !$0["original_date"].text.isEmpty }
+            ForEach(Array(matching.enumerated()), id: \.offset) { _, match in
+                let row = match.course
+                let records = match.records
                 Section {
                     DisclosureGroup {
                         FieldList(pairs: [
@@ -535,27 +530,6 @@ private struct MobileSemesterView: View {
                 }
             }
         }.navigationTitle("移动教务课次").compactTitle().searchable(text: $query, prompt: "课程、代码、教师、地点或日期")
-    }
-}
-
-private struct WaitingList: View {
-    let rows: [UnscheduledCourse]
-    var body: some View {
-        if !rows.isEmpty {
-            Section {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    VStack(alignment: .leading, spacing: 5) {
-                        LabeledContent(row.name, value: row.reason)
-                        let details = [row.code, row.teachers].joinedNonempty()
-                        if !details.isEmpty { Text(details).font(.footnote).foregroundStyle(.secondary) }
-                    }
-                }
-            } header: {
-                Text("时间待定 · \(rows.count) 条")
-            } footer: {
-                Text("未确定的安排不会出现在网格、日历和定时提醒中。")
-            }
-        }
     }
 }
 

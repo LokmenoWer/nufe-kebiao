@@ -9,6 +9,7 @@ struct TaskEditor: View {
     var suggestedTitle = ""
     var suggestedNote = ""
     var suggestedDue: Date?
+    var suggestedTiming: TaskDateMode?
     var onSaved: ((Assignment) -> Void)?
     @FocusState private var editingTitle: Bool
     @State private var loaded = false
@@ -183,7 +184,7 @@ struct TaskEditor: View {
         done = item?.done ?? false
         priority = item?.priority ?? .none
         course = item?.course ?? linkedCourse
-        timing = item?.timing ?? .timed
+        timing = item?.timing ?? suggestedTiming ?? .timed
         reminder = item?.remind ?? false
         due =
             item?.due ?? suggestedDue

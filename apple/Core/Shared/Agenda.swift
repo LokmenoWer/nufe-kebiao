@@ -77,6 +77,7 @@ struct Course: Identifiable, Codable, Hashable, Sendable {
     var remark = ""
     var custom = false
     var tint: UInt32?
+    var waitingSource: UnscheduledCourse?
 
     var periods: ClosedRange<Int>? {
         startUnit > 0 && endUnit >= startUnit ? startUnit...endUnit : nil
@@ -119,6 +120,13 @@ struct UnscheduledCourse: Codable, Hashable, Sendable {
     var teachers: String
     var lessonID: Int?
     var reason: String
+    var weekday: Int?
+    var weeks: [Int]?
+    var startUnit: Int?
+    var endUnit: Int?
+    var startMinute: Int?
+    var endMinute: Int?
+    var location: String?
 }
 
 struct Term: Codable, Hashable, Sendable, Identifiable {
@@ -208,7 +216,8 @@ struct Agenda: Sendable {
         var rows: [Meeting] = []
         for course in all {
             let tint = tints[course.identity] ?? course.tint ?? colors[course.name] ?? CourseColors.palette[0]
-            for week in course.weeks {
+            let covered = course.coveredWeeks(in: term)
+            for week in course.weeks where !covered.contains(week) {
                 let date = Campus.adding((week - 1) * 7 + course.weekday - 1, to: term.firstMonday)
                 let row = Meeting(course: course, day: date, color: tint)
                 rows.append(row)

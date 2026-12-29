@@ -446,6 +446,73 @@ final class KebiaoUITests: XCTestCase {
         XCTAssertTrue(app.buttons["schedule.date"].label.contains("第 8 周"))
     }
 
+    func testPendingCourseReviewAndManualSchedule() throws {
+        launch(["-OfflinePreview"])
+        open(app.buttons["schedule.search"])
+        let add = app.buttons["pending.add"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        evidence("pending-schedule")
+        open(app.buttons["pending.task"].firstMatch)
+        let title = app.textFields["task.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.value as? String, "核对创新实践的上课安排")
+        XCTAssertFalse(app.switches["task.alarm"].exists)
+        open(app.buttons["保存"])
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5))
+        open(add)
+        let save = app.buttons["course.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertFalse(save.isEnabled)
+        let verify = app.switches["course.verify"].firstMatch
+        for _ in 0..<3 where !verify.isHittable { app.swipeUp() }
+        XCTAssertTrue(verify.waitForExistence(timeout: 5))
+        verify.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        XCTAssertTrue(save.isEnabled)
+        evidence("pending-verified")
+        open(save)
+        XCTAssertTrue(app.buttons["schedule.date"].waitForExistence(timeout: 6))
+        open(app.buttons["schedule.search"])
+        let course = textContaining("创新实践")
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS '创新实践' AND label CONTAINS '20:10'")).firstMatch
+        XCTAssertTrue(course.waitForExistence(timeout: 6))
+        if !row.isHittable {
+            let query = app.searchFields.firstMatch
+            open(query)
+            query.typeText("DEMO08.01\n")
+        }
+        open(row)
+        XCTAssertTrue(textContaining("上课地点").waitForExistence(timeout: 5))
+        evidence("pending-saved")
+    }
+
+    func testAdoptMatchedCourseKeepsNotesAndAssignments() throws {
+        launch(["-OfflinePreview", "-PublishedFixture"])
+        let local = app.buttons["pending.detail"].firstMatch
+        XCTAssertTrue(app.navigationBars["学期总览"].waitForExistence(timeout: 6))
+        for _ in 0..<4 where !local.isHittable { app.swipeUp() }
+        open(local)
+        let adopt = app.buttons["pending.adopt"]
+        if !adopt.isHittable { app.swipeUp() }
+        XCTAssertTrue(adopt.waitForExistence(timeout: 5))
+        evidence("pending-compare")
+        open(adopt)
+        open(app.buttons["合并并移除补排"])
+        XCTAssertTrue(app.buttons["schedule.date"].waitForExistence(timeout: 6))
+        open(app.buttons["schedule.search"])
+        let query = app.searchFields.firstMatch
+        open(query)
+        query.typeText("DEMO08.01\n")
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS '创新实践' AND label CONTAINS '20:10'")).firstMatch
+        open(row)
+        XCTAssertFalse(app.buttons["pending.adopt"].exists)
+        XCTAssertTrue(textContaining("上课地点、实践中心 301").waitForExistence(timeout: 6))
+        XCTAssertEqual(app.textFields["course.note"].value as? String, "带实验记录")
+        let linked = textContaining("整理实践记录")
+        if !linked.isHittable { app.swipeUp() }
+        XCTAssertTrue(linked.waitForExistence(timeout: 6))
+        evidence("pending-merged")
+    }
+
     func testNoticeUnreadAndTaskFromDetail() throws {
         launch(["-OfflinePreview", "-Study"])
         studyItem("教务通知")

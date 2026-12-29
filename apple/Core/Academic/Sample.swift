@@ -3,7 +3,12 @@ import Foundation
 /// 所有示例均随当天滚动，展示完整教学周。样例不使用网络或真实身份。
 enum Sample {
     static func notebook(now: Date = .now) -> Notebook {
-        let term = SampleTerm.make(now: now)
+        var term = SampleTerm.make(now: now)
+        term.unscheduled = [
+            UnscheduledCourse(
+                name: "创新实践", code: "DEMO08.01", teachers: "实践教学组", lessonID: 108,
+                reason: "上课日未定", startUnit: 13, endUnit: 13, location: "实践中心")
+        ]
         var book = Notebook(
             ImportedTerm(term: term, student: Student(name: "示例同学"), semesters: [term.semester]), connection: .demo)
         book.assignments = [

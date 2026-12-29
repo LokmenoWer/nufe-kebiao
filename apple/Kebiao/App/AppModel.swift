@@ -131,6 +131,25 @@ final class AppModel {
                     if args.contains("-Dark") { book.preferences.appearance = "深色" }
                     try install(book)
                     #if os(iOS) && targetEnvironment(simulator)
+                    if args.contains("-PublishedFixture"), let source = book.current.term.waiting.first {
+                        let local = source.draft(in: book.current.term, on: .now)
+                        book.current.additions = [local]
+                        book.current.notes[local.identity] = "带实验记录"
+                        book.assignments.append(
+                            Assignment(
+                                title: "整理实践记录", due: .now,
+                                course: TaskCourse(local, term: book.selectedID)))
+                        var official = local
+                        official.id = UUID()
+                        official.waitingSource = nil
+                        official.custom = false
+                        official.lessonID = source.lessonID
+                        official.room = "实践中心 301"
+                        book.current.term.courses.append(official)
+                        book.current.term.unscheduled = nil
+                        try install(book)
+                        modal = .semester
+                    }
                     if args.contains("-LiveFixture"), allowsLiveActivity {
                         let now = Date.now, minute = Campus.minute(now)
                         book.current.additions = [
