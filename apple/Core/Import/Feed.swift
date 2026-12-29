@@ -5,6 +5,7 @@ struct FeedImport: Sendable {
     let exams: [Exam]
     let status: String
     let changes: [ScheduleChange]
+    let pending: Bool
 
     init(_ json: JSON, now: Date = .now) throws {
         guard json["has_calendar"].yes else { throw CampusError.invalid("链接中没有校历。请先确认网站上的学期设置。") }
@@ -65,12 +66,18 @@ struct FeedImport: Sendable {
                             end: Campus.minute(cancelled["end"].text))))
             }
         }
-        let semester = Semester(id: json["semester_id"].int ?? 1, name: json["semester"].text.or("订阅课表"))
+        guard courses.count <= 2000, changes.count <= 4000 else { throw invalid }
+        let key = json["semester_id"].int ?? 1
+        guard (1...2_000_000).contains(key) else { throw invalid }
+        let semester = Semester(id: key, name: json["semester"].text.or("订阅课表"))
         self.term = Term(
             semester: semester, firstMonday: anchor, weeks: max(17, firstWeek + 1),
-            courses: courses, updated: json["updated_at"].date ?? now,
+            courses: courses, updated: min(now, json["updated_at"].date ?? now),
             range: monday...Campus.adding(13, to: monday))
-        self.exams = Exam.parse(json["next_exam"]).map { [$0] } ?? []
+        let scheduled = Exam.parse(json["next_exam"])
+        if json["next_exam"] != .null && scheduled == nil { throw CampusError.invalid("订阅中考试时间格式异常，已保留原课表和提醒。") }
+        self.exams = scheduled.map { [$0] } ?? []
+        self.pending = json["refresh"]["pending"].yes
         self.changes = changes
         self.status = json["status"].text
     }
@@ -119,5 +126,39 @@ extension Exam {
         let stamp = clean.matches(#"(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})"#, limit: 1).first
         guard let date = Campus.date(stamp.map { Array($0.dropFirst()).joined(separator: "-") } ?? day) else { return nil }
         return (Campus.at(first, on: date), Campus.at(last, on: date))
+    }
+}
+
+extension Notebook {
+    // 两周窗口正常向前滑动，增删日期不代表调课。只接收服务明确报告的变动。
+    @discardableResult
+    mutating func updateFeed(_ feed: FeedImport, url: URL, now: Date = .now, changingLink: Bool = false) throws
+        -> [ScheduleChange]
+    {
+        guard case .feed(let previous) = connection, previous == url || changingLink else {
+            throw CampusError.invalid("订阅地址已经改变，请重新确认。")
+        }
+        let term = feed.term
+        let older = primary.term
+        if !changingLink && term.id == older.id && term.updated < older.updated.addingTimeInterval(-2) {
+            throw CampusError.invalid("站点返回较旧的订阅记录，已保留当前课表。")
+        }
+        var entry = books[term.id] ?? TermBook(term: term)
+        entry.term = term
+        let changes = entry.importChanges(feed.changes, now: now)
+        if term.id != primaryID {
+            let prior = primaryID
+            unlinkTasks(from: prior)
+        }
+        books = [term.id: entry]
+        semesters = [term.semester]
+        selectedID = term.id
+        primaryID = term.id
+        refreshTaskCourses(in: term.id)
+        exams = exams.filter(\.custom) + feed.exams
+        status = feed.status
+        connection = .feed(url)
+        lastCheck = now
+        return changes
     }
 }

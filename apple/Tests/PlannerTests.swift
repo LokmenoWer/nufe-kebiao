@@ -137,7 +137,8 @@ private func semester(_ courses: [Course]) -> Term {
     var one = lesson()
     one.remark = String(repeating: "会计,审计;报表\n", count: 25)
     let term = semester([one, one])
-    let data = ScheduleExport.calendar(agenda: Agenda(term), exams: [], now: monday)
+    let data = ScheduleExport.calendar(
+        agenda: Agenda(term), exams: [], options: CalendarExportOptions(remarks: true), now: monday)
     let text = try #require(String(data: data, encoding: .utf8))
     #expect(text.hasSuffix("END:VCALENDAR\r\n"))
     #expect(text.components(separatedBy: "\r\n").allSatisfy { $0.utf8.count <= 75 })
@@ -179,4 +180,44 @@ private func semester(_ courses: [Course]) -> Term {
     #expect(entry.changes == [b])
     #expect(entry.importChanges([b], now: monday).isEmpty)
     #expect(entry.changes == [b])
+}
+
+@Test func calendarExportMatchesChoicesAndNeverEmitsPastAlarmsOrExams() throws {
+    var first = lesson()
+    first.remark = "明细不要默认输出"
+    var extra = lesson(2)
+    extra.name = "讨论课"
+    extra.custom = true
+    var missing = lesson(3)
+    missing.startMinute = nil
+    missing.endMinute = nil
+    let agenda = Agenda(semester([first, extra, missing]))
+    let end = Campus.at(700, on: monday)
+    let exams = [
+        Exam(id: "open", name: "测验", start: Campus.at(600, on: monday), end: end, room: "1号考场", seat: "33"),
+        Exam(id: "old", name: "往期考试", start: Campus.at(330, on: monday), end: Campus.at(410, on: monday), custom: true),
+    ]
+    let now = Campus.at(500, on: monday)
+    var options = CalendarExportOptions(
+        range: monday...Campus.adding(6, to: monday), custom: false, locations: false, reminderMinutes: 20)
+    let preview = CalendarExport(agenda: agenda, exams: exams, options: options, now: now)
+    #expect(preview.events.count == 2 && preview.exams == 1 && preview.skipped == 1)
+    let file = String(decoding: ScheduleExport.calendar(preview, now: now), as: UTF8.self)
+    #expect(file.components(separatedBy: "BEGIN:VALARM").count == 2)
+    #expect(file.contains("TRIGGER:-PT20M") && file.contains("测验"))
+    for text in ["示例教师", first.remark, "座位", "往期考试", "LOCATION:", "讨论课"] { #expect(!file.contains(text)) }
+    options.seats = true
+    options.remarks = true
+    options.locations = true
+    options.teachers = true
+    let detailed = String(
+        decoding: ScheduleExport.calendar(agenda: agenda, exams: exams, options: options, now: now), as: UTF8.self)
+    #expect(
+        detailed.contains("座位 33") && detailed.contains("示例教师") && detailed.contains("1号考场")
+            && detailed.contains(first.remark))
+    let ended = CalendarExport(agenda: agenda, exams: exams, options: CalendarExportOptions(upcomingOnly: true), now: end)
+    #expect(ended.exams == 0 && !ended.events.contains { $0.end <= end })
+    first.room = "新教室"
+    let changed = CalendarExport(agenda: Agenda(semester([first])), exams: [], options: options, now: now)
+    #expect(changed.events.first?.id == preview.events.first?.id)
 }

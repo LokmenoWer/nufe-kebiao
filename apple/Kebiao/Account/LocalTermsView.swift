@@ -4,6 +4,7 @@ struct LocalTermsView: View {
     @Environment(AppModel.self) private var model
     @State private var editing: Semester?
     @State private var adding = false
+    @State private var importing = false
     @State private var deleting: Semester?
 
     var body: some View {
@@ -20,11 +21,19 @@ struct LocalTermsView: View {
                 }
                 Button("新建学期", systemImage: "calendar.badge.plus") { adding = true }
                     .accessibilityIdentifier("term.add")
+                Button("从文件导入学期", systemImage: "doc.badge.plus") { importing = true }.accessibilityIdentifier("term.import")
             }
         }
         .navigationTitle("本机学期").compactTitle()
         .sheet(item: $editing) { term in
             NavigationStack { LocalTermEditor(entry: model.notebook?.books[term.id]) }.modalSize(height: 520)
+        }
+        .sheet(isPresented: $importing) {
+            NavigationStack {
+                LocalSetup(route: .file, addingTerm: true)
+                    .navigationTitle("导入学期").compactTitle()
+                    .toolbar { CloseSheet(title: "取消") }
+            }.modalSize()
         }
         .sheet(isPresented: $adding) { NavigationStack { LocalTermEditor(entry: nil) }.modalSize(height: 520) }
         .confirmationDialog(

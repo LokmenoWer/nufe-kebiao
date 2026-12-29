@@ -345,6 +345,73 @@ final class KebiaoUITests: XCTestCase {
         open(item)
     }
 
+    func testCalendarExportPreviewAndFields() throws {
+        launch(["-OfflinePreview", "-Account"])
+        let entry = app.buttons["ics.export"]
+        if !entry.waitForExistence(timeout: 2) || !entry.isHittable { app.swipeUp() }
+        open(entry)
+        let pick = app.switches["ics.classes"]
+        XCTAssertTrue(pick.waitForExistence(timeout: 5))
+        pick.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        let preview = app.buttons["ics.preview"]
+        if !preview.waitForExistence(timeout: 3) || !preview.isHittable { app.swipeUp() }
+        evidence("calendar-export")
+        open(preview)
+        XCTAssertTrue(textContaining("线性代数").waitForExistence(timeout: 6))
+        XCTAssertFalse(textContaining("座位").exists)
+        XCTAssertFalse(textContaining("高等数学").exists)
+        evidence("ics-events")
+    }
+
+    func testFilesBackupRoundTrip() throws {
+        try XCTSkipUnless(Bundle(for: Self.self).bundleIdentifier == "wiki.nufe.kebiao.qa.uitests")
+        try XCTSkipUnless(
+            ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"]?.hasPrefix("NufeIntegrations-") == true)
+        launch(["-OfflinePreview", "-Account"])
+        let entry = app.buttons["backup.center"]
+        if !entry.waitForExistence(timeout: 3) || !entry.isHittable { app.swipeUp() }
+        open(entry)
+        func secret(_ id: String) {
+            let field = app.secureTextFields["backup." + id]
+            open(field)
+            field.typeText("Preview2026\n")
+        }
+        secret("first")
+        secret("second")
+        open(app.buttons["backup.export"])
+        let save = app.buttons.matching(NSPredicate(format: "label IN %@", ["存储", "保存", "Save"])).firstMatch
+        open(save)
+        XCTAssertTrue(textContaining("已保存加密备份").waitForExistence(timeout: 10))
+        open(app.buttons["backup.select"])
+        let item = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "南财课表-加密备份-"))
+            .firstMatch
+        open(item)
+        secret("password")
+        open(app.buttons["backup.preview"])
+        XCTAssertTrue(app.buttons["backup.apply"].waitForExistence(timeout: 6))
+        XCTAssertTrue(textContaining("手动考试").exists)
+        evidence("backup-preview")
+        open(app.buttons["取消"])
+        app.terminate()
+        launch(["-WelcomePreview"])
+        open(app.buttons["导入文件"])
+        open(app.buttons["setup.filePicker"])
+        open(item)
+        let unlock = app.secureTextFields["setup.unlock"]
+        open(unlock)
+        unlock.typeText("Preview2026\n")
+        open(app.buttons["setup.confirm"])
+        XCTAssertTrue(app.buttons["schedule.date"].waitForExistence(timeout: 10))
+        navigate(to: "我的")
+        XCTAssertTrue(textContaining("文件导入").waitForExistence(timeout: 6))
+        open(app.cells.containing(.staticText, identifier: "本机学期").firstMatch)
+        open(app.buttons["term.import"])
+        XCTAssertTrue(app.buttons["setup.filePicker"].waitForExistence(timeout: 5))
+        open(app.buttons["setup.filePicker"])
+        open(item)
+        XCTAssertTrue(textContaining("中选择此加密备份").waitForExistence(timeout: 6))
+    }
+
     func testShortcutGuide() throws {
         launch(["-OfflinePreview", "-Account"])
         let guide = app.buttons["shortcuts.guide"]

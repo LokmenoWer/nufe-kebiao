@@ -115,3 +115,79 @@ private func archiveExample() -> Notebook {
     }
     #expect(server.subscription(url, kind: .widget) == nil)
 }
+
+@Test func backupRetainsLocalDisplayAndFavoritesButDoesNotOptIntoSystemSurfaces() throws {
+    var book = archiveExample()
+    book.preferences.appearance = "深色"
+    book.preferences.weekFirst = true
+    book.preferences.widgetExamSeats = true
+    book.preferences.reminders.classes = true
+    book.preferences.redactScores = false
+    book.favorites = [101: "教学楼 101"]
+    let password = "Test-only-2026"
+    let backup = try PersonalArchive.create(book, password: password)
+    let result = try PersonalArchive.open(backup, password: password)
+    #expect(result.preferences.appearance == "深色" && result.preferences.weekFirst)
+    #expect(result.favorites == book.favorites)
+    #expect(result.preferences.redactScores && !result.preferences.widget && !result.preferences.widgetExamSeats)
+    #expect(!result.preferences.reminders.classes && !result.hasSystemSync)
+}
+
+@Test func ambiguousArchivesDoNotDuplicatePrivateCoursesOrResurrectRecentlyDeletedTasks() {
+    let source = archiveExample()
+    var target = Sample.notebook(now: monday)
+    target.assignments = [source.assignments[0]]
+    target.removeTask(source.assignments[0].id, now: monday)
+    var first = target.current
+    first.term.semester = Semester(id: 10, name: "同一天开学 A")
+    var other = first
+    other.term.semester = Semester(id: 20, name: "同一天开学 B")
+    target.books = [10: first, 20: other]
+    target.selectedID = 10
+    target.primaryID = 10
+    let (safe, report) = target.merging(source, options: MergeOptions())
+    #expect(report.unresolved == [source.primaryID] && report.additions == 0)
+    #expect(!safe.assignments.contains { $0.id == source.assignments[0].id })
+    let manual = MergeOptions(target: [source.primaryID: 20])
+    let (selected, after) = target.merging(source, options: manual)
+    #expect(after.additions == 1 && after.mapping[source.primaryID] == 20)
+    #expect(selected.books[10]?.additions.isEmpty == true && selected.books[20]?.additions.count == 1)
+    #expect(selected.merging(source, options: manual).1.count == 0)
+}
+
+@Test func restoringAnAbsentSemesterPreservesExistingTermAndDetachesAccount() throws {
+    var local = Sample.notebook(now: Campus.adding(140, to: monday))
+    local.connection = .manual
+    let original = local.primary.term
+    let archive = archiveExample()
+    let (book, report) = local.merging(archive, options: MergeOptions(missingTerms: true))
+    #expect(report.terms == 1 && book.books.count == 2 && book.primary.term == original)
+    #expect(book.kind == .manual)
+    let id = try #require(report.mapping[archive.primaryID])
+    #expect(id != original.id && book.books[id]?.additions.count == 1)
+    try book.validate()
+    var online = local
+    online.connection = archive.connection
+    #expect(online.merging(archive, options: MergeOptions(missingTerms: true)).1.terms == 0)
+}
+
+@Test func reducedSchoolWeeksAndOlderHoursDoNotLoseLocalWork() throws {
+    var book = archiveExample()
+    book.current.additions[0].weeks = [1, 23]
+    let incoming = book.current.term
+    _ = try book.current.replace(incoming, now: monday)
+    #expect(book.current.term.weeks == 23)
+    try book.validate()
+    book.current.term = incoming
+    book.current.term.courses[0].startMinute = 610
+    book.current.term.courses[0].endMinute = 585
+    #expect(throws: CampusError.self) { try book.validate() }
+    book.upgradeLocalSchedule()
+    try book.validate()
+    #expect(book.current.term.courses[0].clock.isEmpty)
+    #expect(book.current.term.courses[0].periods != nil)
+    #expect(book.current.term.weeks == 23)
+    #expect(book.current.additions[0].weeks == [1, 23])
+    #expect(book.current.notes.values.contains("私人备注"))
+    #expect(try JSONDecoder().decode(Notebook.self, from: JSONEncoder().encode(book)).current.term == book.current.term)
+}

@@ -49,27 +49,15 @@ struct CalendarPlan: Sendable {
 
     init(book: Notebook, connection: CalendarConnection, now: Date) {
         if connection.lessons {
-            let term = book.primary.term
-            var seen = Set<String>()
-            var occurrences: [String: Int] = [:]
-            for meeting in book.primary.agenda.meetings {
-                guard book.primary.termBounds.contains(meeting.day) else { continue }
+            for (source, meeting) in book.primary.agenda.calendarMeetings {
                 let course = meeting.course
                 guard let start = meeting.start, let end = meeting.end, end > start else {
                     if meeting.day >= Campus.day(now) { skipped += 1 }
                     continue
                 }
-                // 按课程身份和周次定位，改时间、换教室、教务重新生成本地 UUID 不重建日程。
-                let group = "lesson/\(term.id)/\(course.identity)/\(term.week(meeting.day))"
-                guard
-                    seen.insert("\(group)/\(start.timeIntervalSince1970)/\(end.timeIntervalSince1970)/\(course.location)")
-                        .inserted
-                else { continue }
-                let index = occurrences[group, default: 0]
-                occurrences[group] = index + 1
                 guard end > now else { continue }
                 let entry = CalendarEntry(
-                    source: "\(group)/\(index)", title: course.name, location: course.location,
+                    source: source, title: course.name, location: course.location,
                     start: start, end: end, owner: connection.owner, exam: false)
                 desired[entry.key] = entry
             }
@@ -83,5 +71,24 @@ struct CalendarPlan: Sendable {
             }
         }
         obsolete = connection.events.filter { $0.value.end > now && desired[$0.key] == nil }
+    }
+}
+
+extension Agenda {
+    /// 导出与系统同步使用相同的课次编号。即使切换导出范围、改时间或换教室也保持稳定。
+    var calendarMeetings: [(String, Meeting)] {
+        var seen = Set<String>()
+        var occurrences: [String: Int] = [:]
+        return meetings.compactMap { meeting in
+            if let range = term.range, !range.contains(meeting.day) { return nil }
+            let course = meeting.course
+            let group = "lesson/\(term.id)/\(course.identity)/\(term.week(meeting.day))"
+            guard let start = meeting.start, let end = meeting.end, end > start else { return ("", meeting) }
+            let slot = "\(group)/\(start.timeIntervalSince1970)/\(end.timeIntervalSince1970)/\(course.location)"
+            guard seen.insert(slot).inserted else { return nil }
+            let index = occurrences[group, default: 0]
+            occurrences[group] = index + 1
+            return ("\(group)/\(index)", meeting)
+        }
     }
 }

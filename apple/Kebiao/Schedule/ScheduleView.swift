@@ -204,8 +204,14 @@ struct ScheduleView: View {
                 Button {
                     model.modal = .connect
                 } label: {
-                    NoteBox(message: "登录已失效，点按重新连接。已保留本机课表。", symbol: "lock", color: .orange).panel(15, padding: 12)
+                    NoteBox(
+                        message: model.kind == .feed ? "订阅暂时不可用，请检查原站点登录或更换链接。已保留本机课表。" : "登录已失效，点按重新连接。已保留本机课表。",
+                        symbol: "lock", color: .orange
+                    ).panel(15, padding: 12)
                 }.buttonStyle(.plain))
+        }
+        if let request = model.missingCalendar {
+            return AnyView(MissingCalendarControl(request: request).panel(15, padding: 12))
         }
         if let message = model.syncMessage {
             return AnyView(

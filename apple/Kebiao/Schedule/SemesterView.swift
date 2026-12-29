@@ -64,10 +64,16 @@ struct CourseSearch: View {
                 || [c.name, c.teachers, c.location, c.code, notes, c.remark].joinedNonempty()
                     .localizedCaseInsensitiveContains(text.trimmed)
         }
+        let waiting = agenda.term.waiting.filter { row in
+            !upcomingOnly
+                && (text.trimmed.isEmpty
+                    || [row.name, row.code, row.teachers].joinedNonempty().localizedCaseInsensitiveContains(text.trimmed))
+        }
         let byDay = Dictionary(grouping: results, by: \.day)
         List {
             Toggle("只看未结束的课程", isOn: $upcomingOnly)
-            if results.isEmpty { ContentUnavailableView.search(text: text) }
+            if results.isEmpty && waiting.isEmpty { ContentUnavailableView.search(text: text) }
+            WaitingList(rows: waiting)
             ForEach(byDay.keys.sorted(), id: \.self) { day in
                 Section([Campus.short(day), Campus.weekdayText(day), agenda.term.label(for: day)].joinedNonempty()) {
                     ForEach(byDay[day] ?? []) { item in
@@ -152,7 +158,11 @@ struct SemesterView: View {
                 if book.selectedID != book.primaryID {
                     NoteBox(message: "正在查看其他学期。提醒和小组件仍使用 \(book.primary.term.name)。")
                 }
-                if let message = model.syncMessage { NoteBox(message: message, color: .orange) }
+                if let request = model.missingCalendar {
+                    MissingCalendarControl(request: request)
+                } else if let message = model.syncMessage {
+                    NoteBox(message: message, color: .orange)
+                }
             }
             Picker("学期总览", selection: $page) {
                 Text("课程").tag(0)
@@ -215,6 +225,8 @@ struct SemesterView: View {
                         }
                     }
                 }
+                let reported = Set(unarranged.map { $0["name"].text })
+                WaitingList(rows: term.waiting.filter { !reported.contains($0.name) })
                 if !unarranged.isEmpty {
                     Section("暂未排课") {
                         ForEach(Array(unarranged.enumerated()), id: \.offset) { _, item in
@@ -493,5 +505,50 @@ private struct MobileSemesterView: View {
                 }
             }
         }.navigationTitle("移动教务课次").compactTitle().searchable(text: $query, prompt: "课程、代码、教师、地点或日期")
+    }
+}
+
+private struct WaitingList: View {
+    let rows: [UnscheduledCourse]
+    var body: some View {
+        if !rows.isEmpty {
+            Section {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    VStack(alignment: .leading, spacing: 5) {
+                        LabeledContent(row.name, value: row.reason)
+                        let details = [row.code, row.teachers].joinedNonempty()
+                        if !details.isEmpty { Text(details).font(.footnote).foregroundStyle(.secondary) }
+                    }
+                }
+            } header: {
+                Text("时间待定 · \(rows.count) 条")
+            } footer: {
+                Text("未确定的安排不会出现在网格、日历和定时提醒中。")
+            }
+        }
+    }
+}
+
+struct MissingCalendarControl: View {
+    @Environment(AppModel.self) private var model
+    let request: MissingCalendar
+    @State private var monday = Campus.monday(.now)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("请核对「\(request.name)」的开学日期").font(.headline)
+            Text("学校未提供有效校历。选择第 1 周内任一天会对齐到周一，仅在本机使用。").font(.footnote).foregroundStyle(.secondary)
+            DatePicker(
+                "第 1 周周一", selection: Binding(get: { monday }, set: { monday = Campus.monday($0) }),
+                displayedComponents: .date)
+            if let detail = model.syncMessage { Text(detail).font(.footnote).foregroundStyle(.orange) }
+            HStack {
+                Button("暂不设置", role: .cancel) {
+                    model.missingCalendar = nil; model.syncMessage = nil
+                }
+                Spacer()
+                Button("设置并重试") { Task { await model.completeCalendar(request, monday: monday) } }.buttonStyle(
+                    .borderedProminent)
+            }
+        }.disabled(model.loading).onChange(of: request) { _, _ in monday = Campus.monday(.now) }
     }
 }

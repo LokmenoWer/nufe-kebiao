@@ -14,6 +14,12 @@ enum SectionTab: String, CaseIterable, Identifiable {
     }
 }
 
+struct MissingCalendar: Equatable {
+    let name: String
+    let semester: Int?
+    let select: Bool
+}
+
 enum ScheduleMode: String, CaseIterable { case day = "日", week = "周" }
 
 enum Modal: Identifiable, Hashable {
@@ -37,6 +43,7 @@ final class AppModel {
     var modal: Modal?
     var alert: String?
     var syncMessage: String?
+    var missingCalendar: MissingCalendar?
     var requiresLogin = false
     var widgetWarning = false
     var scheduledCount = 0
@@ -144,7 +151,12 @@ final class AppModel {
                 return
             }
             #endif
-            if let book = try vault.restore() { try install(book, saving: false) }
+            if let book = try vault.restore() {
+                try install(book, saving: false)
+            } else if allowsSystemWrites {
+                // 中断退出后再次启动时也要撤下上个账号的桌面预览和通知。
+                alert = removePublishedData()
+            }
             restored = true
             if let url = pendingLink { pendingLink = nil; open(url) }
         } catch { restoreError = error.localizedDescription }
@@ -168,6 +180,7 @@ final class AppModel {
         default: break
         }
         syncMessage = nil
+        missingCalendar = nil
         requiresLogin = ["needs_rebind", "captcha", "expired"].contains(book.status)
         selectedDay = book.current.term.closestDay(to: .now)
         tab = .schedule
@@ -328,19 +341,32 @@ final class AppModel {
         }
     }
 
+    private func removePublishedData() -> String? {
+        guard allowsSystemWrites else { return nil }
+        reminders.clear()
+        Task { await LiveLessons.clear() }
+        guard hasGroup else { return nil }
+        defer { WidgetCenter.shared.reloadAllTimelines() }
+        do {
+            try WidgetFile.write(nil)
+            return nil
+        } catch {
+            return "未能清除小组件快照。请先移除桌面小组件，再解锁设备重新打开应用重试。"
+        }
+    }
+
     func erase() {
         do {
-            if !preview { try vault.erase() }
+            let keyIssue = preview ? nil : try vault.erase()
             planner.reset()
             recordTickets.removeAll()
             operation = UUID()
             loading = false
             planUpdate?.cancel()
-            if !preview {
-                reminders.clear()
-                if hasGroup { try? WidgetFile.write(nil); WidgetCenter.shared.reloadAllTimelines() }
-                Task { await LiveLessons.clear() }
-            }
+            let issues = [keyIssue, removePublishedData()].compactMap { $0 }
+            widgetWarning = false
+            pendingLink = nil
+            alert = issues.isEmpty ? nil : issues.joined(separator: "\n")
             web = nil
             school = nil
             modal = nil
@@ -348,6 +374,7 @@ final class AppModel {
             notebook = nil
             agenda = nil
             syncMessage = nil
+            missingCalendar = nil
             requiresLogin = false
             restored = true
             restoreError = nil
@@ -397,7 +424,17 @@ extension AppModel {
         }
     }
 
-    func refresh(manual: Bool = true, semester: Int? = nil, primaryOnly: Bool = false) async {
+    func completeCalendar(_ request: MissingCalendar, monday: Date) async {
+        guard missingCalendar == request else { return }
+        await refresh(
+            manual: false, semester: request.semester, primaryOnly: request.semester == nil, monday: Campus.monday(monday),
+            correction: request)
+    }
+
+    func refresh(
+        manual: Bool = true, semester: Int? = nil, primaryOnly: Bool = false, monday: Date? = nil,
+        correction: MissingCalendar? = nil
+    ) async {
         if manual, semester == nil { await planner.refresh(self) }
         guard let original = notebook, canSync, !loading else { return }
         let ticket = operation
@@ -417,15 +454,15 @@ extension AppModel {
                 let me = try await web.call("/api/me")
                 guard me["student_id"].text == original.student.code else { throw CampusError.expired }
                 let requestedRefresh = manual && semester == nil
-                imported = try await web.loadTerm(id: id, refresh: requestedRefresh, previous: previous)
+                imported = try await web.loadTerm(id: id, refresh: requestedRefresh, monday: monday, previous: previous)
                 imported.semesters = TimetableImport.semesterList(me["semesters"])
                 status = requestedRefresh ? "ok" : me["status"].text
                 connection = .web(await web.credentials)
             } else if let school {
-                imported = try await school.loadTerm(id: id, previous: previous)
+                imported = try await school.loadTerm(id: id, previous: previous, monday: monday)
                 connection = .school(await school.credentials)
             } else if case .feed(let url) = original.connection {
-                let result = try await ServiceClient.feed(url)
+                let result = try await ServiceClient.feed(url, refresh: manual)
                 feed = result
                 imported = ImportedTerm(term: result.term, student: Student(), semesters: [result.term.semester])
                 status = result.status
@@ -438,26 +475,37 @@ extension AppModel {
             if let id, imported.term.id != id {
                 throw CampusError.invalid("服务器返回了其他学期的课表，已保留本机课表。")
             }
-            var changes = try book.merge(imported, primary: isPrimary, now: .now)
-            if semester != nil { book.selectedID = imported.term.id }
-            book.connection = connection
-            book.status = status
-            if let feed {
-                book.exams = book.exams.filter(\.custom) + feed.exams
-                changes = book.books[feed.term.id]?.importChanges(feed.changes, now: .now) ?? []
+            if let correction, correction.name != imported.term.name {
+                throw CampusError.invalid("站点当前学期已经改变，请刷新并重新核对校历。")
+            }
+            let changes: [ScheduleChange]
+            if let feed, case .feed(let url) = connection {
+                changes = try book.updateFeed(feed, url: url)
+            } else {
+                changes = try book.merge(imported, primary: isPrimary, now: .now)
+                if correction?.select ?? (semester != nil) { book.selectedID = imported.term.id }
+                book.connection = connection
+                book.status = status
             }
             requiresLogin = ["needs_rebind", "captcha", "expired"].contains(status)
             try commit(book)
             if book.selectedID != original.selectedID || !book.current.termBounds.contains(selectedDay) {
                 selectedDay = book.current.term.closestDay(to: .now)
             }
-            syncMessage = status == "error" ? "学校同步暂时失败，正在显示最近一次课表。" : nil
+            if correction != nil || missingCalendar?.semester == id { missingCalendar = nil }
+            syncMessage =
+                status == "error" ? "学校同步暂时失败，正在显示最近一次课表。" : (feed?.pending == true ? "站点正在同步教务，当前显示最近的订阅内容，请稍后再刷新。" : nil)
             if !changes.isEmpty && book.preferences.reminders.changes {
                 await announce(
                     title: "课表有变化", body: "有 \(changes.count) 项安排发生变化，点按查看。", target: "changes", semester: imported.term.id)
             }
         } catch is CancellationError { return } catch {
             guard ticket == operation else { return }
+            if case CampusError.missingCalendar(let name) = error {
+                missingCalendar = MissingCalendar(name: name, semester: id, select: semester != nil)
+                syncMessage = nil
+                return
+            }
             syncMessage = error.localizedDescription
             if (error as? CampusError)?.requiresLogin == true {
                 markExpired()

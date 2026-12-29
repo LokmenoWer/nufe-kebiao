@@ -14,6 +14,16 @@ enum PersonalArchive {
         var terms: [TermBook]
         var exams: [Exam]
         var tasks: [Assignment]
+        var favorites: [Int: String]?
+        var display: Display?
+    }
+
+    /// 不携带系统授权、登录信息或展示私人信息的开关。
+    private struct Display: Codable {
+        var appearance: String
+        var weekFirst: Bool
+        var showTeachers: Bool
+        var hideWeekend: Bool
     }
 
     private struct Envelope: Codable {
@@ -41,13 +51,16 @@ enum PersonalArchive {
     }
 
     static func create(_ book: Notebook, password: String) throws -> Data {
-        try book.validate()
+        try book.validateImportedArchive()
+        let p = book.preferences
+        let display = Display(
+            appearance: p.appearance, weekFirst: p.weekFirst, showTeachers: p.showTeachers, hideWeekend: p.hideWeekend)
         let terms = book.books.values.map {
             TermBook(term: $0.term, additions: $0.additions, notes: $0.notes, colors: $0.colors)
         }
         let payload = Content(
             primary: book.primaryID, selected: book.selectedID, terms: terms,
-            exams: book.exams, tasks: book.assignments)
+            exams: book.exams, tasks: book.assignments, favorites: book.favorites, display: display)
         let body = try JSONEncoder().encode(payload)
         let salt = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
         let secret = try key(password, salt: salt)
@@ -87,6 +100,13 @@ enum PersonalArchive {
             return item
         }
         book.exams = payload.exams
+        book.favorites = payload.favorites ?? [:]
+        if let display = payload.display {
+            if ["系统", "浅色", "深色"].contains(display.appearance) { book.preferences.appearance = display.appearance }
+            book.preferences.weekFirst = display.weekFirst
+            book.preferences.showTeachers = display.showTeachers
+            book.preferences.hideWeekend = display.hideWeekend
+        }
         // 离线恢复不会默认将私人数据发布到系统表面。
         book.preferences.widget = false
         try book.validateImportedArchive()
@@ -96,17 +116,27 @@ enum PersonalArchive {
 
 extension Notebook {
     func validateImportedArchive() throws {
-        let problem = CampusError.invalid("备份中存在无效的课表或时间，请检查来源。")
+        guard (1...150).contains(books.count), assignments.count <= 10000, exams.count <= 5000 else {
+            throw CampusError.invalid("备份条目过多，请精简后重试。")
+        }
+        try validate()
+    }
+
+    func validateScheduleValues() throws {
+        let problem = CampusError.invalid("课表中存在重复或无效的记录，请检查导入内容。")
         func safe(_ date: Date) -> Bool {
             (-3_200_000_000...7_300_000_000).contains(date.timeIntervalSince1970)
         }
         guard Set(assignments.map(\.id)).count == assignments.count, Set(exams.map(\.id)).count == exams.count,
-            assignments.allSatisfy({ safe($0.due) && !$0.title.isEmpty }),
-            exams.allSatisfy({ !$0.id.isEmpty && safe($0.start) && safe($0.end) && $0.start < $0.end })
+            assignments.allSatisfy({ safe($0.due) && !$0.title.trimmed.isEmpty }),
+            favorites.keys.allSatisfy({ $0 > 0 }),
+            exams.allSatisfy({
+                !$0.id.isEmpty && !$0.name.trimmed.isEmpty && safe($0.start) && safe($0.end) && $0.start < $0.end
+            })
         else { throw problem }
         for item in books.values {
             let term = item.term
-            guard (1...61).contains(term.weeks), safe(term.firstMonday), safe(term.updated),
+            guard term.id > 0, (1...61).contains(term.weeks), safe(term.firstMonday), safe(term.updated),
                 Campus.day(term.firstMonday) == term.firstMonday, !term.name.trimmed.isEmpty
             else { throw problem }
             if let range = term.range {
@@ -134,51 +164,5 @@ extension Notebook {
                 if course.startUnit == 0 && course.clock.isEmpty { throw problem }
             }
         }
-        try validate()
-    }
-
-    /// 恢复到已登录的课表时只合并本机添加项。远端排课和现有编辑优先。
-    mutating func mergePersonalItems(from archive: Notebook) -> Int {
-        var count = 0
-        var termMap: [Int: Int] = [:]
-        for (id, var existing) in books {
-            let options = archive.books.values.filter { $0.term.firstMonday == existing.term.firstMonday }
-            let matches = options.first { $0.term.id == id } ?? (options.count == 1 ? options.first : nil)
-            guard let source = matches else { continue }
-            if termMap[source.term.id] == nil || id == source.term.id { termMap[source.term.id] = id }
-            for course in source.additions where !existing.additions.contains(where: { $0.id == course.id }) {
-                guard course.weeks.max() ?? 1 <= existing.term.weeks else { continue }
-                existing.additions.append(course)
-                count += 1
-            }
-            let known = Set((existing.term.courses + existing.additions).map(\.identity))
-            for (key, note) in source.notes where existing.notes[key] == nil && known.contains(key) {
-                existing.notes[key] = note
-                count += 1
-            }
-            for (key, tint) in source.colors where existing.colors[key] == nil && known.contains(key) {
-                existing.colors[key] = tint
-                count += 1
-            }
-            books[id] = existing
-        }
-        for var task in archive.assignments where !assignments.contains(where: { $0.id == task.id }) {
-            if let link = task.course {
-                task.course = nil
-                if let term = termMap[link.term], let current = books[term],
-                    let course = (current.term.courses + current.additions).first(where: { $0.identity == link.identity })
-                {
-                    task.course = TaskCourse(course, term: term)
-                }
-            }
-            taskList?.links[task.id]?.pendingDelete = false
-            assignments.append(task)
-            count += 1
-        }
-        for exam in archive.exams where exam.custom && !exams.contains(where: { $0.id == exam.id }) {
-            exams.append(exam)
-            count += 1
-        }
-        return count
     }
 }

@@ -72,7 +72,14 @@ struct TermBook: Codable, Sendable {
         var existing = Set(changes.map(\.id))
         changes.append(contentsOf: diff.filter { existing.insert($0.id).inserted })
         term = incoming
+        includeAddedWeeks()
         return diff
+    }
+
+    /// 新课表按实际开课周数返回时，学期末仍可能有用户补充的课程。
+    mutating func includeAddedWeeks() {
+        guard term.range == nil, let last = additions.flatMap(\.weeks).max() else { return }
+        term.weeks = max(term.weeks, last)
     }
 }
 
@@ -168,6 +175,7 @@ struct Notebook: Codable, Sendable {
         else {
             throw CampusError.invalid("本机课表校验失败，未覆盖原文件。")
         }
+        try validateScheduleValues()
     }
 
     mutating func merge(_ value: ImportedTerm, primary: Bool, now: Date) throws -> [ScheduleChange] {

@@ -120,3 +120,92 @@ let monday = Campus.date("2026-09-07")!
     #expect(throws: CampusError.self) { try FeedImport(feed(.string(String(Int.min)))) }
     #expect(throws: CampusError.self) { try FeedImport(feed(62)) }
 }
+
+@Test func keepUnscheduledRowsAndDoNotGuessAnAmbiguousClock() throws {
+    let value: JSON = [
+        "semester_id": 321, "semester_name": "短学期", "week1_monday": "2026-09-07", "weeks": 8,
+        "activities": [
+            ["courseName": "暂无节次", "weekday": 1, "startUnit": .null, "teachers": ["张老师（编号）"]],
+            ["courseName": "待定", "weekday": .null, "startUnit": 1],
+            ["courseName": "缺周次", "weekday": 2, "startUnit": 2, "weekIndexes": []],
+            [
+                "courseName": "只有时间", "weekday": 2, "startUnit": .null, "weekIndexes": [1], "startTime": "12:00",
+                "endTime": "14:00",
+            ],
+            [
+                "courseName": "有节次", "weekday": 2, "startUnit": 2, "weekIndexes": [1], "startTime": "08:00",
+                "endTime": "09:00",
+            ],
+            [
+                "courseName": "有节次B", "weekday": 4, "startUnit": 2, "weekIndexes": [1], "startTime": "08:15",
+                "endTime": "09:30",
+            ],
+            ["courseName": "缺时间", "weekday": 6, "startUnit": 2, "weekIndexes": [1]],
+        ],
+    ]
+    let payload = try TimetableImport.filePayload(["timetable": value])
+    let imported = try TimetableImport.timetable(payload)
+    #expect(imported.term.waiting.count == 3 && imported.term.waiting.first?.teachers == "张老师")
+    #expect(imported.term.weeks == 8)
+    #expect(imported.term.courses.count == 4)
+    #expect(imported.term.courses.last?.startMinute == nil && imported.term.courses.last?.endMinute == nil)
+    let agenda = Agenda(imported.term)
+    #expect(agenda.meetings.count == 4 && agenda.meetings.contains { $0.course.startUnit == 0 && $0.hasTime })
+    try Notebook(imported, connection: .file).validate()
+}
+
+@Test func addingFileDoesNotReplaceCurrentTermOrItsCustomCourses() throws {
+    var book = Sample.notebook(now: monday)
+    book.connection = .file
+    let original = book.current.term
+    let id = original.id
+    var term = original
+    term.semester = Semester(id: id, name: "新学期")
+    term.updated = monday.addingTimeInterval(120)
+    var incoming = ImportedTerm(term: term, student: Student(), semesters: [])
+    try book.importLocalTerm(incoming, now: monday)
+    #expect(book.selectedID != id && book.primary.term == original && book.books.count == 2)
+    let newer = book.selectedID
+    let extra = Course(
+        name: "添加", weekday: 1, weeks: [19], startUnit: 2, endUnit: 3, startMinute: 500, endMinute: 590, custom: true)
+    book.current.term.weeks = 19
+    book.current.additions.append(extra)
+    incoming.term.courses[0].room = "已改教室"
+    try book.importLocalTerm(incoming, replacing: newer, primary: true, now: monday)
+    #expect(book.primaryID == newer && book.current.term.weeks == 19 && book.current.additions == [extra])
+    #expect(book.current.term.courses[0].room == "已改教室")
+    incoming.term.courses = []
+    #expect(throws: CampusError.self) { try book.importLocalTerm(incoming, replacing: newer, now: monday) }
+    #expect(!book.current.term.courses.isEmpty)
+}
+
+@Test func rollingSubscriptionNeverMakesUpChangeHistoryAndPreservesPrivateItems() throws {
+    func source(at start: Date, week: Int) throws -> FeedImport {
+        let days = (0..<14).map { index -> JSON in
+            let course: JSON = ["name": "课", "start": "08:20", "end": "09:45", "room": "Z3"]
+            return [
+                "date": .string(Campus.ymd(Campus.adding(index, to: start))),
+                "lessons": index % 7 == 0 ? .array([course]) : [],
+            ]
+        }
+        return try FeedImport(
+            [
+                "has_calendar": true, "semester_id": 161, "status": "ok", "refresh": ["pending": true],
+                "week": ["monday": .string(Campus.ymd(start)), "week": .int(week), "days": .array(Array(days.prefix(7)))],
+                "next_week": ["week": .int(week + 1), "days": .array(Array(days.suffix(7)))],
+            ], now: start)
+    }
+    let url = try ServiceAddress.feed("https://example.invalid/widget/test_subscription.json")
+    let first = try source(at: monday, week: 1)
+    let second = try source(at: Campus.adding(7, to: monday), week: 2)
+    var book = Notebook(ImportedTerm(term: first.term, student: Student(), semesters: []), connection: .feed(url))
+    book.assignments = [Assignment(title: "个人", due: monday)]
+    book.current.notes["课"] = "自己的备注"
+    book.exams = [Exam(id: "mine", name: "自建考试", start: monday, end: Campus.at(610, on: monday), custom: true)]
+    let diff = try book.updateFeed(second, url: url, now: Campus.adding(7, to: monday))
+    #expect(diff.isEmpty && book.current.changes.isEmpty && book.current.history(at: monday).isEmpty)
+    #expect(book.exams.count == 1 && book.assignments.count == 1 && book.current.notes["课"] == "自己的备注")
+    #expect(book.primary.termBounds == second.term.range && second.pending)
+    #expect(throws: CampusError.self) { try book.updateFeed(first, url: url) }
+    try book.validate()
+}

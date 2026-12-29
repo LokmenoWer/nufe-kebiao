@@ -103,8 +103,10 @@ actor ServiceClient {
         return result
     }
 
-    static func feed(_ url: URL) async throws -> FeedImport {
-        var request = URLRequest(url: try ServiceAddress.feed(url.absoluteString), timeoutInterval: 30)
+    static func feed(_ url: URL, refresh: Bool = false) async throws -> FeedImport {
+        let valid = try ServiceAddress.feed(url.absoluteString)
+        let target = refresh ? valid.appending(queryItems: [URLQueryItem(name: "refresh", value: "1")]) : valid
+        var request = URLRequest(url: target, timeoutInterval: 30)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, result) = try await Transport().send(request, limit: 2_097_152)
         if [401, 403, 404, 410].contains(result.statusCode) {

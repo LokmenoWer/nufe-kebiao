@@ -7,11 +7,8 @@ struct MineView: View {
     #if os(macOS)
     @AppStorage("showMenuBar") private var showMenuBar = true
     #endif
-    @State private var exporting = false
-    @State private var exportFile = ExportFile(data: Data())
     @State private var exit = false
     @State private var confirmLocal = false
-    @State private var error = ""
     @State private var performing = false
 
     private var isPhonePlatform: Bool {
@@ -141,18 +138,19 @@ struct MineView: View {
                     BackupCenter()
                 } label: {
                     Label("备份与恢复", systemImage: "lock.doc")
-                }
-                Button("导出日历文件", systemImage: "calendar.badge.plus") {
-                    exportFile = ExportFile(data: ScheduleExport.calendar(agenda: book.current.agenda, exams: book.exams))
-                    exporting = true
-                }
+                }.accessibilityIdentifier("backup.center")
+                NavigationLink {
+                    CalendarExportView()
+                } label: {
+                    Label("导出日历文件", systemImage: "calendar.badge.plus")
+                }.accessibilityIdentifier("ics.export")
             } header: {
                 Text("桌面与日历")
             } footer: {
                 if model.hasGroup {
                     Text("小组件使用常用学期。待办只共享前八项未完成事项的标题、时间和优先级。座位号仅在主屏幕「考试倒计时」中显示。")
                 } else {
-                    Text("此构建未启用共享容器。日历文件包含所选学期已定时间的课程及未来考试。")
+                    Text("此构建未启用共享容器。导出日历时可预览日程并选择包含的字段。")
                 }
             }
             Section {
@@ -164,20 +162,12 @@ struct MineView: View {
                 LabeledContent(
                     "南财课表 · 非官方",
                     value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
-                if !error.isEmpty { NoteBox(message: error, color: .orange) }
                 Button(model.demo ? "退出示例" : "退出并清除本机数据", role: .destructive) { exit = true }
                     .disabled(performing).accessibilityIdentifier("account.exit")
             }
         }
         .formStyle(.grouped)
         .navigationTitle("我的")
-        .fileExporter(
-            isPresented: $exporting,
-            document: exportFile,
-            contentType: .calendarEvent, defaultFilename: "南财课表-\(book.current.term.name).ics"
-        ) { result in
-            if case .failure(let problem) = result { error = problem.localizedDescription }
-        }
         .confirmationDialog("清除本机课表、待办、会话和提醒？", isPresented: $exit, titleVisibility: .visible) {
             Button("退出并清除", role: .destructive) { Task { await logout() } }
         } message: {

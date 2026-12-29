@@ -67,7 +67,8 @@ struct LocalStore: Sendable {
         do {
             let box = try AES.GCM.SealedBox(combined: data)
             let clear = try AES.GCM.open(box, using: secret)
-            let book = try JSONDecoder().decode(Notebook.self, from: clear)
+            var book = try JSONDecoder().decode(Notebook.self, from: clear)
+            book.upgradeLocalSchedule()
             try book.validate()
             return book
         } catch {
@@ -96,12 +97,34 @@ struct LocalStore: Sendable {
         #endif
     }
 
-    func erase() throws {
+    /// 文件删除失败时继续保留当前会话。如果仅密钥回收失败，仍要清空内存和系统表面。
+    @discardableResult
+    func erase() throws -> String? {
         if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
-        guard testKey == nil else { return }
+        guard testKey == nil else { return nil }
         let result = SecItemDelete(query as CFDictionary)
         guard result == errSecSuccess || result == errSecItemNotFound else {
-            throw CampusError.invalid("本机课表已删除，钥匙串清理失败（\(result)）。")
+            return "本机课表已删除，钥匙串清理失败（\(result)）。"
+        }
+        return nil
+    }
+}
+
+extension Notebook {
+    /// 1.4 及更早版本可能保留了超出学期范围的自建课，或拼接出倒序的起止时间。
+    /// 仅修正经本机密钥认证的旧记录，不放宽外来文件的校验。
+    mutating func upgradeLocalSchedule() {
+        for key in Array(books.keys) {
+            guard var entry = books[key] else { continue }
+            entry.includeAddedWeeks()
+            for index in entry.term.courses.indices {
+                let course = entry.term.courses[index]
+                if course.startUnit > 0, let start = course.startMinute, let end = course.endMinute, end <= start {
+                    entry.term.courses[index].startMinute = nil
+                    entry.term.courses[index].endMinute = nil
+                }
+            }
+            books[key] = entry
         }
     }
 }

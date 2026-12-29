@@ -1,8 +1,81 @@
 import Foundation
 import CryptoKit
 
+struct CalendarExportOptions: Sendable, Equatable {
+    var range: ClosedRange<Date>?
+    var upcomingOnly = false
+    var classes = true
+    var custom = true
+    var exams = true
+    var locations = true
+    var teachers = false
+    var remarks = false
+    var seats = false
+    var reminderMinutes: Int?
+}
+
+struct CalendarExport: Sendable {
+    struct Item: Sendable, Identifiable {
+        let id: String
+        let title: String
+        let start: Date
+        let end: Date
+        let location: String
+        let note: String
+        let exam: Bool
+        let alert: Int?
+    }
+    private(set) var events: [Item] = []
+    private(set) var skipped = 0
+    var exams: Int { events.filter(\.exam).count }
+
+    init(agenda: Agenda, exams: [Exam], options: CalendarExportOptions, now: Date) {
+        var keys = Set<String>()
+        func accepted(_ instant: Date) -> Bool { options.range?.contains(Campus.day(instant)) != false }
+        func add(
+            _ source: String, _ title: String, _ start: Date, _ end: Date, _ location: String, _ note: String, _ exam: Bool
+        ) {
+            guard end > start, keys.insert(source).inserted else { return }
+            let lead = options.reminderMinutes.flatMap { value in
+                (1...120).contains(value) && start.addingTimeInterval(-Double(value) * 60) > now ? value : nil
+            }
+            events.append(
+                Item(
+                    id: source, title: title, start: start, end: end, location: options.locations ? location : "",
+                    note: note, exam: exam, alert: lead))
+        }
+        if options.classes {
+            for (source, row) in agenda.calendarMeetings where accepted(row.day) {
+                let course = row.course
+                guard options.custom || !course.custom else { continue }
+                guard let start = row.start, let end = row.end, end > start else {
+                    if !options.upcomingOnly || row.day >= Campus.day(now) { skipped += 1 }
+                    continue
+                }
+                if options.upcomingOnly && end <= now { continue }
+                let note = [options.teachers ? course.teachers : "", course.units, options.remarks ? course.remark : ""]
+                    .joinedNonempty()
+                add(source, course.name, start, end, course.location, note, false)
+            }
+        }
+        if options.exams {
+            for item in exams.pending(at: now) where accepted(item.start) {
+                let note = options.seats && !item.seat.isEmpty ? "座位 " + item.seat : ""
+                add("exam/\(item.id)", "[\(item.kind)] \(item.name)", item.start, item.end, item.room, note, true)
+            }
+        }
+        events.sort { ($0.start, $0.title, $0.id) < ($1.start, $1.title, $1.id) }
+    }
+}
+
 enum ScheduleExport {
-    static func calendar(agenda: Agenda, exams: [Exam], now: Date = .now) -> Data {
+    static func calendar(
+        agenda: Agenda, exams: [Exam], options: CalendarExportOptions = CalendarExportOptions(), now: Date = .now
+    ) -> Data {
+        calendar(CalendarExport(agenda: agenda, exams: exams, options: options, now: now), now: now)
+    }
+
+    static func calendar(_ plan: CalendarExport, now: Date = .now) -> Data {
         let date = DateFormatter()
         date.locale = Locale(identifier: "en_US_POSIX")
         date.calendar = Calendar(identifier: .gregorian)
@@ -10,27 +83,19 @@ enum ScheduleExport {
         date.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
         let stamp = date.string(from: now)
         var lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//NUFE Kebiao//Apple//ZH", "CALSCALE:GREGORIAN"]
-        var ids = Set<String>()
-        func event(_ key: String, _ title: String, _ start: Date, _ end: Date, _ location: String, _ notes: String) {
-            let uid = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-            guard ids.insert(uid).inserted else { return }
+        for row in plan.events {
+            let uid = SHA256.hash(data: Data(row.id.utf8)).map { String(format: "%02x", $0) }.joined()
             lines += [
                 "BEGIN:VEVENT", "UID:\(uid)@nufe-kebiao", "DTSTAMP:\(stamp)",
-                "DTSTART:\(date.string(from: start))", "DTEND:\(date.string(from: end))",
-                "SUMMARY:\(escaped(title))", "LOCATION:\(escaped(location))",
-                "DESCRIPTION:\(escaped(notes))", "END:VEVENT",
+                "DTSTART:\(date.string(from:row.start))", "DTEND:\(date.string(from:row.end))",
+                "SUMMARY:\(escaped(row.title))",
             ]
-        }
-        for meeting in agenda.meetings {
-            guard let start = meeting.start, let end = meeting.end, end > start else { continue }
-            let c = meeting.course
-            let key = "\(agenda.term.id)/\(c.identity)/\(start.timeIntervalSince1970)/\(c.location)"
-            event(key, c.name, start, end, c.location, [c.teachers, c.units, c.remark].joinedNonempty())
-        }
-        for exam in exams where exam.end > now {
-            event(
-                "exam/\(exam.id)/\(exam.start.timeIntervalSince1970)", "[\(exam.kind)] \(exam.name)",
-                exam.start, exam.end, exam.room, exam.seat.isEmpty ? "" : "座位 \(exam.seat)")
+            if !row.location.isEmpty { lines.append("LOCATION:" + escaped(row.location)) }
+            if !row.note.isEmpty { lines.append("DESCRIPTION:" + escaped(row.note)) }
+            if let lead = row.alert {
+                lines += ["BEGIN:VALARM", "TRIGGER:-PT\(lead)M", "ACTION:DISPLAY", "DESCRIPTION:南财课表提醒", "END:VALARM"]
+            }
+            lines.append("END:VEVENT")
         }
         lines.append("END:VCALENDAR")
         return Data((lines.map(fold).joined(separator: "\r\n") + "\r\n").utf8)

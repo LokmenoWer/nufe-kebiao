@@ -83,6 +83,15 @@ struct Course: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+/// 教务或文件提供了课程，但还没有可定位的周次或节次。
+struct UnscheduledCourse: Codable, Hashable, Sendable {
+    var name: String
+    var code: String
+    var teachers: String
+    var lessonID: Int?
+    var reason: String
+}
+
 struct Term: Codable, Hashable, Sendable, Identifiable {
     var semester: Semester
     var firstMonday: Date
@@ -90,6 +99,8 @@ struct Term: Codable, Hashable, Sendable, Identifiable {
     var courses: [Course]
     var updated: Date
     var range: ClosedRange<Date>?  // 两周订阅只在服务器明确返回的日期内显示
+    var unscheduled: [UnscheduledCourse]?
+    var waiting: [UnscheduledCourse] { unscheduled ?? [] }
     var id: Int { semester.id }
     var name: String { semester.name }
     var lastDay: Date { Campus.adding(weeks * 7 - 1, to: firstMonday) }

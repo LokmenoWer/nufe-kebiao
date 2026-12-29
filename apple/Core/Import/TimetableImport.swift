@@ -37,6 +37,7 @@ enum TimetableImport {
             }
             for w in lower...upper where p == nil || w % 2 == p { result.insert(w) }
         }
+        guard !result.isEmpty else { throw CampusError.invalid("排课周次为空，请核对单双周。") }
         return result.sorted()
     }
 
@@ -48,12 +49,51 @@ enum TimetableImport {
         }
     }
 
+    static func filePayload(_ file: JSON) throws -> JSON {
+        let value = file["activities"].isArray ? file : file["timetable"]
+        guard value["activities"].isArray else { throw CampusError.invalid("未找到排课列表，请使用导出的课表 JSON 或加密备份。") }
+        return value
+    }
+
+    private static func instructors(_ values: JSON) -> String {
+        Set(
+            values.list.map { teacher in
+                let raw = teacher.text.or(teacher.pick("name", "teacherName", "nameZh"))
+                return String(raw.prefix { $0 != "(" && $0 != "（" }).trimmed
+            }
+        ).sorted().joinedNonempty("、")
+    }
+
+    private static func waiting(_ data: JSON) -> [UnscheduledCourse]? {
+        var seen = Set<UnscheduledCourse>()
+        let result = data.list.compactMap { row -> UnscheduledCourse? in
+            let reason: String
+            if (row["weekday"].int ?? 0) == 0 {
+                reason = "上课日未定"
+            } else if (row["startUnit"].int ?? 0) == 0
+                && (Campus.minute(row["startTime"].text) == nil || Campus.minute(row["endTime"].text) == nil)
+            {
+                reason = "节次未定"
+            } else if row["weekIndexes"].list.isEmpty && row["weeksStr"].text.isEmpty {
+                reason = "教学周未定"
+            } else {
+                return nil
+            }
+            let value = UnscheduledCourse(
+                name: row["courseName"].text, code: row["lessonCode"].text,
+                teachers: instructors(row["teachers"]), lessonID: row["lessonId"].int ?? row["lesson_id"].int,
+                reason: reason)
+            return seen.insert(value).inserted ? value : nil
+        }
+        return result.isEmpty ? nil : result
+    }
+
     static func courses(_ value: JSON, counts: [Int: Int] = [:], remarks: [Int: String] = [:]) throws -> [Course] {
         guard case .array(let rows) = value, rows.count <= 2_000 else {
             throw CampusError.invalid("缺少排课列表或条目过多。")
         }
         var courses: [Course] = []
-        var starts: [Int: Int] = [:], ends: [Int: Int] = [:]
+        var starts: [Int: Set<Int>] = [:], ends: [Int: Set<Int>] = [:]
         var total = 0
         for (index, row) in rows.enumerated() {
             let malformed = CampusError.invalid("第 \(index + 1) 条排课格式不正确。")
@@ -61,12 +101,15 @@ enum TimetableImport {
             guard !name.isEmpty, name.count <= 300, row.fields["weekday"] != nil, row.fields["startUnit"] != nil else {
                 throw malformed
             }
-            if row["weekday"] == .null || row["startUnit"] == .null { continue }
-            guard let day = row["weekday"].int, let first = row["startUnit"].int,
+            if row["weekday"] == .null { continue }
+            guard let day = row["weekday"].int, let first = (row["startUnit"] == .null ? 0 : row["startUnit"].int),
                 (0...7).contains(day), (0...48).contains(first)
             else { throw malformed }
-            if day == 0 || first == 0 { continue }
-            let last = row["endUnit"] == .null ? first : row["endUnit"].int ?? -1
+            if day == 0 { continue }
+            if first == 0 && (Campus.minute(row["startTime"].text) == nil || Campus.minute(row["endTime"].text) == nil) {
+                continue
+            }
+            let last = first == 0 || row["endUnit"] == .null ? first : row["endUnit"].int ?? -1
             guard (first...48).contains(last) else { throw malformed }
             let values = row["weekIndexes"]
             guard values == .null || values.isArray else { throw malformed }
@@ -89,16 +132,11 @@ enum TimetableImport {
             guard total <= 12_000 else { throw CampusError.invalid("课次数量异常，请检查文件。") }
             let teacherValues = row["teachers"]
             guard teacherValues == .null || teacherValues.isArray else { throw malformed }
-            let teachers = Set(
-                teacherValues.list.map { teacher in
-                    let raw = teacher.text.or(teacher.pick("name", "teacherName", "nameZh"))
-                    return String(raw.prefix { $0 != "(" && $0 != "（" }).trimmed
-                }
-            ).sorted().joinedNonempty("、")
+            let teachers = instructors(teacherValues)
             let lesson = row["lessonId"].int ?? row["lesson_id"].int
             let start = Campus.minute(row["startTime"].text), end = Campus.minute(row["endTime"].text)
-            if let start, starts[first] == nil { starts[first] = start }
-            if let end, ends[last] == nil { ends[last] = end }
+            if let start { starts[first, default: []].insert(start) }
+            if let end { ends[last, default: []].insert(end) }
             let note = row.pick("remark", "scheduleRemark", "activityRemark").or(lesson.flatMap { remarks[$0] } ?? "")
             let course = Course(
                 name: name, teachers: teachers, room: row.pick("room", "building"),
@@ -112,8 +150,12 @@ enum TimetableImport {
         // 只用同一份课表中实际出现过的节次边界补缺。未知时间仍保留节次，跳过定时提醒。
         for i in courses.indices {
             let c = courses[i]
-            courses[i].startMinute = c.startMinute ?? starts[c.startUnit]
-            courses[i].endMinute = c.endMinute ?? ends[c.endUnit]
+            if c.startMinute == nil, let choices = starts[c.startUnit], choices.count == 1 {
+                courses[i].startMinute = choices.first
+            }
+            if c.endMinute == nil, let choices = ends[c.endUnit], choices.count == 1 {
+                courses[i].endMinute = choices.first
+            }
             if let start = courses[i].startMinute, let end = courses[i].endMinute, end <= start {
                 throw CampusError.invalid("「\(c.name)」的结束时间早于或等于开始时间。")
             }
@@ -125,7 +167,9 @@ enum TimetableImport {
     static func service(_ data: JSON, monday: Date?, previous: Term?) throws -> ImportedTerm {
         let same = previous?.id == data["semester_id"].int
         let fallback = monday ?? (same ? previous?.firstMonday : nil)
-        return try timetable(data, monday: data["week1_monday"].text.isEmpty ? fallback : nil)
+        let declared = Campus.date(data["week1_monday"].text)
+        let valid = declared.map { Campus.weekday($0) == 1 } == true
+        return try timetable(data, monday: valid ? nil : fallback)
     }
 
     static func timetable(_ data: JSON, monday: Date? = nil, now: Date = .now) throws -> ImportedTerm {
@@ -137,10 +181,11 @@ enum TimetableImport {
         let calendar = data["week1_monday"].text
         let first = monday ?? Campus.date(calendar) ?? (calendar.isEmpty ? override(name, id: id) : nil)
         guard let first, Campus.weekday(first) == 1 else { throw CampusError.missingCalendar(name) }
+        let declared = data["weeks"].int.flatMap { (1...60).contains($0) ? $0 : nil }
         let term = Term(
             semester: Semester(id: id, name: name), firstMonday: Campus.day(first),
-            weeks: max(17, parsed.flatMap(\.weeks).max() ?? 0, min(60, data["weeks"].int ?? 0)),
-            courses: parsed, updated: min(now, data["fetched_at"].date ?? now))
+            weeks: max(declared ?? 17, parsed.flatMap(\.weeks).max() ?? 1),
+            courses: parsed, updated: min(now, data["fetched_at"].date ?? now), unscheduled: waiting(data["activities"]))
         let student = data["student"]
         return ImportedTerm(
             term: term, student: Student(name: student["name"].text, code: student["code"].text),
@@ -178,7 +223,9 @@ enum TimetableImport {
         else { throw CampusError.missingCalendar(semester.name) }
         let length = Campus.date(String(detail["endDate"].text.prefix(10))).map { Campus.week($0, since: first) }
         let weeks = max(length.flatMap { (1...60).contains($0) ? $0 : nil } ?? 17, rows.flatMap(\.weeks).max() ?? 1)
-        let term = Term(semester: semester, firstMonday: first, weeks: weeks, courses: rows, updated: now)
+        let term = Term(
+            semester: semester, firstMonday: first, weeks: weeks, courses: rows, updated: now,
+            unscheduled: waiting(table["activities"]))
         return ImportedTerm(
             term: term, student: Student(name: table["name"].text, code: table["code"].text),
             semesters: page.semesters)
