@@ -4,7 +4,8 @@ struct PendingAlerts: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var phase
     @State private var local: [ReminderPlan] = []
-    @State private var updating = false
+    @State private var reading: UUID?
+    private var updating: Bool { reading != nil }
 
     var body: some View {
         TimelineView(.everyMinute) { context in
@@ -34,7 +35,7 @@ struct PendingAlerts: View {
                 } else if !system.isEmpty && model.planner.problems[.reminders] != nil {
                     NoteBox(message: "暂时无法核对系统闹钟，下方显示上次同步的结果。", color: .orange)
                 }
-                LabeledContent("本机通知", value: "\(active.count) / 60")
+                if !updating { LabeledContent("本机通知", value: "\(active.count) / \(ReminderPlan.capacity)") }
                 if model.reminderOverflow > 0 {
                     Text("另有 \(model.reminderOverflow) 条较晚的提醒等待补排。打开应用或刷新后，会按时间补入空位。").font(.footnote).foregroundStyle(
                         .secondary)
@@ -99,10 +100,12 @@ struct PendingAlerts: View {
     }
 
     private func refresh() async {
-        guard !updating else { return }
-        updating = true
-        defer { updating = false }
+        let ticket = UUID()
+        reading = ticket
+        defer { if reading == ticket { reading = nil } }
         await model.planner.waitForPendingWrites()
-        local = await model.refreshAlerts()
+        guard reading == ticket, !Task.isCancelled else { return }
+        let result = await model.refreshAlerts()
+        if reading == ticket, !Task.isCancelled { local = result }
     }
 }

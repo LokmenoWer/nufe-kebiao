@@ -22,7 +22,7 @@ struct ReminderSettings: View {
             } header: {
                 Text("课程")
             } footer: {
-                Text("按当前学期已知的北京时间排期。若已使用日历或 Scriptable 提醒，建议只保留一个渠道。")
+                Text("按常用学期已知的北京时间排期。若已使用日历或 Scriptable 提醒，建议只保留一个渠道。")
             }
             Section("考试与学业") {
                 Toggle("考前提醒", isOn: toggle(\.exams))

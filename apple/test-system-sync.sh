@@ -2,6 +2,12 @@
 # 只给本次创建的空白模拟器内的测试进程预授权。QA App 通过界面测试自己的首次授权流程。
 set -euo pipefail
 cd "$(dirname "$0")"
+case "${1:-sync}" in
+    sync) suite=SystemSyncTests ;;
+    calendar-first) suite=CalendarFirstTests ;;
+    notifications) suite=SystemSyncTests/testLocalNotificationQueueAndPrivacy ;;
+    *) echo '用法  ./test-system-sync.sh [sync|calendar-first|notifications]' >&2; exit 2 ;;
+esac
 name="NufeIntegrations-$(uuidgen)"
 device="$(xcrun simctl create "$name" com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro-Max)"
 cleanup() {
@@ -13,11 +19,11 @@ cleanup() {
 trap cleanup EXIT
 xcrun simctl bootstatus "$device" -b
 build="$PWD/build/system-sync-tests"
-flags=(-project Kebiao.xcodeproj -scheme Kebiao -configuration Debug
+flags=(-jobs 5 -project Kebiao.xcodeproj -scheme Kebiao -configuration Debug
     -destination "platform=iOS Simulator,id=$device" -derivedDataPath "$build"
     -parallel-testing-enabled NO BUNDLE_PREFIX=wiki.nufe.kebiao.qa
     APP_GROUP=group.wiki.nufe.kebiao.qa NUFE_PLANNER_TESTS=1
-    -only-testing:KebiaoUITests/SystemSyncTests)
+    -only-testing:"KebiaoUITests/$suite")
 xcodebuild -quiet "${flags[@]}" build-for-testing
 for app in "$build/Build/Products/Debug-iphonesimulator/"{Kebiao,KebiaoUITests-Runner}.app; do
     bundle="$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")"

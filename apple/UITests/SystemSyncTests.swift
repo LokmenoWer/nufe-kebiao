@@ -4,10 +4,10 @@ import XCTest
 
 /// 仅在新建的空白模拟器运行。测试进程独立读取系统数据库，避免仅检查应用自己的同步状态。
 @MainActor
-final class SystemSyncTests: XCTestCase {
+class PlannerTestCase: XCTestCase {
     let app = XCUIApplication()
 
-    private func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
+    fileprivate func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
         if !element.waitForExistence(timeout: 2) && !app.alerts.firstMatch.exists { app.swipeUp() }
         guard element.waitForExistence(timeout: 6) else {
             XCTFail("未找到 \(element)", file: file, line: line)
@@ -23,14 +23,14 @@ final class SystemSyncTests: XCTestCase {
         element.tap()
     }
 
-    private func evidence(_ name: String) {
+    fileprivate func evidence(_ name: String) {
         let frame = XCTAttachment(screenshot: app.screenshot())
         frame.name = name
         frame.lifetime = .keepAlways
         add(frame)
     }
 
-    private func allow(_ service: String) throws {
+    fileprivate func allow(_ service: String) throws {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let allow = springboard.buttons["kTCCService\(service)-allow-button"].firstMatch
         let appeared = allow.waitForExistence(timeout: 10)
@@ -45,7 +45,7 @@ final class SystemSyncTests: XCTestCase {
         XCTFail("系统授权页仍未关闭")
     }
 
-    private func reminders(_ store: EKEventStore, list: EKCalendar) async throws -> [EKReminder] {
+    fileprivate func reminders(_ store: EKEventStore, list: EKCalendar) async throws -> [EKReminder] {
         let identifiers: [String]? = await withCheckedContinuation { result in
             _ = store.fetchReminders(matching: store.predicateForReminders(in: [list])) { rows in
                 result.resume(returning: rows?.map(\.calendarItemIdentifier))
@@ -54,18 +54,127 @@ final class SystemSyncTests: XCTestCase {
         return try XCTUnwrap(identifiers).map { try XCTUnwrap(store.calendarItem(withIdentifier: $0) as? EKReminder) }
     }
 
-    private func flip(_ id: String) throws {
+    fileprivate func flip(_ id: String) throws {
         let control = app.switches[id]
         XCTAssertTrue(control.waitForExistence(timeout: 8))
         if !control.isHittable { app.swipeUp() }
         control.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
     }
 
-    func testLocalNotificationQueueAndPrivacy() throws {
+    fileprivate func requireFixture() throws {
         continueAfterFailure = false
         try XCTSkipUnless(Bundle(for: Self.self).bundleIdentifier == "wiki.nufe.kebiao.qa.uitests")
         try XCTSkipUnless(
             ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"]?.hasPrefix("NufeIntegrations-") == true)
+    }
+}
+
+@MainActor
+final class CalendarFirstTests: PlannerTestCase {
+    func testCalendarFirstAndRefusedReminderAccess() async throws {
+        try requireFixture()
+        let store = EKEventStore()
+        let checklist = "南财课表 · 待办"
+        let agenda = "南财课表 · 课程与考试"
+        XCTAssertFalse(store.calendars(for: .reminder).contains { $0.title == checklist })
+        XCTAssertFalse(store.calendars(for: .event).contains { $0.title == agenda })
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        app.launch()
+        try tap(app.buttons["setup.demo"])
+        try tap(app.tabBars.buttons["我的"])
+        try tap(app.buttons["planner.settings"])
+        try tap(app.buttons["planner.calendar"])
+        try tap(app.buttons["继续"])
+        try allow("Calendar")
+        XCTAssertTrue(app.staticTexts[agenda].waitForExistence(timeout: 8))
+        try tap(app.buttons["planner.refresh"])
+        store.reset()
+        let matching = store.calendars(for: .event).filter { $0.title == agenda }
+        XCTAssertEqual(matching.count, 1)
+        let calendarID = try XCTUnwrap(matching.first?.calendarIdentifier)
+        let start = Date().addingTimeInterval(-86400)
+        let end = start.addingTimeInterval(180 * 86400)
+        let initial = store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: matching))
+        let ids = Set(initial.compactMap(\.calendarItemIdentifier))
+        XCTAssertGreaterThan(ids.count, 50)
+        XCTAssertFalse(store.calendars(for: .reminder).contains { $0.title == checklist })
+
+        try tap(app.buttons["planner.reminders"])
+        try tap(app.buttons["继续"])
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let deny = system.buttons.matching(
+            NSPredicate(
+                format: "identifier == %@ OR label IN %@",
+                "kTCCServiceReminders-deny-button", ["不允许", "Don’t Allow", "Don't Allow"])
+        ).firstMatch
+        XCTAssertTrue(deny.waitForExistence(timeout: 10))
+        deny.tap()
+        let issue = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '完全访问' AND label CONTAINS '提醒事项'"))
+            .firstMatch
+        XCTAssertTrue(issue.waitForExistence(timeout: 7))
+        XCTAssertTrue(app.staticTexts[agenda].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["planner.reminders.settings"].exists)
+        evidence("permission-refused")
+        store.reset()
+        XCTAssertFalse(store.calendars(for: .reminder).contains { $0.title == checklist })
+
+        app.terminate()
+        app.resetAuthorizationStatus(for: .reminders)
+        app.launch()
+        try tap(app.tabBars.buttons["我的"])
+        try tap(app.buttons["planner.settings"])
+        try tap(app.buttons["planner.reminders"])
+        try tap(app.buttons["继续"])
+        try allow("Reminders")
+        XCTAssertTrue(app.staticTexts["2 项"].waitForExistence(timeout: 8))
+        try tap(app.buttons["planner.refresh"])
+        XCTAssertFalse(issue.exists)
+        store.reset()
+        let list = try XCTUnwrap(store.calendars(for: .reminder).first { $0.title == checklist })
+        let tasks = try await reminders(store, list: list)
+        XCTAssertEqual(tasks.count, 2)
+        let original = try XCTUnwrap(store.calendar(withIdentifier: calendarID))
+        let events = store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: [original]))
+        XCTAssertEqual(events.count, initial.count)
+        XCTAssertEqual(Set(events.compactMap(\.calendarItemIdentifier)), ids)
+        evidence("calendar-first")
+        // 两项服务可能分别回报同意，但类方法的状态尚未刷新。交换授权顺序后，
+        // 必须仍然是同一清单、同一日历和相同事件，不能靠重建去解决状态问题。
+        let originalListID = list.calendarIdentifier
+        let originalTaskIDs = Set(tasks.map(\.calendarItemIdentifier))
+        for order in [["reminders", "calendar"], ["calendar", "reminders"]] {
+            app.terminate()
+            app.resetAuthorizationStatus(for: .reminders)
+            app.resetAuthorizationStatus(for: .calendar)
+            app.launch()
+            try tap(app.tabBars.buttons["我的"])
+            try tap(app.buttons["planner.settings"])
+            for mode in order {
+                let request = app.buttons["planner." + mode + ".request"]
+                try tap(request)
+                try allow(mode == "calendar" ? "Calendar" : "Reminders")
+                XCTAssertTrue(request.waitForNonExistence(timeout: 7))
+            }
+            try tap(app.buttons["planner.refresh"])
+            XCTAssertFalse(issue.exists)
+            XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '暂未找到可写'")).firstMatch.exists)
+            store.reset()
+            let writable = try XCTUnwrap(store.calendar(withIdentifier: calendarID))
+            let all = store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: [writable]))
+            XCTAssertEqual(ids, Set(all.compactMap(\.calendarItemIdentifier)))
+            let verify = try XCTUnwrap(store.calendar(withIdentifier: originalListID))
+            let updated = try await reminders(store, list: verify)
+            XCTAssertEqual(Set(updated.map(\.calendarItemIdentifier)), originalTaskIDs)
+            XCTAssertEqual(store.calendars(for: .reminder).filter { $0.title.hasPrefix(checklist) }.count, 1)
+            XCTAssertEqual(store.calendars(for: .event).filter { $0.title.hasPrefix(agenda) }.count, 1)
+        }
+    }
+}
+
+@MainActor
+final class SystemSyncTests: PlannerTestCase {
+    func testLocalNotificationQueueAndPrivacy() async throws {
+        try requireFixture()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
         let fresh = app.buttons["setup.demo"].waitForExistence(timeout: 2)
@@ -86,11 +195,21 @@ final class SystemSyncTests: XCTestCase {
                 timeout: 7))
         let generic = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "有一项安排即将开始")).firstMatch
         XCTAssertTrue(generic.waitForExistence(timeout: 6))
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "分钟后上课")).firstMatch.exists)
-        let shot = XCTAttachment(screenshot: app.screenshot())
-        shot.name = "local-queue"
-        shot.lifetime = .keepAlways
-        add(shot)
+        let details = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "分钟后上课")).firstMatch
+        XCTAssertFalse(details.exists)
+        evidence("local-queue")
+        try tap(app.navigationBars.buttons.firstMatch)
+        try flip("alerts.private")
+        try tap(queue)
+        XCTAssertTrue(details.waitForExistence(timeout: 8))
+        XCTAssertFalse(generic.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "60 / 60")).firstMatch.exists)
+        evidence("local-queue-visible")
+        try tap(app.navigationBars.buttons.firstMatch)
+        try flip("alerts.private")
+        try tap(queue)
+        XCTAssertTrue(generic.waitForExistence(timeout: 8))
+        XCTAssertFalse(details.exists)
         try tap(app.navigationBars.buttons.firstMatch)
         try flip("alerts.lessons")
         try tap(queue)
@@ -98,7 +217,15 @@ final class SystemSyncTests: XCTestCase {
             app.staticTexts.matching(
                 NSPredicate(format: "label CONTAINS %@ AND NOT label CONTAINS %@", "0 / 60", "60 / 60")
             ).firstMatch.waitForExistence(timeout: 7))
-        if fresh {
+        // 可单独运行，也可衔接完整的系统联动用例。按独立进程读到的系统闹钟核对，
+        // 避免把有课表但尚未连接系统的情况误当成已连接。
+        let store = EKEventStore()
+        var linkedAlarm = false
+        if let list = store.calendars(for: .reminder).first(where: { $0.title == "南财课表 · 待办" }) {
+            let tasks = try await reminders(store, list: list)
+            linkedAlarm = tasks.contains { $0.title?.contains("v2") == true && $0.alarms?.count == 1 && !$0.isCompleted }
+        }
+        if !linkedAlarm {
             XCTAssertTrue(
                 app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "暂无已安排的提醒")).firstMatch.waitForExistence(
                     timeout: 6))
@@ -180,10 +307,7 @@ final class SystemSyncTests: XCTestCase {
     }
 
     func testDedicatedListsRoundTrip() async throws {
-        continueAfterFailure = false
-        try XCTSkipUnless(Bundle(for: Self.self).bundleIdentifier == "wiki.nufe.kebiao.qa.uitests")
-        try XCTSkipUnless(
-            ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"]?.hasPrefix("NufeIntegrations-") == true)
+        try requireFixture()
         XCTAssertEqual(EKEventStore.authorizationStatus(for: .reminder), .fullAccess)
         XCTAssertEqual(EKEventStore.authorizationStatus(for: .event), .fullAccess)
         let checklist = "南财课表 · 待办"
@@ -271,6 +395,14 @@ final class SystemSyncTests: XCTestCase {
         XCTAssertEqual(synced.count, events.count + 1)
         XCTAssertTrue(originalIDs.isSubset(of: Set(synced.compactMap(\.calendarItemIdentifier))))
         XCTAssertEqual(store.calendars(for: .event).filter { $0.title.hasPrefix(agenda) }.count, 1)
+        try checkCalendarRecovery()
+        store.reset()
+        let same = try XCTUnwrap(store.calendar(withIdentifier: recovered.calendarIdentifier))
+        let unchanged = store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: [same]))
+        XCTAssertEqual(unchanged.count, synced.count)
+        XCTAssertEqual(
+            Set(unchanged.compactMap(\.calendarItemIdentifier)), Set(synced.compactMap(\.calendarItemIdentifier)))
+        XCTAssertEqual(store.calendars(for: .event).filter { $0.title.hasPrefix(agenda) }.count, 1)
         try tap(app.buttons["移除已同步的未来日程"])
         try tap(app.buttons["移除并停止"])
         XCTAssertTrue(app.buttons["恢复同步"].waitForExistence(timeout: 8))
@@ -297,6 +429,27 @@ final class SystemSyncTests: XCTestCase {
         XCTAssertEqual(preserved.first(where: { $0.title?.contains("v2") == true })?.alarms?.count, 1)
     }
 
+    private func checkCalendarRecovery() throws {
+        app.terminate()
+        app.resetAuthorizationStatus(for: .calendar)
+        app.launch()
+        try tap(app.tabBars.buttons["我的"])
+        try tap(app.buttons["planner.settings"])
+        let notice = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '完全访问' AND label CONTAINS '日历'"))
+            .firstMatch
+        let request = app.buttons["planner.calendar.request"]
+        if !request.waitForExistence(timeout: 3) { app.swipeUp() }
+        XCTAssertTrue(notice.waitForExistence(timeout: 6))
+        evidence("calendar-permission-removed")
+        try tap(request)
+        try allow("Calendar")
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 8))
+        XCTAssertFalse(request.exists)
+        try tap(app.buttons["planner.refresh"])
+        XCTAssertTrue(app.staticTexts["南财课表 · 课程与考试"].waitForExistence(timeout: 5))
+        XCTAssertFalse(notice.exists)
+    }
+
     private func checkRevokedAccess() throws {
         app.terminate()
         app.resetAuthorizationStatus(for: .reminders)
@@ -310,8 +463,7 @@ final class SystemSyncTests: XCTestCase {
         XCTAssertTrue(
             app.buttons.matching(NSPredicate(format: "label CONTAINS 'v2'")).firstMatch.waitForExistence(timeout: 5))
         try tap(app.navigationBars.buttons.firstMatch)
-        try tap(app.buttons["planner.reminders"])
-        try tap(app.buttons["planner.reminders"])
+        try tap(app.buttons["planner.reminders.request"])
         try allow("Reminders")
         XCTAssertTrue(app.staticTexts["3 项"].waitForExistence(timeout: 8))
         XCTAssertTrue(notice.waitForNonExistence(timeout: 6))

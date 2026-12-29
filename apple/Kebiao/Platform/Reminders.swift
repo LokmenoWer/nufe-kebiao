@@ -30,57 +30,60 @@ final class ReminderService: NSObject, UNUserNotificationCenterDelegate {
         return status == .authorized || status == .provisional
     }
 
-    func schedule(_ reminders: [ReminderPlan], needsPermission: Bool) async throws -> Int {
+    func schedule(_ reminders: [ReminderPlan], needsPermission: Bool) async throws -> ReminderQueue.Receipt {
         generation += 1
         let revision = generation
-        let pending = await center.pendingNotificationRequests()
-        guard revision == generation else { throw CancellationError() }
-        try Task.checkCancellation()
-        let current = Dictionary(
-            pending.filter { $0.identifier.hasPrefix(ReminderPlan.prefix) }
-                .map { ($0.identifier, $0.content) }, uniquingKeysWith: { first, _ in first })
-        let active = Set(reminders.map(\.id))
-        center.removePendingNotificationRequests(withIdentifiers: current.keys.filter { !active.contains($0) })
-        if needsPermission || !reminders.isEmpty {
-            let granted = await allowed()
-            guard revision == generation else { throw CancellationError() }
-            try Task.checkCancellation()
-            if !granted {
-                center.removePendingNotificationRequests(withIdentifiers: Array(current.keys))
-                throw CampusError.invalid("本机提醒未开启。请在「通知与提醒」中允许系统通知。")
-            }
+        return try await ReminderQueue.reconcile(
+            reminders, needsPermission: needsPermission,
+            check: {
+                try Task.checkCancellation()
+                guard revision == self.generation else { throw CancellationError() }
+            },
+            allowed: { await self.allowed() },
+            pending: { await self.pending() },
+            remove: { self.center.removePendingNotificationRequests(withIdentifiers: $0) },
+            add: { try await self.enqueue($0, revision: revision) })
+    }
+
+    private func enqueue(_ event: ReminderPlan, revision: Int) async throws {
+        let content = UNMutableNotificationContent()
+        content.title = event.title
+        content.body = event.body
+        content.sound = .default
+        content.userInfo = ["target": event.target, "date": Campus.ymd(event.day)]
+        if let id = event.taskID {
+            content.categoryIdentifier = Self.category
+            content.userInfo["task"] = id.uuidString
+            content.userInfo["due"] = event.at.timeIntervalSince1970
         }
-        for event in reminders {
-            try Task.checkCancellation()
-            guard revision == generation else { throw CancellationError() }
-            if let old = current[event.id], old.title == event.title, old.body == event.body,
-                (old.userInfo["task"] as? String) == event.taskID?.uuidString
-            {
-                continue
-            }
-            let content = UNMutableNotificationContent()
-            content.title = event.title
-            content.body = event.body
-            content.sound = .default
-            content.userInfo = ["target": event.target, "date": Campus.ymd(event.day)]
-            if let id = event.taskID {
-                content.categoryIdentifier = Self.category
-                content.userInfo["task"] = id.uuidString
-                content.userInfo["due"] = event.at.timeIntervalSince1970
-            }
-            var date = Campus.calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: event.at)
-            date.timeZone = Campus.zone
-            let trigger = UNCalendarNotificationTrigger(dateMatching: date, repeats: false)
+        var date = Campus.calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: event.at)
+        date.timeZone = Campus.zone
+        let trigger = UNCalendarNotificationTrigger(dateMatching: date, repeats: false)
+        do {
             try await center.add(UNNotificationRequest(identifier: event.id, content: content, trigger: trigger))
             if cleared > revision {
                 center.removePendingNotificationRequests(withIdentifiers: [event.id])
                 throw CancellationError()
             }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            guard revision == generation else { throw CancellationError() }
+            let failure = error as NSError
+            // 只展示系统代码，避免错误正文带出课程或待办。
+            if failure.domain == UNErrorDomain {
+                if failure.code == UNError.Code.notificationsNotAllowed.rawValue, !(await allowed()) {
+                    throw ReminderQueue.Failure.denied
+                }
+                if failure.code == UNError.Code.notificationInvalidNoDate.rawValue
+                    || failure.code == UNError.Code.notificationInvalidNoContent.rawValue
+                {
+                    throw ReminderQueue.Failure.invalid(failure.code)
+                }
+            }
+            throw ReminderQueue.Failure.temporary(failure.code)
         }
-        guard !reminders.isEmpty else { return 0 }
-        let queued = await self.pending()
-        guard revision == generation else { throw CancellationError() }
-        return queued.filter { active.contains($0.id) }.count
     }
 
     /// 从系统读取真实的通知队列，避免把准备排期但未获权限的条目显示为已安排。

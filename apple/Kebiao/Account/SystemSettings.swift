@@ -56,7 +56,7 @@ struct SystemSettings: View {
                     controls(.reminders, book.taskList?.list)
                     if book.taskList != nil { details(.reminders) }
                     if book.taskList == nil
-                        || (SystemArea.reminders.authorized && planner.problems[.reminders]?.missingDestination == true)
+                        || planner.problems[.reminders]?.missingDestination == true
                     {
                         Button("连接已有的课表清单", systemImage: "list.bullet.rectangle") {
                             Task { existing = await planner.availableTaskLists(model) }
@@ -83,7 +83,7 @@ struct SystemSettings: View {
                     }
                     controls(.calendar, book.courseCalendar?.list)
                     if book.courseCalendar == nil
-                        || (SystemArea.calendar.authorized && planner.problems[.calendar]?.missingDestination == true)
+                        || planner.problems[.calendar]?.missingDestination == true
                     {
                         RecoverCalendarButton(
                             lessons: book.courseCalendar?.lessons ?? lessons, exams: book.courseCalendar?.exams ?? exams)
@@ -215,9 +215,20 @@ struct SystemSettings: View {
         }
         if let issue = planner.problems[area] {
             NoteBox(message: issue.message, color: .orange)
-            if !area.authorized {
+            if !issue.missingDestination && !area.authorized && area.canRequest, target?.enabled == true {
+                Button("重新授权并同步", systemImage: "hand.raised") {
+                    Task { await planner.connect(area, model: model) }
+                }
+                .accessibilityIdentifier(area == .calendar ? "planner.calendar.request" : "planner.reminders.request")
+                .disabled(planner.busy || !model.allowsSystemWrites)
+            }
+            if !issue.missingDestination && !area.authorized {
                 #if os(iOS)
-                if let url = URL(string: UIApplication.openSettingsURLString) { Link("打开系统设置", destination: url) }
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    Link("打开系统设置", destination: url)
+                        .accessibilityIdentifier(
+                            area == .calendar ? "planner.calendar.settings" : "planner.reminders.settings")
+                }
                 #else
                 Text("请前往系统设置的“隐私与安全性”，允许访问\(area.rawValue)。")
                     .font(.footnote).foregroundStyle(.secondary)

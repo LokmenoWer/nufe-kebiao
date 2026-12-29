@@ -6,8 +6,33 @@ enum SystemArea: String, CaseIterable, Identifiable {
     var id: Self { self }
     var entity: EKEntityType { self == .reminders ? .reminder : .event }
     var title: String { self == .reminders ? "南财课表 · 待办" : "南财课表 · 课程与考试" }
-    var authorized: Bool { EKEventStore.authorizationStatus(for: entity) == .fullAccess }
-    var permissionError: CampusError { .invalid("请在系统设置中允许南财课表完全访问“\(rawValue)”。") }
+    var status: EKAuthorizationStatus { EKEventStore.authorizationStatus(for: entity) }
+    var authorized: Bool { status == .fullAccess }
+    // 请求成功的回调与类方法的状态可能不同步。仅本次会话明确获准，
+    // 且新的 EventKit 连接也能读到对应可写来源时，才认可这次授权。
+    // 拒绝、受限、仅写入或尚未请求过时均不可用，授权结果不落盘。
+    func hasAccess(afterGrant granted: Bool) -> Bool {
+        switch status {
+        case .fullAccess: return true
+        case .notDetermined where granted:
+            let fresh = EKEventStore()
+            let readable = fresh.calendars(for: entity).contains { $0.allowsContentModifications }
+            let current = status
+            return current == .fullAccess || (current == .notDetermined && readable)
+        default: return false
+        }
+    }
+
+    var canRequest: Bool {
+        switch status {
+        case .notDetermined, .writeOnly: true
+        default: false
+        }
+    }
+    var permissionError: CampusError {
+        if canRequest { return .invalid("需要“\(rawValue)”的完全访问权限。授权后可继续同步。") }
+        return .invalid("请在系统设置中允许南财课表完全访问“\(rawValue)”。")
+    }
     var unavailable: MissingPlannerDestination { MissingPlannerDestination(area: self) }
 
     func dedicatedName(_ name: String) -> Bool {
@@ -34,36 +59,52 @@ struct ExistingTaskList: Identifiable {
 @MainActor
 final class PlannerStore {
     private var store = EKEventStore()
+    private var confirmed = Set<SystemArea>()
     private(set) lazy var calendarWriter = CalendarWriter()
 
+    private func hasAccess(_ area: SystemArea) -> Bool {
+        let access = area.hasAccess(afterGrant: confirmed.contains(area))
+        if !access || area.status != .notDetermined { confirmed.remove(area) }
+        return access
+    }
+
     func authorize(_ area: SystemArea) async throws {
-        if !area.authorized {
-            let allowed: Bool
-            switch area {
-            case .reminders: allowed = try await store.requestFullAccessToReminders()
-            case .calendar: allowed = try await store.requestFullAccessToEvents()
-            }
-            guard allowed else { throw area.permissionError }
-            // 另一项服务可能已在授权前缓存了旧权限。丢弃旧对象，并等待系统状态与授权回调一致。
-            store.reset()
-            store = EKEventStore()
-            if area == .calendar { calendarWriter = CalendarWriter() }
-            if EKEventStore.authorizationStatus(for: area.entity) == .notDetermined {
-                store.refreshSourcesIfNecessary()
-                _ = store.calendars(for: area.entity)
-            }
-            for _ in 0..<8 {
-                if area.authorized { return }
-                try await Task.sleep(for: .milliseconds(125))
-            }
-            guard area.authorized else {
-                throw CampusError.invalid("系统已同意访问“\(area.rawValue)”，权限状态尚未更新。请稍后重试。")
-            }
+        if hasAccess(area) { return }
+        switch area.status {
+        case .fullAccess: return
+        case .notDetermined, .writeOnly: break
+        default: throw area.permissionError
         }
+
+        // 另一类数据可能已建立连接。分开申请权限，防止复用先前的授权状态。
+        let request = EKEventStore()
+        let allowed: Bool
+        switch area {
+        case .reminders: allowed = try await request.requestFullAccessToReminders()
+        case .calendar: allowed = try await request.requestFullAccessToEvents()
+        }
+        try Task.checkCancellation()
+        guard allowed else { throw area.permissionError }
+        // 先用获准的实例建立新的读取会话，避免沿用授权前缓存的空列表。
+        store.reset()
+        store = request
+        store.reset()
+        for attempt in 0..<8 {
+            if area.hasAccess(afterGrant: allowed) {
+                let waiting = area.status == .notDetermined
+                if waiting { confirmed.insert(area) }
+                if area == .calendar { calendarWriter = CalendarWriter(granted: waiting) }
+                return
+            }
+            let status = area.status
+            if status == .denied || status == .restricted { throw area.permissionError }
+            if attempt < 7 { try await Task.sleep(for: .milliseconds(180)) }
+        }
+        throw CampusError.invalid("系统已同意访问“\(area.rawValue)”，暂未找到可写的系统账户。请检查账户后重试。")
     }
 
     func existingTaskLists() throws -> [ExistingTaskList] {
-        guard SystemArea.reminders.authorized else { throw SystemArea.reminders.permissionError }
+        guard hasAccess(.reminders) else { throw SystemArea.reminders.permissionError }
         reset()
         return store.calendars(for: .reminder).compactMap { list in
             let title = list.title
@@ -75,7 +116,7 @@ final class PlannerStore {
     }
 
     func create(_ area: SystemArea) throws -> PlannerDestination {
-        guard area.authorized else { throw area.permissionError }
+        guard hasAccess(area) else { throw area.permissionError }
         let existing = store.calendars(for: area.entity)
         let preferred = area == .reminders ? store.defaultCalendarForNewReminders() : store.defaultCalendarForNewEvents
         guard
@@ -97,7 +138,8 @@ final class PlannerStore {
     }
 
     func destination(_ target: PlannerDestination, area: SystemArea) throws -> EKCalendar {
-        try store.destination(target, area: area)
+        guard hasAccess(area) else { throw area.permissionError }
+        return try store.writableCalendar(target, area: area)
     }
 
     // 前台恢复后同一个 store 可能仍然返回旧对象。每轮批量修改独立提交，轮次间不保留 EK 对象。
@@ -227,8 +269,7 @@ private extension EKReminder {
 }
 
 private extension EKEventStore {
-    func destination(_ target: PlannerDestination, area: SystemArea) throws -> EKCalendar {
-        guard area.authorized else { throw area.permissionError }
+    func writableCalendar(_ target: PlannerDestination, area: SystemArea) throws -> EKCalendar {
         guard let list = calendar(withIdentifier: target.identifier) else {
             throw MissingPlannerDestination(area: area, missing: true)
         }
@@ -259,6 +300,9 @@ private extension EKEvent {
 /// 整学期的 EventKit 批量查询与提交不占用界面线程，只有值类型的计划和结果跨越隔离边界。
 actor CalendarWriter {
     private let store = EKEventStore()
+    private let granted: Bool
+
+    init(granted: Bool = false) { self.granted = granted }
 
     /// 仅查询有本地排课的时间段和用户确认的专用日历。跨段的日程按系统标识去重。
     private func published(in list: EKCalendar, plan: CalendarPlan, now: Date) throws -> [String: EKEvent] {
@@ -281,7 +325,7 @@ actor CalendarWriter {
 
     /// 退出或换机后，不从任何备份继承写权限。要用户选择同名专用日历，并逐项核对来源、课次和名称。
     func schedules(for book: Notebook, lessons: Bool, exams: Bool, now: Date) throws -> [ExistingSchedule] {
-        guard SystemArea.calendar.authorized else { throw SystemArea.calendar.permissionError }
+        guard SystemArea.calendar.hasAccess(afterGrant: granted) else { throw SystemArea.calendar.permissionError }
         store.reset()
         defer { store.reset() }
         var choices: [ExistingSchedule] = []
@@ -326,7 +370,8 @@ actor CalendarWriter {
         try Task.checkCancellation()
         store.reset()
         defer { store.reset() }
-        let list = try store.destination(connection.list, area: .calendar)
+        guard SystemArea.calendar.hasAccess(afterGrant: granted) else { throw SystemArea.calendar.permissionError }
+        let list = try store.writableCalendar(connection.list, area: .calendar)
         let plan = CalendarPlan(book: book, connection: connection, now: now)
         var lookup: [String: [EKEvent]] = [:]
         for item in try published(in: list, plan: plan, now: now).values {

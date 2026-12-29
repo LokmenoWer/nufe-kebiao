@@ -349,10 +349,10 @@ final class AppModel {
                 let all = book.allReminders(at: .now)
                 let next = Array(all.prefix(ReminderPlan.capacity))
                 reminderOverflow = all.count - next.count
-                let count = try await reminders.schedule(next, needsPermission: book.needsNotifications)
+                let receipt = try await reminders.schedule(next, needsPermission: book.needsNotifications)
                 try Task.checkCancellation()
-                scheduledCount = count
-                reminderError = count < next.filter({ $0.at > .now }).count ? "部分本机提醒未排入队列，请打开提醒明细重新排期。" : nil
+                scheduledCount = receipt.count
+                reminderError = receipt.message
             } catch is CancellationError { return } catch {
                 guard !Task.isCancelled else { return }
                 scheduledCount = 0
@@ -376,16 +376,25 @@ final class AppModel {
     func refreshAlerts() async -> [ReminderPlan] {
         guard allowsSystemWrites, let book = notebook else { return [] }
         updateReminders(book)
-        await planUpdate?.value
-        let actual = await reminders.pending()
-        guard notebook?.id == book.id else { return [] }
-        scheduledCount = actual.count
-        return actual
+        // 前台恢复、隐私开关和系统清单变动都可能触发新排期。只展示最近一轮的队列。
+        while !Task.isCancelled, notebook?.id == book.id {
+            let update = planUpdate
+            await update?.value
+            guard update == planUpdate else { continue }
+            let actual = await reminders.pending()
+            guard update == planUpdate, notebook?.id == book.id else { continue }
+            scheduledCount = actual.count
+            return actual
+        }
+        return []
     }
 
     func finishBackgroundUpdate() async {
         await planner.waitForPendingWrites()
-        await planUpdate?.value
+        while let update = planUpdate, !Task.isCancelled {
+            await update.value
+            if update == planUpdate { break }
+        }
     }
 
     func selectCached(_ id: Int) {
