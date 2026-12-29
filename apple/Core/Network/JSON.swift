@@ -93,6 +93,7 @@ enum JSON: Codable, Sendable, Equatable, ExpressibleByStringLiteral, Expressible
 enum CampusError: LocalizedError, Equatable, Sendable {
     case invalid(String)
     case server(Int, String)
+    case responseCode(Int)
     case expired
     case unavailable
     case interrupted
@@ -105,6 +106,7 @@ enum CampusError: LocalizedError, Equatable, Sendable {
     var errorDescription: String? {
         switch self {
         case .invalid(let text), .server(_, let text): text
+        case .responseCode(let code): "教务接口返回错误码 \(code)，请稍后再试。"
         case .expired: "登录已过期，请重新登录。之前的课表仍可离线查看。"
         case .unavailable: "暂时无法连接，请检查网络后重试。"
         case .interrupted: "请求已取消。"

@@ -17,7 +17,8 @@ enum SchoolPayload {
             page.utf8.count < 8192
             && ["请登录", "请先登录", "登录已过期", "未登录", "会话已失效", "session expired"].contains { page.contains($0) }
         if hasForm || shortMessage { throw CampusError.expired }
-        if page.contains("500 internal server error") || page.contains("whitelabel error page")
+        if page.contains("500 internal server error") { throw CampusError.responseCode(500) }
+        if page.contains("whitelabel error page")
             || page.contains("<title>系统维护") || page.contains("<title>系统错误")
         {
             throw CampusError.invalid("教务系统返回了错误页。当前课表和登录记录已保留，请稍后再试。")
@@ -32,7 +33,7 @@ enum SchoolPayload {
         let failure = value["success"] == .bool(false) || !value["error"].text.isEmpty || !value["exception"].text.isEmpty
         if let status = value["status"].int ?? (failure ? value["code"].int : nil) {
             if [401, 403].contains(status) { throw CampusError.expired }
-            if (400..<600).contains(status) { throw CampusError.invalid("教务系统返回错误码 \(status)，请稍后再试。") }
+            if (400..<600).contains(status) { throw CampusError.responseCode(status) }
         }
         if failure { throw CampusError.invalid("教务系统未能完成请求，请稍后再试。") }
         return value

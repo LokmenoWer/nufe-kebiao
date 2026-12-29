@@ -128,12 +128,26 @@ actor MobilePortal {
             if response.statusCode == 429 || response.statusCode >= 500 {
                 throw CampusError.schoolHTTP(response.statusCode, feature: "移动教务")
             }
-            let value: JSON = response.statusCode == 200 ? try JSON.parse(data) : .null
+            let value: JSON
+            if response.statusCode == 200 {
+                do {
+                    value = try JSON.parse(SchoolPayload.checked(data, ajax: true))
+                } catch CampusError.expired {
+                    if session?.token == token { session = nil }
+                    if attempt == 0 { continue }
+                    throw Self.signIn
+                }
+            } else {
+                value = .null
+            }
             let result = value.pick("result", "code").or("0")
             if response.statusCode == 401 || (300..<400).contains(response.statusCode) || result == "401" {
                 if session?.token == token { session = nil }
                 if attempt == 0 { continue }
                 throw Self.signIn
+            }
+            if let code = Int(result), code == 429 || (500...599).contains(code) {
+                throw CampusError.responseCode(code)
             }
             guard response.statusCode == 200, ["0", "200"].contains(result), value["success"] != .bool(false) else {
                 throw CampusError.invalid("学校移动教务暂未提供此项数据，请确认该服务已开放。")

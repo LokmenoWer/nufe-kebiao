@@ -46,10 +46,10 @@ struct GradesView: View {
                 }
                 if !all.isEmpty || model.web != nil || model.kind == .school {
                     NavigationLink {
-                        GradeTrend(semester: $semester)
+                        GradeTrend(semester: $semester, visible: $visible)
                     } label: {
                         Label(visible ? "学期趋势" : "显示成绩后查看学期趋势", systemImage: "chart.xyaxis.line")
-                    }.disabled(!visible)
+                    }
                 }
             } footer: {
                 Text("绩点按已发布且有绩点的课程学分加权，仅供参考。")
@@ -125,7 +125,43 @@ struct GradesView: View {
             exportFile = ExportFile(data: Data())
             if case .failure(let problem) = result { error = problem.localizedDescription }
         }
+        .modifier(ScorePrivacy(visible: $visible))
+    }
+}
+
+private struct ScorePrivacy: ViewModifier {
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var phase
+    @Binding var visible: Bool
+    var requireVisible = false
+
+    func body(content: Content) -> some View {
+        Group {
+            if requireVisible && !visible {
+                Button {
+                    visible = true
+                } label: {
+                    VStack(spacing: 16) {
+                        Image(systemName: "eye.slash").font(.largeTitle).foregroundStyle(.secondary)
+                        Text("成绩已隐藏").font(.title3.weight(.semibold))
+                        Text("显示成绩").font(.headline).foregroundStyle(.white)
+                            .padding(.horizontal, 24).padding(.vertical, 13)
+                            .background(Color.inkBlue, in: Capsule())
+                    }.padding().contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityLabel("成绩已隐藏，显示成绩")
+                .accessibilityIdentifier("grade.resume")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                content
+            }
+        }
         .privacySensitive()
+        .opacity(phase == .active ? 1 : 0)
+        .accessibilityHidden(phase != .active)
+        .onChange(of: phase) { _, state in
+            if state == .background && model.prefs.redactScores { visible = false }
+        }
     }
 }
 
@@ -149,20 +185,23 @@ private struct GradeDetail: View {
                     ),
                 ])
             }
-            if visible, row["process_available"].yes, let lesson = row["process_lesson_id"].int,
+            if row["process_available"].yes, let lesson = row["process_lesson_id"].int,
                 let type = row["process_grade_type_id"].int
             {
                 NavigationLink("过程性成绩") {
                     AcademicList(request: .process(lesson, type)) { data in
-                        if !data["lesson"].text.isEmpty { Text(data["lesson"].text).font(.headline) }
-                        RecordRows(data["rows"].list, empty: "学校未发布成绩明细") { item in
-                            Section { FieldList(pairs: GradeSheet.processFields(row: item, titles: data["titles"])) }
+                        if visible {
+                            if !data["lesson"].text.isEmpty { Text(data["lesson"].text).font(.headline) }
+                            RecordRows(data["rows"].list, empty: "学校未发布成绩明细") { item in
+                                Section { FieldList(pairs: GradeSheet.processFields(row: item, titles: data["titles"])) }
+                            }
                         }
                     }
+                    .modifier(ScorePrivacy(visible: $visible, requireVisible: true))
                     .navigationTitle("过程性成绩").compactTitle()
                 }
             }
-        }.navigationTitle("成绩明细").compactTitle().privacySensitive()
+        }.navigationTitle("成绩明细").compactTitle().modifier(ScorePrivacy(visible: $visible))
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
                     Button(visible ? "隐藏成绩" : "显示成绩", systemImage: visible ? "eye.slash" : "eye") { visible.toggle() }
@@ -175,6 +214,7 @@ private struct GradeTrend: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @Binding var semester: Int
+    @Binding var visible: Bool
     @State private var job: Task<Void, Never>?
     @State private var progress = 0
     @State private var total = 0
@@ -197,10 +237,10 @@ private struct GradeTrend: View {
     var body: some View {
         Group {
             if model.web != nil {
-                AcademicList(request: .trend) { data in content(data["trend"].list) }
+                AcademicList(request: .trend) { data in if visible { content(data["trend"].list) } }
             } else {
                 List {
-                    if model.kind == .school {
+                    if visible && model.kind == .school {
                         let terms = model.notebook?.gradeHistory ?? []
                         let missing = terms.filter { model.cached(.grades($0.id)) == nil }
                         Section {
@@ -230,10 +270,12 @@ private struct GradeTrend: View {
                             Text("趋势基于本机记录。一次最多查询最近 12 个学期，离开此页会停止，请勿频繁刷新。")
                         }
                     }
-                    content(cachedRows)
+                    if visible { content(cachedRows) }
                 }
             }
-        }.navigationTitle("学期趋势").compactTitle().privacySensitive()
+        }.modifier(ScorePrivacy(visible: $visible, requireVisible: true))
+            .navigationTitle("学期趋势").compactTitle()
+            .onChange(of: visible) { _, show in if !show { job?.cancel() } }
             .onDisappear { job?.cancel() }
     }
 
@@ -257,6 +299,7 @@ private struct GradeTrend: View {
                     progress += 1
                     if let failure = error as? CampusError {
                         if failure.requiresLogin { break }
+                        if case .responseCode(let code) = failure, code == 429 || code >= 500 { break }
                         if case .server(let status, _) = failure, status == 429 || status == 403 || status >= 500 { break }
                     }
                     if error is URLError || errors.count >= 2 { break }

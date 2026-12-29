@@ -356,6 +356,11 @@ struct StudentInfoView: View {
                 let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options)
             else { throw CampusError.invalid("学籍照片格式异常。") }
             avatar = image
-        } catch { if !Task.isCancelled && photo { message = error.localizedDescription } }
+            model.connections.add(.avatar, .success)
+        } catch {
+            guard !Task.isCancelled, photo, model.notebook?.id == id else { return }
+            model.connections.add(.avatar, .failure(error))
+            message = error.localizedDescription
+        }
     }
 }

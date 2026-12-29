@@ -152,6 +152,34 @@ extension SelectionDraft {
     }
 }
 
+/// PUT 已发出但未拿到可核实的回执。回到计划列表确认前不能重发。
+struct UnconfirmedPlan: LocalizedError {
+    let cause: any Error
+    var errorDescription: String? { "保存结果尚未确认。" + cause.localizedDescription }
+}
+
+extension JSON {
+    func confirmsPlan(_ previous: JSON) -> Bool {
+        guard let id = previous["id"].int, id > 0, self["id"].int == id,
+            let turn = previous["turn_id"].int, self["turn_id"].int == turn,
+            let student = previous["student_id"].int, self["student_id"].int == student,
+            self["mode"] == previous["mode"], !self["status"].text.isEmpty
+        else { return false }
+        let ids = previous["lessons"].list.compactMap { $0["id"].int }
+        return !ids.isEmpty && ids.count == previous["lessons"].list.count
+            && self["lessons"].list.count == ids.count && self["lessons"].list.compactMap { $0["id"].int } == ids
+    }
+
+    func confirmsSave(turn: JSON, draft: SelectionDraft, replacing previous: JSON?) -> Bool {
+        guard self.matchesTurn(turn), let id = self["id"].int, id > 0, previous == nil || previous?["id"].int == id,
+            self["mode"].text == draft.mode.rawValue, !self["status"].text.isEmpty,
+            self["auto_drop"] == .bool(false), self["monitor_first"] == .bool(false),
+            self["lessons"].list.count == draft.ids.count
+        else { return false }
+        return self["lessons"].list.compactMap { $0["id"].int } == draft.ids
+    }
+}
+
 extension ServiceClient {
     func lessonCounts(_ ids: [Int]) async throws -> (counts: [Int: Int], date: Date) {
         guard !ids.isEmpty, ids.count <= 500, Set(ids).count == ids.count, ids.allSatisfy({ $0 > 0 }) else {
@@ -210,14 +238,15 @@ extension ServiceClient {
             throw CampusError.invalid("该选课批次已结束。")
         }
         try Task.checkCancellation()
-        let receipt = try await call("/api/course-selection/plans", body: payload, put: true)
-        guard receipt.matchesTurn(turn), receipt["id"].int != nil,
-            receipt["mode"].text == draft.mode.rawValue,
-            receipt["lessons"].list.compactMap({ $0["id"].int }) == draft.ids
-        else {
-            throw CampusError.invalid("保存回执不完整，请到「我的计划」核对。")
+        do {
+            let receipt = try await call("/api/course-selection/plans", body: payload, put: true)
+            guard receipt.confirmsSave(turn: turn, draft: draft, replacing: previous) else {
+                throw CampusError.invalid("保存回执与确认的志愿不一致或缺少信息。")
+            }
+            return receipt
+        } catch {
+            throw UnconfirmedPlan(cause: error)
         }
-        return receipt
     }
 
     enum PlanAction { case cancel, run }
@@ -238,13 +267,14 @@ extension ServiceClient {
         if action == .cancel {
             guard result["ok"].yes else { throw CampusError.invalid("未能核对取消结果，请刷新计划。") }
             let updated = try await academic(.plans)
-            guard let row = updated["plans"].list.first(where: { $0["id"].int == id }), row["status"].text == "cancelled"
+            guard !updated["stale"].yes, let row = updated["plans"].list.first(where: { $0["id"].int == id }),
+                row.confirmsPlan(plan), row["status"].text == "cancelled"
             else {
                 throw CampusError.invalid("已请求取消，尚未核实结果。请刷新计划。")
             }
             return row
         }
-        guard result["id"].int == id else { throw CampusError.invalid("未取得完整执行回执，请刷新核对，勿重复提交。") }
+        guard result.confirmsPlan(plan) else { throw CampusError.invalid("未取得完整执行回执，请刷新核对，勿重复提交。") }
         return result
     }
 }

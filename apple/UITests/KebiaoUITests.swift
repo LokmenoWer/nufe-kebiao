@@ -513,6 +513,80 @@ final class KebiaoUITests: XCTestCase {
         evidence("pending-merged")
     }
 
+    private func leaveAndReturn() {
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8) || app.state == .runningBackgroundSuspended)
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
+    }
+
+    func testRosterSearchReloadAndPrivacy() throws {
+        beginDemoLogin("demo", account: "2099105029")
+        open(app.buttons["schedule.search"])
+        let query = app.searchFields.firstMatch
+        open(query)
+        query.typeText("DEMO01.01\n")
+        let course = app.buttons.matching(NSPredicate(format: "label CONTAINS '高等数学'")).firstMatch
+        open(course)
+        open(app.cells.containing(.staticText, identifier: "查看同班同学").firstMatch)
+        let codes = app.switches["classmates.codes"].firstMatch
+        XCTAssertTrue(codes.waitForExistence(timeout: 8))
+        XCTAssertTrue(textContaining("周雨桐").exists)
+        XCTAssertFalse(textContaining("00991002").exists)
+        evidence("roster")
+        codes.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        XCTAssertTrue(textContaining("00991002").waitForExistence(timeout: 5))
+        open(app.buttons["classmates.reload"])
+        XCTAssertTrue(codes.waitForExistence(timeout: 8))
+        XCTAssertEqual(codes.value as? String, "0")
+        XCTAssertFalse(textContaining("00991002").exists)
+        open(query)
+        query.typeText("00991002\n")
+        XCTAssertTrue(textContaining("周雨桐").exists)
+        XCTAssertFalse(textContaining("林可").exists)
+        codes.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        XCTAssertTrue(textContaining("00991002").waitForExistence(timeout: 4))
+        leaveAndReturn()
+        XCTAssertTrue(textContaining("林可").waitForExistence(timeout: 6))
+        XCTAssertFalse(textContaining("00991002").exists)
+        XCTAssertEqual(codes.value as? String, "0")
+        evidence("roster-return")
+    }
+
+    func testDemoNotificationPersistsReadStatus() throws {
+        try enterDemoService(account: "2099105032")
+        studyItem("教务通知")
+        let row = app.buttons.matching(NSPredicate(format: "identifier == 'notice.row' AND label CONTAINS '期末考试安排已发布'"))
+            .firstMatch
+        open(row)
+        if app.buttons["在教务系统标为已读"].waitForExistence(timeout: 2) {
+            open(app.buttons["在教务系统标为已读"])
+        }
+        XCTAssertTrue(app.staticTexts["已读"].firstMatch.waitForExistence(timeout: 7))
+        evidence("notice-receipt")
+        open(app.buttons["完成"].firstMatch)
+        open(app.buttons["刷新"].firstMatch)
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        XCTAssertEqual(row.value as? String, "已读")
+        open(row)
+        XCTAssertTrue(app.staticTexts["已读"].firstMatch.waitForExistence(timeout: 7))
+        XCTAssertFalse(app.buttons["在教务系统标为已读"].exists)
+        open(app.buttons["完成"].firstMatch)
+        navigate(to: "我的")
+        open(app.buttons["connections.open"].firstMatch)
+        let entries = app.descendants(matching: .any).matching(identifier: "connections.row")
+        XCTAssertTrue(entries.firstMatch.waitForExistence(timeout: 5))
+        let notice = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS '教务通知' AND identifier == 'connections.row'")
+        ).firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 5))
+        XCTAssertFalse(notice.label.contains("2099105032"))
+        evidence("connection-log")
+        open(app.buttons["connections.clear"])
+        open(app.buttons["清空记录"])
+        XCTAssertTrue(textContaining("还没有连接记录").waitForExistence(timeout: 6))
+    }
+
     func testNoticeUnreadAndTaskFromDetail() throws {
         launch(["-OfflinePreview", "-Study"])
         studyItem("教务通知")
@@ -661,11 +735,26 @@ final class KebiaoUITests: XCTestCase {
         open(app.cells.containing(.staticText, identifier: "过程性成绩").firstMatch)
         XCTAssertTrue(textContaining("96").waitForExistence(timeout: 5))
         evidence("process-grades")
+        leaveAndReturn()
+        let unlock = app.buttons["grade.resume"]
+        XCTAssertTrue(unlock.waitForExistence(timeout: 6))
+        evidence("process-protected")
+        let hiddenScore = textContaining("96")
+        if !hiddenScore.waitForNonExistence(timeout: 4) {
+            XCTFail("后台返回后仍能读到 “" + hiddenScore.label + "”")
+        }
+        open(unlock)
+        XCTAssertTrue(textContaining("96").waitForExistence(timeout: 6))
         open(app.navigationBars.buttons.firstMatch)
         open(app.navigationBars.buttons.firstMatch)
         open(app.cells.containing(.staticText, identifier: "学期趋势").firstMatch)
         XCTAssertTrue(textContaining("3.873").waitForExistence(timeout: 5))
         evidence("grade-trend")
+        leaveAndReturn()
+        XCTAssertTrue(unlock.waitForExistence(timeout: 6))
+        XCTAssertTrue(textContaining("3.873").waitForNonExistence(timeout: 4))
+        open(unlock)
+        XCTAssertTrue(textContaining("3.873").waitForExistence(timeout: 6))
     }
 
     func testServiceTextbooksAndProfile() throws {

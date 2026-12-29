@@ -45,6 +45,7 @@ final class AppModel {
     var modal: Modal?
     var alert: String?
     var syncMessage: String?
+    var connections = ConnectionHistory()
     var missingCalendar: MissingCalendar?
     var requiresLogin = false
     var widgetWarning = false
@@ -191,6 +192,7 @@ final class AppModel {
         planner.reset()
         lastAttempt = .distantPast
         recordTickets.removeAll()
+        connections = ConnectionHistory()
         operation = UUID()
         loading = false
         web = nil
@@ -392,6 +394,7 @@ final class AppModel {
             let keyIssue = preview ? nil : try vault.erase()
             planner.reset()
             recordTickets.removeAll()
+            connections = ConnectionHistory()
             operation = UUID()
             loading = false
             planUpdate?.cancel()
@@ -537,6 +540,8 @@ extension AppModel {
             }
             requiresLogin = ["needs_rebind", "captcha", "expired"].contains(status)
             try commit(book)
+            connections.add(
+                .timetable, requiresLogin ? .session : (status == "error" || feed?.pending == true ? .stale : .success))
             if book.selectedID != original.selectedID || !book.current.termBounds.contains(selectedDay) {
                 selectedDay = book.current.term.closestDay(to: .now)
             }
@@ -549,6 +554,7 @@ extension AppModel {
             }
         } catch is CancellationError { return } catch {
             guard ticket == operation else { return }
+            connections.add(.timetable, .failure(error))
             if case CampusError.missingCalendar(let name) = error {
                 missingCalendar = MissingCalendar(
                     name: name, semester: id, select: semester != nil, followingSchool: followingSchool)
@@ -576,7 +582,7 @@ extension AppModel {
         let requests: [AcademicRequest] = [
             .exams, .grades(force ? original.selectedID : original.primaryID), .notices, .program,
         ]
-        var failure: String?
+        var failures: [String] = []
         for request in requests where original.supports(request) && original.kind.syncs {
             guard !Task.isCancelled, notebook?.id == original.id, !requiresLogin else { return }
             if background && !original.preferences.reminders.academics && request != .exams { continue }
@@ -590,13 +596,14 @@ extension AppModel {
             lastAttempt = .now
             do { _ = try await academic(request, force: force) } catch {
                 if Task.isCancelled || notebook?.id != original.id { return }
-                failure = failure ?? error.localizedDescription
+                failures.append(request.schoolTitle + " · " + error.localizedDescription)
                 if (error as? CampusError)?.requiresLogin == true { break }
                 if case CampusError.server(429, _) = error { break }
+                if case CampusError.responseCode(429) = error { break }
             }
         }
-        if force, let failure, !Task.isCancelled, notebook?.id == original.id {
-            alert = "部分学业记录未能更新。" + failure
+        if force, !failures.isEmpty, !Task.isCancelled, notebook?.id == original.id {
+            alert = (["部分学业记录未能更新。"] + failures).joined(separator: "\n")
         }
     }
 
@@ -607,8 +614,10 @@ extension AppModel {
         do {
             let value = try await client.call(path, body: body)
             guard owner == operation, client === web else { throw CancellationError() }
+            connections.add(.account, .success)
             return value
         } catch {
+            if owner == operation { connections.add(.account, .failure(error)) }
             if owner == operation, (error as? CampusError)?.requiresLogin == true { markExpired() }
             throw error
         }
@@ -630,8 +639,10 @@ extension AppModel {
             }
             var data = response.fields
             data.removeValue(forKey: "csrf")
+            connections.add(.profile, .success)
             return .object(data)
         } catch {
+            if ticket == operation { connections.add(.profile, .failure(error)) }
             if ticket == operation && (error as? CampusError)?.requiresLogin == true { markExpired() }
             throw error
         }
@@ -691,8 +702,14 @@ extension AppModel {
                 book.connection = connection
                 try commit(book, schedule: false)
             }
+            if ticket == operation {
+                connections.add(.read(request), value["stale"].yes ? .stale : value["cached"].yes ? .cached : .success)
+            }
             return value
         } catch {
+            if ticket == operation && recordTickets[request] == revision {
+                connections.add(.read(request), .failure(error))
+            }
             if ticket == operation && (error as? CampusError)?.requiresLogin == true { markExpired() }
             throw error
         }
@@ -723,7 +740,9 @@ extension AppModel {
             current.connection = connection
             current.markNotice(row, onServer: true)
             try commit(current, schedule: false)
+            connections.add(.markRead, .success)
         } catch {
+            if operation == ticket { connections.add(.markRead, .failure(error)) }
             if operation == ticket && (error as? CampusError)?.requiresLogin == true { markExpired() }
             throw error
         }

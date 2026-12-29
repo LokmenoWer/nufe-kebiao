@@ -303,13 +303,15 @@ struct ClassmatesView: View {
     var body: some View {
         Group {
             if let students {
+                let needle = filter.trimmed
                 let rows = students.filter { row in
-                    filter.isEmpty
+                    needle.isEmpty
                         || [row["name"].text, row["student_code"].text, row["adminclass"].text].joinedNonempty()
-                            .localizedCaseInsensitiveContains(filter)
+                            .localizedCaseInsensitiveContains(needle)
                 }
                 List {
                     Toggle("显示学号", isOn: $showCodes)
+                        .accessibilityIdentifier("classmates.codes")
                     Section("共 \(rows.count) 人 · 名单仅在本页查看") {
                         if rows.isEmpty {
                             Text(filter.trimmed.isEmpty ? "学校未提供名单。" : "没有匹配的同学。").foregroundStyle(.secondary)
@@ -346,10 +348,15 @@ struct ClassmatesView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("刷新名单", systemImage: "arrow.clockwise") {
-                    students = nil; reload += 1
-                }
+                    showCodes = false
+                    filter = ""
+                    students = nil
+                    reload += 1
+                }.accessibilityIdentifier("classmates.reload")
             }
         }
+        .opacity(phase == .active ? 1 : 0)
+        .accessibilityHidden(phase != .active)
         .onChange(of: phase) { _, phase in if phase != .active { showCodes = false; filter = "" } }
         .task(id: reload) {
             do {

@@ -1,11 +1,12 @@
 import Foundation
 
-private extension AcademicRequest {
+extension AcademicRequest {
     // 只展示功能名称，不把返回正文、带身份标识的路径或票据显示在报错中。
     var schoolTitle: String {
         switch self {
         case .exams: "考试安排"
-        case .grades, .trend: "成绩查询"
+        case .grades: "成绩查询"
+        case .trend: "学期趋势"
         case .process: "过程成绩"
         case .notices: "教务通知"
         case .todos: "教务待办"

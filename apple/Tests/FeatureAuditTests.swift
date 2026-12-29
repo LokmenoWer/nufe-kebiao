@@ -249,3 +249,24 @@ import Testing
     book.markNotice(noID, onServer: false)
     #expect(!book.isRead(noID))
 }
+
+@Test func receiptRequiresMatchingAccountTurnModeAndExactLessonOrder() {
+    let plan: JSON = [
+        "id": 3, "turn_id": 5, "student_id": 4, "status": "scheduled", "mode": "single", "auto_drop": false,
+        "monitor_first": false, "lessons": [["id": 10], ["id": 11]],
+    ]
+    let draft = SelectionDraft(previous: plan)
+    let turn: JSON = ["id": 5, "student_id": 4]
+    #expect(plan.confirmsSave(turn: turn, draft: draft, replacing: plan))
+    #expect(plan.confirmsPlan(plan))
+    for (key, value) in [
+        ("id", JSON.int(4)), ("turn_id", .int(1)), ("student_id", .int(33)), ("mode", "race"),
+        ("lessons", [["id": 11], ["id": 10]]), ("lessons", [["id": 10], ["id": 11], [:]]), ("status", .null),
+    ] {
+        var fields = plan.fields
+        fields[key] = value
+        let response = JSON.object(fields)
+        #expect(!response.confirmsPlan(plan))
+        #expect(!response.confirmsSave(turn: turn, draft: draft, replacing: plan))
+    }
+}

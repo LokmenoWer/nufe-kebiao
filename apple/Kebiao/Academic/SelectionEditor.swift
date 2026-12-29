@@ -240,10 +240,13 @@ struct SelectionEditor: View {
         do {
             let result = try await web.lessonCounts(ids)
             guard revision == countRevision, web === model.web else { return }
+            model.connections.add(.counts, .success)
             counted = result.counts
             countTime = result.date
         } catch {
-            if revision == countRevision { countError = error.localizedDescription + " 人数未更新。" }
+            guard revision == countRevision, web === model.web else { return }
+            model.connections.add(.counts, .failure(error))
+            countError = error.localizedDescription + " 人数未更新。"
         }
     }
 
@@ -255,10 +258,14 @@ struct SelectionEditor: View {
         do {
             let result = try await web.saveSelection(turn: liveTurn ?? turn, draft: draft, replacing: previous)
             guard web === model.web else { return }
+            model.connections.add(.selection, .success)
             receipt = result
             onSaved?(result)
         } catch {
-            needsCheck = error is URLError || error is CancellationError
+            guard web === model.web else { return }
+            let unconfirmed = error as? UnconfirmedPlan
+            model.connections.add(.selection, .failure(unconfirmed?.cause ?? error) ?? .unavailable)
+            needsCheck = unconfirmed != nil
             issue = error.localizedDescription + (needsCheck ? " 请先核对「我的计划」再重新打开批次，避免重复提交。" : "")
         }
     }

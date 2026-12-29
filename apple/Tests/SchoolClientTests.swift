@@ -617,3 +617,38 @@ extension SchoolClientTests {
         #expect(throws: CampusError.self) { try AccountResult.vpn("login", ["need": "sms"], request: [:]) }
     }
 }
+
+extension SchoolClientTests {
+    @Test func uncertainSelectionWritesAlwaysRequireExplicitReviewAndNeverReplay() async throws {
+        let client = ServiceClient(try ServiceAddress("https://example.invalid"), protocolClass: SchoolStub.self)
+        let turn: JSON = ["id": 92, "student_id": 42, "start_at": 1800000000, "end_at": 2000000000]
+        let lesson: JSON = ["id": 1, "name": "演示教学班"]
+        var selected = SelectionDraft()
+        selected.toggle(lesson)
+        let draft = selected
+        let fresh: JSON = ["turn": turn, "lessons": [lesson], "selected_lesson_ids": []]
+        let full = String(decoding: try JSONEncoder().encode(fresh), as: UTF8.self)
+        for response in [
+            SchoolStub.Reply(status: 500),
+            SchoolStub.Reply(#"{"id":1,"turn_id":92,"student_id":42,"mode":"single","lessons":[{"id":1}]}"#),
+            SchoolStub.Reply(
+                #"{"id":1,"turn_id":92,"student_id":42,"status":"scheduled","mode":"single","auto_drop":true,"monitor_first":false,"lessons":[{"id":1}]}"#
+            ),
+        ] {
+            SchoolStub.respond { request, _ in
+                if request.httpMethod == "PUT" { return response }
+                if request.url?.path.hasSuffix("/lessons") == true { return .init(full) }
+                return .init(#"{"plans":[],"server_time":1800000500}"#)
+            }
+            await #expect(throws: UnconfirmedPlan.self) {
+                try await client.saveSelection(turn: turn, draft: draft, replacing: nil)
+            }
+            #expect(SchoolStub.requests.map(\.httpMethod) == ["GET", "GET", "PUT"])
+        }
+        SchoolStub.respond { _, _ in .init(status: 500) }
+        await #expect(throws: CampusError.self) {
+            try await client.saveSelection(turn: turn, draft: draft, replacing: nil)
+        }
+        #expect(SchoolStub.requests.map(\.httpMethod) == ["GET"])
+    }
+}

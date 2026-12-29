@@ -51,6 +51,11 @@ struct MineView: View {
                     Button("刷新常用课表", systemImage: "arrow.clockwise") { Task { await model.refresh(primaryOnly: true) } }
                         .disabled(
                             model.loading)
+                    NavigationLink {
+                        ConnectionLog()
+                    } label: {
+                        Label("本机连接记录", systemImage: "waveform.path.ecg")
+                    }.accessibilityIdentifier("connections.open")
                 } else if model.demo {
                     Button("连接自己的课表", systemImage: "person.crop.circle.badge.plus") { replaceDemo = true }
                         .alert("用自己的课表替换示例？", isPresented: $replaceDemo) {
@@ -125,6 +130,7 @@ struct MineView: View {
                 Toggle("日课表显示教师", isOn: model.setting(\.showTeachers))
                 Toggle("周末无课时隐藏周末", isOn: model.setting(\.hideWeekend))
                 Toggle("默认隐藏成绩", isOn: model.setting(\.redactScores))
+                    .accessibilityHint("再次进入成绩页面或从后台返回后隐藏成绩")
             }
             Section {
                 if model.hasGroup {

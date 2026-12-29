@@ -242,11 +242,14 @@ private struct PlanDetail: View {
         do {
             let updated = try await web.changePlan(plan, action: action)
             guard web === model.web else { return }
+            model.connections.add(.selection, .success)
             plan = updated
             lastCheck = .now
             error = ""
             changed(updated)
         } catch {
+            guard web === model.web else { return }
+            model.connections.add(.selection, .failure(error))
             refreshNeeded = true
             self.error = error.localizedDescription + " 请刷新核实，避免重复操作。"
         }
