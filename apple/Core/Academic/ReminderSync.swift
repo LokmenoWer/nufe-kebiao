@@ -13,6 +13,33 @@ struct ReminderConnection: Equatable, Codable, Sendable {
     var list: PlannerDestination
     var links: [UUID: ReminderLink] = [:]
     var recovering: Bool?
+    /// 关联的系统记录改成重复事项等不受支持的类型时，不再声称仍在双向同步。
+    var unsupported: Set<UUID>?
+    var specialAlarms: [UUID: Date]?
+    var listMissing: Bool?
+
+    func state(of task: Assignment) -> TaskSyncState {
+        guard list.enabled else { return .paused }
+        if listMissing == true { return .pending }
+        if unsupported?.contains(task.id) == true { return .special }
+        guard let row = links[task.id], !row.pendingDelete, !row.identifier.isEmpty, row.baseline == TaskFields(task) else {
+            return .pending
+        }
+        return .current
+    }
+}
+
+enum TaskSyncState: String, Sendable {
+    case current = "已同步", pending = "等待同步", special = "仅本机编辑", paused = "已暂停"
+
+    var symbol: String {
+        switch self {
+        case .current: "checkmark.circle"
+        case .pending: "arrow.triangle.2.circlepath"
+        case .special: "exclamationmark.triangle"
+        case .paused: "pause.circle"
+        }
+    }
 }
 
 struct ReminderLink: Equatable, Codable, Sendable {
@@ -36,6 +63,10 @@ extension Notebook {
     var locallyNotifiedTasks: [Assignment] {
         assignments.filter { task in
             guard let alarm = task.alarm else { return false }
+            if taskList?.listMissing == true { return true }
+            if taskList?.unsupported?.contains(task.id) == true {
+                return taskList?.specialAlarms?[task.id] != Campus.at(Campus.minute(alarm), on: alarm)
+            }
             guard let link = taskList?.links[task.id], !link.pendingDelete, link.baseline.remind,
                 !link.baseline.done, case .time(let date) = link.baseline.date
             else { return true }
@@ -50,10 +81,27 @@ extension Notebook {
         }.sorted(by: Assignment.ordered)
     }
 
+    /// 断开后不再用旧关联阻止本机通知。默认让相同时间的已同步闹钟留在系统。
+    mutating func unlinkReminders(keepLocalAlarms: Bool, now: Date) {
+        if !keepLocalAlarms {
+            let system = Set(confirmedTaskAlarms(at: now).map(\.id))
+            for index in assignments.indices where system.contains(assignments[index].id) {
+                assignments[index].remind = false
+            }
+        }
+        taskList = nil
+    }
+
     mutating func removeTask(_ id: UUID, now: Date = .now) {
         guard let index = assignments.firstIndex(where: { $0.id == id }) else { return }
         let item = assignments.remove(at: index)
-        taskList?.links[id]?.pendingDelete = true
+        if taskList?.unsupported?.contains(id) == true {
+            taskList?.links[id] = nil
+            taskList?.specialAlarms?[id] = nil
+            taskList?.unsupported?.remove(id)
+        } else {
+            taskList?.links[id]?.pendingDelete = true
+        }
         keepRemoved([RemovedTask(task: item, date: now)], now: now)
     }
 
@@ -156,6 +204,7 @@ struct SystemReminder: Equatable, Sendable {
     var marker: UUID?
     // 循环事项或无法识别的日期仍占用原关联，不能当成删除或新建。
     var fields: TaskFields?
+    var specialAlarm: Date?
 }
 
 struct ReminderMerge: Sendable {
@@ -165,6 +214,8 @@ struct ReminderMerge: Sendable {
     var writes: [Assignment] = []
     var deletes: [String] = []
     var skipped = 0
+    var unsupported = Set<UUID>()
+    var specialAlarms: [UUID: Date] = [:]
 
     init(local: [Assignment], remote: [SystemReminder], previous: [UUID: ReminderLink], now: Date, recovering: Bool = false)
         throws
@@ -215,6 +266,8 @@ struct ReminderMerge: Sendable {
             }
             guard let fields = row.fields else {
                 tasks.append(task)
+                unsupported.insert(task.id)
+                specialAlarms[task.id] = row.specialAlarm
                 links[task.id] = old
                 continue
             }
@@ -236,7 +289,11 @@ struct ReminderMerge: Sendable {
         let localIDs = Set(local.map(\.id))
         for (id, link) in previous where !localIDs.contains(id) {
             guard let row = matches[id] else { continue }
-            guard let fields = row.fields else { links[id] = link; continue }
+            guard let fields = row.fields else {
+                unsupported.insert(id)
+                links[id] = link
+                continue
+            }
             // 只接受显式删除。系统端刚编辑过的内容优先于旧的删除请求。
             if link.pendingDelete && fields == link.baseline {
                 deletes.append(row.identifier)

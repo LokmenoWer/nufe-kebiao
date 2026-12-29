@@ -52,8 +52,9 @@ struct SystemSettings: View {
                 Section {
                     status(
                         .reminders, book.taskList?.list,
-                        count: book.taskList?.links.values.filter { !$0.pendingDelete }.count ?? 0)
+                        count: book.assignments.filter { book.taskList?.state(of: $0) == .current }.count)
                     controls(.reminders, book.taskList?.list)
+                    if book.taskList != nil { details(.reminders) }
                     if book.taskList == nil
                         || (SystemArea.reminders.authorized && planner.problems[.reminders]?.missingDestination == true)
                     {
@@ -70,15 +71,25 @@ struct SystemSettings: View {
                 }
 
                 Section {
-                    status(.calendar, book.courseCalendar?.list, count: book.courseCalendar?.events.count ?? 0)
+                    status(
+                        .calendar, book.courseCalendar?.list,
+                        count: book.courseCalendar?.events.values.filter { $0.end > .now }.count ?? 0)
                     if book.courseCalendar == nil || book.courseCalendar?.list.enabled == true {
                         Toggle("常用学期课程", isOn: calendarFlag(\.lessons, fallback: $lessons))
                             .disabled(!(book.courseCalendar?.exams ?? exams) || planner.busy)
                         Toggle("考试安排", isOn: calendarFlag(\.exams, fallback: $exams))
+                            .accessibilityIdentifier("planner.exams")
                             .disabled(!(book.courseCalendar?.lessons ?? lessons) || planner.busy)
                     }
                     controls(.calendar, book.courseCalendar?.list)
+                    if book.courseCalendar == nil
+                        || (SystemArea.calendar.authorized && planner.problems[.calendar]?.missingDestination == true)
+                    {
+                        RecoverCalendarButton(
+                            lessons: book.courseCalendar?.lessons ?? lessons, exams: book.courseCalendar?.exams ?? exams)
+                    }
                     if book.courseCalendar != nil {
+                        details(.calendar)
                         Button("移除已同步的未来日程", role: .destructive) { removeSchedule = true }
                             .disabled(
                                 planner.busy || !model.allowsSystemWrites || book.courseCalendar?.events.isEmpty == true)
@@ -90,24 +101,17 @@ struct SystemSettings: View {
                 }
 
                 Section {
-                    if book.hasSystemSync {
-                        Button {
-                            Task { await planner.refresh(model) }
-                        } label: {
-                            HStack {
-                                Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
-                                if planner.refreshing { Spacer(); ProgressView().controlSize(.small) }
-                            }
-                        }
-                        .disabled(planner.busy || !model.allowsSystemWrites)
-                        .accessibilityIdentifier("planner.refresh")
-                        if !model.canSync {
-                            Toggle("允许后台刷新", isOn: model.setting(\.background))
-                        }
+                    #if os(iOS)
+                    if book.hasSystemSync && !model.canSync {
+                        Toggle("允许后台刷新", isOn: model.setting(\.background, schedule: true))
                     }
+                    #endif
                     DisclosureGroup("同步和隐私") {
                         Text("开启一项时才会单独申请对应权限。专用清单和日历建在系统默认可写账户中，内容可能随账户同步到其他设备。")
-                        Text("修改本机记录、回到前台或系统数据变化时检查同步。后台刷新时间由系统安排。系统到时提醒由“提醒事项”发送，通知预览遵循它的系统设置。")
+                        Text("修改本机记录、回到前台或系统数据变化时检查同步。系统到时提醒由“提醒事项”发送，通知预览遵循它的系统设置。")
+                        #if os(iOS)
+                        Text("后台刷新时间由系统安排。")
+                        #endif
                         Text("暂停会保留两边的记录和已有提醒。恢复后会合并期间的改动。退出课表不会清除系统记录。")
                     }
                     .font(.subheadline)
@@ -116,6 +120,24 @@ struct SystemSettings: View {
         }
         .formStyle(.grouped)
         .navigationTitle("提醒事项与日历").compactTitle()
+        .toolbar {
+            if model.notebook?.hasSystemSync == true {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        Task { await planner.refresh(model) }
+                    } label: {
+                        if planner.refreshing {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+                    .accessibilityLabel("立即同步")
+                    .accessibilityIdentifier("planner.refresh")
+                    .disabled(planner.busy || !model.allowsSystemWrites)
+                }
+            }
+        }
         .confirmationDialog(
             connect == .reminders ? "连接系统提醒事项？" : "连接系统日历？",
             isPresented: Binding(get: { connect != nil }, set: { if !$0 { connect = nil } }),
@@ -159,6 +181,14 @@ struct SystemSettings: View {
         } message: {
             Text("只移除本机已写入专用日历且还未结束的安排。过去的日程、其他日程和课表都保留。")
         }
+    }
+
+    private func details(_ area: SystemArea) -> some View {
+        NavigationLink {
+            PlannerDetails(area: area)
+        } label: {
+            Label(area == .calendar ? "日程写入明细" : "待办同步明细", systemImage: "list.bullet.rectangle")
+        }.accessibilityIdentifier(area == .calendar ? "planner.calendar.details" : "planner.reminders.details")
     }
 
     @ViewBuilder

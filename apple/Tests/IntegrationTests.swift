@@ -320,3 +320,95 @@ private func previous(_ task: Assignment) -> [UUID: ReminderLink] {
     book.assignments[0].due = Campus.adding(2, to: monday)
     #expect(book.confirmedTaskAlarms(at: monday).isEmpty && book.locallyNotifiedTasks.count == 1)
 }
+
+@Test func unsupportedTaskStatusAndAlarmAreIndependentOfHistoricalLinks() throws {
+    var item = exampleTask()
+    var repeated = mirror(item)
+    repeated.fields = nil
+    var book = Sample.notebook(now: monday)
+    book.assignments = [item]
+    var link = ReminderConnection(list: destination, links: previous(item))
+    #expect(link.state(of: item) == .current)
+    item.note = "已改"
+    #expect(link.state(of: item) == .pending)
+    let plan = try ReminderMerge(local: [item], remote: [repeated], previous: link.links, now: monday)
+    #expect(plan.unsupported == [item.id] && plan.skipped == 1 && plan.writes.isEmpty)
+    link.unsupported = plan.unsupported
+    #expect(link.state(of: item) == .special)
+    book.taskList = link
+    #expect(book.locallyNotifiedTasks.map(\.id) == [item.id])
+    repeated.specialAlarm = item.due
+    let withAlarm = try ReminderMerge(local: [item], remote: [repeated], previous: link.links, now: monday)
+    book.taskList?.specialAlarms = withAlarm.specialAlarms
+    #expect(book.confirmedTaskAlarms(at: monday).map(\.id) == [item.id])
+    #expect(book.locallyNotifiedTasks.isEmpty)
+    book.removeTask(item.id, now: monday)
+    #expect(book.taskList?.links.isEmpty == true)
+    #expect(book.assignments.isEmpty && book.removedTasks?.first?.task.id == item.id)
+}
+
+@Test func disconnectCanLeaveExistingSystemAlarmOrOptInToLocalNotifications() {
+    let item = exampleTask(), local = exampleTask()
+    var book = Sample.notebook(now: monday)
+    book.assignments = [item, local]
+    book.taskList = ReminderConnection(list: destination, links: previous(item))
+    book.taskList?.list.enabled = false
+    #expect(book.taskList?.state(of: item) == .paused)
+    var keep = book
+    book.unlinkReminders(keepLocalAlarms: false, now: monday)
+    #expect(book.assignments.map(\.id) == [item.id, local.id])
+    #expect(book.taskList == nil && book.locallyNotifiedTasks == [local])
+    keep.unlinkReminders(keepLocalAlarms: true, now: monday)
+    #expect(keep.taskList == nil && keep.locallyNotifiedTasks == [item, local])
+}
+
+@Test func calendarOriginIsStrictAndPublishedTitleSurvivesReload() throws {
+    let owner = UUID()
+    let item = CalendarEntry(
+        source: "exam/T", title: "一场考试", location: "A", start: monday, end: Campus.at(75, on: monday), owner: owner,
+        exam: true)
+    #expect(CalendarEntry.reference(item.url)?.key == item.key)
+    #expect(CalendarEntry.reference(item.url)?.owner == owner)
+    let candidates = [
+        item.url.absoluteString + "&event=" + item.key,
+        item.url.absoluteString + "&calendar=" + owner.uuidString,
+        item.url.absoluteString.replacingOccurrences(of: "exams", with: "tasks"),
+        item.url.absoluteString.replacingOccurrences(of: item.key, with: "arbitrary"),
+    ]
+    for raw in candidates { #expect(CalendarEntry.reference(URL(string: raw)) == nil) }
+    let reference = CalendarReference(identifier: "item", end: item.end, externalID: "server", published: item)
+    let encoded = try JSONEncoder().encode(reference)
+    #expect(try JSONDecoder().decode(CalendarReference.self, from: encoded) == reference)
+    let old = try JSONDecoder().decode(CalendarReference.self, from: Data(#"{"identifier":"old","end":123456}"#.utf8))
+    #expect(old.published == nil && old.externalID == nil)
+}
+
+@Test func taskFiltersKeepSameNamesInDifferentSemestersSeparate() {
+    var first = exampleTask()
+    let lesson = Course(name: "软件工程", weekday: 1, weeks: [1], startUnit: 2, endUnit: 3)
+    first.course = TaskCourse(lesson, term: 131)
+    var second = first
+    second.course = TaskCourse(lesson, term: 132)
+    var filter = TaskScope(courseID: first.course?.id, priority: .some(.none), timing: .timed)
+    #expect(filter.active && filter.includes(first, matching: "软件"))
+    #expect(!filter.includes(second, matching: "第三章"))
+    filter.courseID = ""
+    #expect(!filter.includes(first, matching: ""))
+    #expect(filter.includes(exampleTask(), matching: "第三章"))
+    filter.priority = .high
+    #expect(!filter.includes(exampleTask(), matching: "第三章"))
+    #expect(!TaskScope().active)
+}
+
+@Test func missingDedicatedListRetainsLocalItemsAndFallsBackToLocalQueue() {
+    let task = exampleTask()
+    var book = Sample.notebook(now: monday)
+    book.assignments = [task]
+    book.taskList = ReminderConnection(list: destination, links: previous(task), listMissing: true)
+    #expect(book.assignments == [task] && book.taskList?.links[task.id]?.baseline == TaskFields(task))
+    #expect(book.confirmedTaskAlarms(at: monday).isEmpty)
+    #expect(book.locallyNotifiedTasks == [task])
+    #expect(book.taskList?.state(of: task) == .pending)
+    book.taskList?.listMissing = nil
+    #expect(book.confirmedTaskAlarms(at: monday) == [task])
+}

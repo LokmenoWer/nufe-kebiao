@@ -61,3 +61,19 @@ extension Notebook {
         }
     }
 }
+
+struct TaskScope: Equatable, Sendable {
+    var courseID: String?
+    var priority: TaskPriority?
+    var timing: TaskDateMode?
+    var active: Bool { courseID != nil || priority != nil || timing != nil }
+
+    func includes(_ item: Assignment, matching needle: String) -> Bool {
+        if let priority, item.priority != priority { return false }
+        if let timing, item.timing != timing { return false }
+        if let courseID, (item.course?.id ?? "") != courseID { return false }
+        return needle.isEmpty
+            || [item.title, item.note, item.course?.name ?? ""]
+                .contains { $0.localizedCaseInsensitiveContains(needle) }
+    }
+}

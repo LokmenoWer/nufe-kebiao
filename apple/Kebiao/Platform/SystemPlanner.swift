@@ -64,6 +64,58 @@ final class SystemPlanner {
         }
     }
 
+    func availableSchedules(_ model: AppModel, lessons: Bool, exams: Bool) async -> [ExistingSchedule]? {
+        guard !busy, model.allowsSystemWrites, let book = model.notebook else { return nil }
+        let token = generation
+        connecting = .calendar
+        defer {
+            if token == generation { connecting = nil; request(model) }
+        }
+        do {
+            let service = activeStore()
+            try await service.authorize(.calendar)
+            guard token == generation, book.id == model.notebook?.id else { return nil }
+            let choices = try await service.calendarWriter.schedules(for: book, lessons: lessons, exams: exams, now: .now)
+            guard token == generation, book.id == model.notebook?.id else { return nil }
+            problems[.calendar] = nil
+            return choices
+        } catch {
+            if token == generation { problems[.calendar] = PlannerProblem(error) }
+            return nil
+        }
+    }
+
+    func recoverSchedule(_ choice: ExistingSchedule, model: AppModel) async {
+        guard let book = model.notebook else { return }
+        let selected = choice.connection
+        guard let options = await availableSchedules(model, lessons: selected.lessons, exams: selected.exams),
+            let latest = model.notebook, latest.id == book.id, latest.courseCalendar == book.courseCalendar
+        else { return }
+        guard let verified = options.first(where: { $0.id == choice.id }), verified.connection == selected,
+            latest.primary.term == book.primary.term, latest.primary.additions == book.primary.additions,
+            latest.exams == book.exams
+        else {
+            problems[.calendar] = PlannerProblem(CampusError.invalid("系统日历或课表有更新，请重新选择日历。"))
+            return
+        }
+        checked[.calendar] = nil
+        model.change { $0.courseCalendar = verified.connection }
+    }
+
+    func disconnect(_ area: SystemArea, model: AppModel, keepLocalAlarms: Bool = false) {
+        guard !busy, model.allowsSystemWrites else { return }
+        guard
+            model.change({ book in
+                switch area {
+                case .reminders: book.unlinkReminders(keepLocalAlarms: keepLocalAlarms, now: .now)
+                case .calendar: book.courseCalendar = nil
+                }
+            })
+        else { return }
+        problems[area] = nil
+        checked[area] = nil
+    }
+
     func connect(
         _ area: SystemArea, model: AppModel, recreate: Bool = false, lessons: Bool = true, exams: Bool = true,
         reuse: ExistingTaskList? = nil
@@ -116,6 +168,7 @@ final class SystemPlanner {
                     }
                 })
             else { throw CampusError.invalid("未能保存系统关联，请检查本机空间。") }
+            checked[area] = nil
             problems[area] = nil
         } catch is CancellationError {} catch {
             if token == generation { problems[area] = PlannerProblem(error) }
@@ -215,6 +268,17 @@ final class SystemPlanner {
                     } catch is CancellationError { return } catch {
                         guard generation == token else { return }
                         service.reset()
+                        if (error as? MissingPlannerDestination)?.missing == true,
+                            model.notebook?.taskList == link, link.listMissing != true
+                        {
+                            // 系统清单已不在本机。保留全部内容与旧关联，恢复本机提醒排期。
+                            do {
+                                try save(model) { $0.taskList?.listMissing = true }
+                            } catch {
+                                problems[.reminders] = PlannerProblem(error)
+                                continue
+                            }
+                        }
                         problems[.reminders] = PlannerProblem(error)
                     }
                 }
@@ -258,7 +322,10 @@ final class SystemPlanner {
         result.list.skipped = plan.skipped
         try service.apply(&plan, to: link.list, original: rows)
         result.links = plan.links
+        result.unsupported = plan.unsupported.isEmpty ? nil : plan.unsupported
+        result.specialAlarms = plan.specialAlarms.isEmpty ? nil : plan.specialAlarms
         result.recovering = nil
+        result.listMissing = nil
         if result != link || result.list.lastChange == nil || plan.tasks != book.assignments || !plan.removed.isEmpty {
             result.list.lastChange = now
             try save(model) {

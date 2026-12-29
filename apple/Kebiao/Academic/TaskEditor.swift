@@ -29,16 +29,28 @@ struct TaskEditor: View {
     private var courses: [TaskCourse] {
         guard let book = model.notebook else { return [] }
         var seen = Set<String>()
-        var values = (book.current.term.courses + book.current.additions)
-            .map { TaskCourse($0, term: book.selectedID) }.filter { seen.insert($0.id).inserted }
+        var values = book.books.values.flatMap { entry in
+            (entry.term.courses + entry.additions).map { TaskCourse($0, term: entry.term.id) }
+        }.filter { seen.insert($0.id).inserted }
         if let course {
             values.removeAll { $0.id == course.id }
             values.append(course)
         }
-        return values.sorted { $0.name < $1.name }
+        return values.sorted {
+            if ($0.term == book.selectedID) != ($1.term == book.selectedID) { return $0.term == book.selectedID }
+            return ($0.name, $0.id) < ($1.name, $1.id)
+        }
+    }
+    private func courseLabel(_ item: TaskCourse) -> String {
+        guard let book = model.notebook, item.term != book.selectedID else { return item.name }
+        return [item.name, book.books[item.term]?.term.name ?? "原学期"].joinedNonempty()
+    }
+    private var special: Bool {
+        guard let base else { return false }
+        return model.notebook?.taskList?.state(of: base) == .special
     }
     private var systemAlarm: Bool {
-        model.notebook?.taskList?.list.enabled == true && model.planner.problems[.reminders] == nil
+        !special && model.notebook?.taskList?.list.enabled == true && model.planner.problems[.reminders] == nil
             && SystemArea.reminders.authorized && model.allowsSystemWrites
     }
 
@@ -82,7 +94,17 @@ struct TaskEditor: View {
                 Text("截止与提醒")
             } footer: {
                 if timing == .timed && reminder {
-                    Text(systemAlarm ? "由系统“提醒事项”发送到时提醒。通知预览请在系统设置中管理。" : "由南财课表发送到时通知。")
+                    if !model.allowsSystemWrites {
+                        Text("隔离预览只保存提醒选项，不会安排系统通知。")
+                    } else if done {
+                        Text("已完成的待办不再安排提醒。")
+                    } else if let base, let book = model.notebook, base.alarm == due,
+                        book.confirmedTaskAlarms(at: .now).contains(where: { $0.id == base.id })
+                    {
+                        Text("最近一次同步时已核对系统闹钟，南财课表不再重复发送。")
+                    } else {
+                        Text(systemAlarm ? "由系统“提醒事项”发送到时提醒。通知预览请在系统设置中管理。" : "由南财课表发送到时通知。")
+                    }
                 } else if timing == .undated {
                     Text("无日期待办保留在待办列表中，不占用日课表。")
                 }
@@ -94,7 +116,7 @@ struct TaskEditor: View {
                 if !courses.isEmpty {
                     Picker("关联课程", selection: $course) {
                         Text("不关联").tag(nil as TaskCourse?)
-                        ForEach(courses) { item in Text(item.name).tag(Optional(item)) }
+                        ForEach(courses) { item in Text(courseLabel(item)).tag(Optional(item)) }
                     }.accessibilityIdentifier("task.course")
                     if let course, let next = model.notebook?.nextMeeting(for: course, at: .now) {
                         let date = [Campus.short(next.day), next.course.clock.or(next.course.units)].joinedNonempty(" ")
@@ -110,7 +132,11 @@ struct TaskEditor: View {
                     }
                 }
             } footer: {
-                if systemAlarm, let name = model.notebook?.taskList?.list.title {
+                if special {
+                    Text("系统中是重复或特殊事项，编辑只保存在本机。请在系统“提醒事项”中管理原事项。").foregroundStyle(.orange)
+                } else if model.notebook?.taskList?.list.enabled == false {
+                    Text("同步已暂停。本机改动将在恢复同步后合并，系统里原有的闹钟仍可能响起。")
+                } else if systemAlarm, let name = model.notebook?.taskList?.list.title {
                     Text("保存后同步到「\(name)」。关联课程只保存在课表中。")
                 } else if let message = model.planner.problems[.reminders]?.message {
                     Text("当前保存在本机。\(message)").foregroundStyle(.orange)
@@ -119,10 +145,10 @@ struct TaskEditor: View {
             if !problem.isEmpty { NoteBox(message: problem, color: .orange) }
             if value != nil { Button("删除待办", role: .destructive) { deleting = true } }
         }
-        .formStyle(.grouped)
+        .formStyle(.grouped).disabled(saving)
         .navigationTitle(value == nil ? "添加待办" : "编辑待办").compactTitle()
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(saving) }
             ToolbarItem(placement: .confirmationAction) {
                 Button("保存") { Task { await save() } }
                     .disabled(title.trimmed.isEmpty || invalidAlarm || saving)
@@ -139,7 +165,7 @@ struct TaskEditor: View {
                 if model.change({ $0.removeTask(base.id) }) { dismiss() }
             }
         } message: {
-            Text(deletionHint(model.notebook))
+            Text(deletionHint(model.notebook, item: base))
         }
         .confirmationDialog("编辑期间这条待办已经变动", isPresented: $conflict, titleVisibility: .visible) {
             if let latest { Button("载入最新内容") { load(latest) } }
@@ -165,11 +191,11 @@ struct TaskEditor: View {
     }
 
     private func save(asNew: Bool = false) async {
-        guard !saving, let owner = model.notebook?.id else { return }
+        guard !saving, !title.trimmed.isEmpty, !invalidAlarm, let owner = model.notebook?.id else { return }
         saving = true
         defer { saving = false }
         let shouldRing = reminder && timing == .timed
-        if shouldRing && !done && !systemAlarm && base?.alarm != due {
+        if model.allowsSystemWrites && shouldRing && !done && !systemAlarm && (asNew || base?.alarm != due) {
             do { try await model.reminders.request() } catch { problem = error.localizedDescription; return }
         }
         guard model.notebook?.id == owner else { return }

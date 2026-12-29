@@ -12,9 +12,11 @@ struct CalendarConnection: Codable, Equatable, Sendable {
 struct CalendarReference: Codable, Equatable, Sendable {
     let identifier: String
     let end: Date
+    var externalID: String?
+    var published: CalendarEntry?
 }
 
-struct CalendarEntry: Equatable, Sendable {
+struct CalendarEntry: Equatable, Sendable, Codable {
     let key: String
     let title: String
     let location: String
@@ -32,12 +34,21 @@ struct CalendarEntry: Equatable, Sendable {
         url = URL(string: "nufetimetable://\(host)?date=\(Campus.ymd(start))&calendar=\(owner)&event=\(key)")!
     }
 
-    static func ownedKey(_ url: URL?, owner: UUID) -> String? {
+    static func reference(_ url: URL?) -> (owner: UUID, key: String)? {
         guard let url, url.scheme == "nufetimetable", url.host == "day" || url.host == "exams",
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
-            query.first(where: { $0.name == "calendar" })?.value == owner.uuidString
+            query.filter({ $0.name == "calendar" }).count == 1,
+            query.filter({ $0.name == "event" }).count == 1,
+            let owner = query.first(where: { $0.name == "calendar" })?.value.flatMap(UUID.init(uuidString:)),
+            let key = query.first(where: { $0.name == "event" })?.value,
+            key.utf8.count == 32, key.allSatisfy(\.isHexDigit)
         else { return nil }
-        return query.first { $0.name == "event" }?.value
+        return (owner, key)
+    }
+
+    static func ownedKey(_ url: URL?, owner: UUID) -> String? {
+        guard let label = reference(url), label.owner == owner else { return nil }
+        return label.key
     }
 }
 

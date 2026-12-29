@@ -8,6 +8,7 @@ struct TasksView: View {
     @State private var creating = false
     @State private var filter = Filter.pending
     @State private var query = ""
+    @State private var scope = TaskScope()
 
     private enum Filter: String, CaseIterable {
         case pending = "待完成", today = "今天", overdue = "逾期", done = "已完成"
@@ -27,11 +28,17 @@ struct TasksView: View {
         }
         .navigationTitle("待办事项").compactTitle()
         .searchable(text: $query, prompt: "搜索待办、备注或课程")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                TaskScopeMenu(book: model.notebook ?? book, filter: $scope)
+            }
+        }
         .sheet(isPresented: $creating) {
             NavigationStack {
                 TaskEditor(value: nil, suggestedDay: Campus.day(.now)) { task in
                     filter = task.done ? .done : .pending
                     query = ""
+                    scope = TaskScope()
                 }
             }.modalSize()
         }
@@ -42,19 +49,22 @@ struct TasksView: View {
                 get: { deleting != nil }, set: { if !$0 { deleting = nil } }
             ), titleVisibility: .visible, presenting: deleting
         ) { item in
-            Button("删除", role: .destructive) { model.change { $0.removeTask(item.id) } }
-        } message: { _ in
-            Text(deletionHint(model.notebook))
+            Button("删除", role: .destructive) {
+                guard model.notebook?.assignments.contains(item) == true else {
+                    model.alert = "这条待办刚刚在另一端修改或移除。请核对后再删除。"
+                    return
+                }
+                model.change { $0.removeTask(item.id) }
+            }
+        } message: { item in
+            Text(deletionHint(model.notebook, item: item))
         }
     }
 
     private func list(_ book: Notebook, now: Date) -> some View {
         let needle = query.trimmed
         let tasks = book.assignments.filter { task in
-            filter.includes(task, now: now)
-                && (needle.isEmpty
-                    || [task.title, task.note, task.course?.name ?? ""]
-                        .contains { $0.localizedCaseInsensitiveContains(needle) })
+            filter.includes(task, now: now) && scope.includes(task, matching: needle)
         }.sorted(by: Assignment.ordered)
         let days = Dictionary(grouping: tasks, by: { $0.day ?? .distantFuture })
         let trash = (book.removedTasks ?? []).filter { $0.date > Campus.adding(-30, to: now) }
@@ -68,10 +78,13 @@ struct TasksView: View {
                     ForEach(Filter.allCases, id: \.self) { kind in Text(kind.rawValue).tag(kind) }
                 }.pickerStyle(.segmented)
                     .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                if scope.active {
+                    Button("清除筛选 · 当前显示 \(tasks.count) 项", systemImage: "xmark.circle") { scope = TaskScope() }
+                }
                 if tasks.isEmpty {
                     ContentUnavailableView(
-                        !needle.isEmpty ? "没有匹配的待办" : emptyTitle,
-                        systemImage: needle.isEmpty ? "checklist" : "magnifyingglass"
+                        (!needle.isEmpty || scope.active) ? "没有匹配的待办" : emptyTitle,
+                        systemImage: needle.isEmpty && !scope.active ? "checklist" : "magnifyingglass"
                     )
                     .listRowBackground(Color.clear)
                 }
@@ -79,9 +92,13 @@ struct TasksView: View {
                 let pending = book.assignments.filter { !$0.done }
                 let overdue = pending.filter { $0.isOverdue(at: now) }.count
                 HStack {
-                    Text(filter == .done ? "\(tasks.count) 项已完成" : "\(pending.count) 项待完成")
+                    if !needle.isEmpty || scope.active {
+                        Text("\(tasks.count) 项符合条件")
+                    } else {
+                        Text(filter == .done ? "\(tasks.count) 项已完成" : "\(pending.count) 项待完成")
+                    }
                     Spacer()
-                    if overdue > 0 { Text("\(overdue) 项已逾期").foregroundStyle(.orange) }
+                    if overdue > 0 && filter != .done { Text("共 \(overdue) 项已逾期").foregroundStyle(.orange) }
                 }
             }
             ForEach(days.keys.sorted(), id: \.self) { day in
@@ -135,7 +152,7 @@ struct TasksView: View {
     private func moveToTomorrow(_ item: Assignment) {
         let next = Campus.adding(1, to: Campus.day(.now))
         model.change { book in
-            guard let i = book.assignments.firstIndex(where: { $0.id == item.id }) else { return }
+            guard let i = book.assignments.firstIndex(of: item), !item.done else { return }
             let current = book.assignments[i]
             book.assignments[i].due = Campus.at(Campus.minute(current.due), on: next)
             if current.timing == .undated { book.assignments[i].dateMode = .allDay }
@@ -143,7 +160,10 @@ struct TasksView: View {
     }
 }
 
-func deletionHint(_ book: Notebook?) -> String {
+func deletionHint(_ book: Notebook?, item: Assignment?) -> String {
+    if let item, book?.taskList?.state(of: item) == .special {
+        return "删除本机副本，保留系统中的重复或特殊事项。本机副本可在 30 天内恢复。"
+    }
     let linked = book?.taskList != nil
     return (linked ? "下次同步也会从系统专用清单中删除。" : "") + "可在 30 天内从“最近删除与冲突副本”恢复。"
 }
@@ -182,5 +202,50 @@ private struct DeletedTasks: View {
         .confirmationDialog("永久清空这里的所有记录？", isPresented: $erasing, titleVisibility: .visible) {
             Button("清空记录", role: .destructive) { model.change { $0.removedTasks = nil } }
         }
+    }
+}
+
+private struct TaskScopeMenu: View {
+    let book: Notebook
+    @Binding var filter: TaskScope
+
+    private var courses: [TaskCourse] {
+        var seen = Set<String>()
+        return book.assignments.compactMap(\.course).filter { seen.insert($0.id).inserted }
+            .sorted { ($0.name, $0.term) < ($1.name, $1.term) }
+    }
+
+    var body: some View {
+        Menu {
+            Picker("日期类型", selection: $filter.timing) {
+                Text("全部日期").tag(nil as TaskDateMode?)
+                ForEach(TaskDateMode.allCases, id: \.self) { item in Text(item.rawValue).tag(Optional(item)) }
+            }
+            Picker("优先级", selection: $filter.priority) {
+                Text("全部优先级").tag(nil as TaskPriority?)
+                ForEach(TaskPriority.allCases.reversed(), id: \.self) { item in
+                    Text(item.label + "优先级").tag(Optional(item))
+                }
+            }
+            if !courses.isEmpty || filter.courseID != nil {
+                Picker("关联课程", selection: $filter.courseID) {
+                    Text("全部课程").tag(nil as String?)
+                    Text("未关联课程").tag(Optional(""))
+                    ForEach(courses) { item in
+                        let term = item.term == book.selectedID ? "" : book.books[item.term]?.term.name ?? "原学期"
+                        Text([item.name, term].joinedNonempty()).tag(Optional(item.id))
+                    }
+                }
+            }
+            if filter.active {
+                Button("清除筛选", systemImage: "xmark.circle") { filter = TaskScope() }
+            }
+        } label: {
+            Label(
+                "筛选待办",
+                systemImage: filter.active
+                    ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+        }
+        .accessibilityIdentifier("task.filter")
     }
 }

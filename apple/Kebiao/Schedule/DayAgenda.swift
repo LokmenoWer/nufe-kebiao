@@ -292,7 +292,7 @@ struct TaskRow: View {
             Button {
                 model.change { book in
                     if let index = book.assignments.firstIndex(where: { $0.id == task.id }) {
-                        book.assignments[index].done.toggle()
+                        book.assignments[index].done = !task.done
                     }
                 }
             } label: {

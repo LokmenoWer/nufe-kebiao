@@ -345,6 +345,28 @@ final class KebiaoUITests: XCTestCase {
         open(item)
     }
 
+    func testCombinedTaskScope() throws {
+        launch(["-OfflinePreview", "-Study"])
+        studyItem("待办事项")
+        let menu = app.buttons["task.filter"]
+        open(menu)
+        if !app.buttons["无日期"].firstMatch.waitForExistence(timeout: 1) {
+            open(app.buttons["日期类型"])
+        }
+        open(app.buttons["无日期"])
+        XCTAssertTrue(app.staticTexts["没有匹配的待办"].waitForExistence(timeout: 6))
+        let clear = app.buttons.matching(NSPredicate(format: "label CONTAINS '清除筛选'")).firstMatch
+        open(clear)
+        XCTAssertTrue(app.staticTexts["复习线性代数第三章"].waitForExistence(timeout: 6))
+        open(menu)
+        evidence("task-scope")
+        if !app.buttons["高优先级"].firstMatch.waitForExistence(timeout: 1) {
+            open(app.buttons["优先级"])
+        }
+        open(app.buttons["高优先级"])
+        XCTAssertTrue(app.staticTexts["没有匹配的待办"].waitForExistence(timeout: 6))
+    }
+
     func testCalendarExportPreviewAndFields() throws {
         launch(["-OfflinePreview", "-Account"])
         let entry = app.buttons["ics.export"]

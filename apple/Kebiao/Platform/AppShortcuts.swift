@@ -123,7 +123,7 @@ struct AddTaskIntent: AppIntent {
         }
         await model.finishBackgroundUpdate()
         guard let latest = model.notebook, latest.id == book.id else { return .result(dialog: "已保存到原先的本机课表，请检查当前账号。") }
-        let synced = latest.taskList?.links[task.id]?.pendingDelete == false
+        let synced = latest.taskList?.state(of: task) == .current
         var message = synced ? "已添加到南财课表和系统提醒事项。" : "已添加到南财课表。"
         if linked && !synced { message += "系统提醒事项尚未同步，请在应用中检查。" }
         if remind && !latest.confirmedTaskAlarms(at: .now).contains(where: { $0.id == task.id }) {

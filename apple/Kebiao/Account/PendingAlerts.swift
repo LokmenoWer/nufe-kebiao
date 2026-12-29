@@ -29,6 +29,11 @@ struct PendingAlerts: View {
                 if updating { ProgressView("正在核对系统通知…") }
                 if let issue = model.reminderError { NoteBox(message: issue, color: .orange) }
                 if !model.allowsSystemWrites { NoteBox(message: "隔离预览不安排系统通知。") }
+                if model.notebook?.taskList?.listMissing == true {
+                    NoteBox(message: "找不到系统清单，已改由本机尝试排期。请核对通知权限和下方的实际队列。", color: .orange)
+                } else if !system.isEmpty && model.planner.problems[.reminders] != nil {
+                    NoteBox(message: "暂时无法核对系统闹钟，下方显示上次同步的结果。", color: .orange)
+                }
                 LabeledContent("本机通知", value: "\(active.count) / 60")
                 if model.reminderOverflow > 0 {
                     Text("另有 \(model.reminderOverflow) 条较晚的提醒等待补排。打开应用或刷新后，会按时间补入空位。").font(.footnote).foregroundStyle(
