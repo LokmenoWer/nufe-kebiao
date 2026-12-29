@@ -18,6 +18,7 @@ struct MissingCalendar: Equatable {
     let name: String
     let semester: Int?
     let select: Bool
+    var followingSchool = false
 }
 
 enum ScheduleMode: String, CaseIterable { case day = "日", week = "周" }
@@ -428,19 +429,22 @@ extension AppModel {
         guard missingCalendar == request else { return }
         await refresh(
             manual: false, semester: request.semester, primaryOnly: request.semester == nil, monday: Campus.monday(monday),
-            correction: request)
+            correction: request, followingSchool: request.followingSchool)
     }
 
     func refresh(
         manual: Bool = true, semester: Int? = nil, primaryOnly: Bool = false, monday: Date? = nil,
-        correction: MissingCalendar? = nil
+        correction: MissingCalendar? = nil, followingSchool: Bool = false, onWait: ((Date?) -> Void)? = nil
     ) async {
         if manual, semester == nil { await planner.refresh(self) }
         guard let original = notebook, canSync, !loading else { return }
         let ticket = operation
-        let selected = semester ?? (manual && !primaryOnly ? original.selectedID : original.primaryID)
+        if followingSchool && !original.canPinSemester { return }
+        let selected =
+            followingSchool
+            ? original.primaryID : semester ?? (manual && !primaryOnly ? original.selectedID : original.primaryID)
         let isPrimary = selected == original.primaryID
-        let id: Int? = isPrimary ? nil : selected
+        let id = original.requestedSemester(selected, followingSchool: followingSchool)
         let previous = original.books[selected]?.term
         loading = true
         lastAttempt = .now
@@ -454,7 +458,19 @@ extension AppModel {
                 let me = try await web.call("/api/me")
                 guard me["student_id"].text == original.student.code else { throw CampusError.expired }
                 let requestedRefresh = manual && semester == nil
-                imported = try await web.loadTerm(id: id, refresh: requestedRefresh, monday: monday, previous: previous)
+                do {
+                    imported = try await web.loadTerm(id: id, refresh: requestedRefresh, monday: monday, previous: previous)
+                } catch let delay as SemesterCooldown {
+                    guard let id, semester == id, let onWait, !requestedRefresh else { throw delay }
+                    onWait(Date().addingTimeInterval(Double(delay.seconds)))
+                    do {
+                        defer { onWait(nil) }
+                        try await Task.sleep(for: .seconds(delay.seconds))
+                    }
+                    guard operation == ticket, notebook?.id == original.id else { return }
+                    try Task.checkCancellation()
+                    imported = try await web.loadTerm(id: id, monday: monday, previous: previous)
+                }
                 imported.semesters = TimetableImport.semesterList(me["semesters"])
                 status = requestedRefresh ? "ok" : me["status"].text
                 connection = .web(await web.credentials)
@@ -482,7 +498,8 @@ extension AppModel {
             if let feed, case .feed(let url) = connection {
                 changes = try book.updateFeed(feed, url: url)
             } else {
-                changes = try book.merge(imported, primary: isPrimary, now: .now)
+                guard original.primaryID == book.primaryID, original.fixedSemester == book.fixedSemester else { return }
+                changes = try book.merge(imported, primary: isPrimary, now: .now, followingSchool: followingSchool)
                 if correction?.select ?? (semester != nil) { book.selectedID = imported.term.id }
                 book.connection = connection
                 book.status = status
@@ -502,11 +519,13 @@ extension AppModel {
         } catch is CancellationError { return } catch {
             guard ticket == operation else { return }
             if case CampusError.missingCalendar(let name) = error {
-                missingCalendar = MissingCalendar(name: name, semester: id, select: semester != nil)
+                missingCalendar = MissingCalendar(
+                    name: name, semester: id, select: semester != nil, followingSchool: followingSchool)
                 syncMessage = nil
                 return
             }
             syncMessage = error.localizedDescription
+            if error is SemesterCooldown { return }
             if (error as? CampusError)?.requiresLogin == true {
                 markExpired()
             } else if isPrimary && !requiresLogin && notebook?.status != "error" {
@@ -691,7 +710,7 @@ extension AppModel {
             }
             _ = try old.merge(imported, primary: true, now: .now)
             old.connection = connection
-            old.selectedID = imported.term.id
+            old.selectedID = old.semesterPinned ? old.primaryID : imported.term.id
             old.id = UUID()
             result = old
         }

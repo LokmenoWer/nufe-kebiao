@@ -1,5 +1,11 @@
 import Foundation
 
+/// 仅用于本站明确给出 Retry-After 的学期刷新，不重试选课或账号操作。
+struct SemesterCooldown: LocalizedError, Sendable {
+    let seconds: Int
+    var errorDescription: String? { "课表刷新过于频繁，请 \(seconds) 秒后重试。" }
+}
+
 struct ServiceCredentials: Codable, Sendable {
     var address: ServiceAddress
     var cookies: [SessionCookie]
@@ -41,6 +47,12 @@ actor ServiceClient {
         }
         let (data, response) = try await transport.send(request)
         guard (200..<300).contains(response.statusCode) else {
+            if path == "/api/refresh", response.statusCode == 429,
+                let seconds = response.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init),
+                (1...60).contains(seconds)
+            {
+                throw SemesterCooldown(seconds: seconds)
+            }
             let json = try? JSON.parse(data)
             let message = json?.pick("detail", "message") ?? ""
             let fallback: String
@@ -86,9 +98,9 @@ actor ServiceClient {
             let body: JSON = id.map { ["semester_id": .int($0)] } ?? [:]
             let response = try await call("/api/refresh", body: body)
             let status = response["status"].text
-            guard !["error", "captcha", "needs_rebind", "deleted", "expired"].contains(status) else {
-                if status == "error" { throw CampusError.invalid(response["message"].text.or("学校同步失败，仍保留原课表。")) }
-                throw CampusError.expired
+            if ["captcha", "needs_rebind", "deleted", "expired"].contains(status) { throw CampusError.expired }
+            guard response["ok"].yes, !["error", "device", "cooldown"].contains(status) else {
+                throw CampusError.invalid(String(response["message"].text.prefix(300)).or("本次未能更新课表，已保留本机记录。"))
             }
             value = response["timetable"]
         } else {

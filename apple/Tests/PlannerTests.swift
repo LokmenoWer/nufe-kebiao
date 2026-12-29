@@ -221,3 +221,35 @@ private func semester(_ courses: [Course]) -> Term {
     let changed = CalendarExport(agenda: Agenda(semester([first])), exams: [], options: options, now: now)
     #expect(changed.events.first?.id == preview.events.first?.id)
 }
+
+@Test func pinnedSemesterStaysForRemindersAndWidgetsAcrossLoginAndChanges() throws {
+    var first = semester([lesson()])
+    first.semester = Semester(id: 161, name: "当前学期")
+    var other = first
+    other.semester = Semester(id: 141, name: "短学期")
+    other.firstMonday = Campus.adding(21, to: monday)
+    let all = [first.semester, other.semester]
+    let latest = ImportedTerm(term: first, student: Student(), semesters: all)
+    var book = Notebook(latest, connection: .web(ServiceCredentials(address: .primary, cookies: [], csrf: "")))
+    #expect(book.requestedSemester(161) == nil)
+    #expect(book.requestedSemester(141) == 141)
+    _ = try book.merge(ImportedTerm(term: other, student: Student(), semesters: all), primary: false, now: monday)
+    book.selectedID = 141
+    #expect(book.primaryID == 161 && !book.semesterPinned)
+    book.useSelectedSemester()
+    #expect(book.primaryID == 141 && book.requestedSemester(141) == 141)
+    #expect(book.widgetSnapshot(expired: false, now: monday).firstMonday == other.firstMonday)
+    _ = try book.merge(latest, primary: true, now: monday)
+    #expect(book.primaryID == 141 && book.semesterPinned)
+    #expect(try JSONDecoder().decode(Notebook.self, from: JSONEncoder().encode(book)).semesterPinned)
+    var damaged = latest
+    damaged.term.courses = []
+    #expect(throws: CampusError.self) {
+        try book.merge(damaged, primary: true, now: monday, followingSchool: true)
+    }
+    #expect(book.primaryID == 141 && book.semesterPinned)
+    #expect(book.requestedSemester(141, followingSchool: true) == nil)
+    _ = try book.merge(latest, primary: true, now: monday, followingSchool: true)
+    #expect(!book.semesterPinned && book.primaryID == 161 && book.selectedID == 161)
+    #expect(book.books[141]?.term.name == "短学期")
+}

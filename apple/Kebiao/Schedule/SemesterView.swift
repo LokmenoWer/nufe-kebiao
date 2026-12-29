@@ -104,6 +104,9 @@ struct SemesterView: View {
     let book: Notebook
     @State private var issue = ""
     @State private var page = 0
+    @State private var requestTask: Task<Void, Never>?
+    @State private var waitingUntil: Date?
+    @State private var requestedTerm: Semester?
     @State private var busy = false
     private struct ToDo: Identifiable {
         let id = UUID()
@@ -139,10 +142,13 @@ struct SemesterView: View {
                         ForEach(book.availableSemesters) { sem in
                             Text(sem.name + (book.books[sem.id] == nil ? "" : " · 本机")).tag(sem.id)
                         }
-                    }.disabled(model.loading)
+                    }.disabled(model.loading).accessibilityIdentifier("semester.selector")
                 }
                 if book.localTerms {
                     NavigationLink("管理本机学期") { LocalTermsView() }
+                }
+                if book.canPinSemester {
+                    PrimarySemesterChoice(book: book)
                 }
                 LabeledContent("第 1 周周一", value: Campus.ymd(term.firstMonday))
                 LabeledContent("课表范围", value: book.current.term.range != nil ? "订阅覆盖的两周" : "共 \(term.weeks) 周")
@@ -154,14 +160,29 @@ struct SemesterView: View {
                             "排课变动", value: book.current.changes.isEmpty ? "最近 7 天" : "\(book.current.changes.count) 条未读")
                     }
                 }
-                if model.loading { ProgressView() }
+                if let waitingUntil, let requestedTerm {
+                    TimelineView(.periodic(from: .now, by: 1)) { clock in
+                        let seconds = max(0, Int(ceil(waitingUntil.timeIntervalSince(clock.date))))
+                        Text("站点暂时限制刷新。\(seconds) 秒后自动重试「\(requestedTerm.name)」一次。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Button("取消等待") {
+                        requestTask?.cancel()
+                        self.requestedTerm = nil
+                    }.accessibilityIdentifier("semester.cancelWait")
+                } else if model.loading {
+                    ProgressView()
+                }
                 if book.selectedID != book.primaryID {
-                    NoteBox(message: "正在查看其他学期。提醒和小组件仍使用 \(book.primary.term.name)。")
+                    NoteBox(message: "正在查看其他学期。提醒、日历和小组件仍使用 \(book.primary.term.name)。")
                 }
                 if let request = model.missingCalendar {
                     MissingCalendarControl(request: request)
-                } else if let message = model.syncMessage {
+                } else if let message = model.syncMessage, !model.loading {
                     NoteBox(message: message, color: .orange)
+                    if let requestedTerm, book.books[requestedTerm.id] == nil && !model.requiresLogin {
+                        Button("重试获取「\(requestedTerm.name)」") { switchSemester(requestedTerm.id) }
+                    }
                 }
             }
             Picker("学期总览", selection: $page) {
@@ -320,6 +341,7 @@ struct SemesterView: View {
         }
         .modifier(SheetTitle(title: "学期总览"))
         .task(id: "\(book.selectedID)-\(page)") { await fetch(force: false) }
+        .onDisappear { requestTask?.cancel() }
         .refreshable { await fetch(force: true) }
         .toolbar {
             if book.supports(request) {
@@ -366,10 +388,18 @@ struct SemesterView: View {
     }
 
     private func switchSemester(_ id: Int) {
+        guard !model.loading else { return }
+        requestTask?.cancel()
+        requestedTerm = nil
+        model.missingCalendar = nil
+        model.syncMessage = nil
         if book.books[id] != nil {
             model.selectCached(id)
         } else {
-            Task { await model.refresh(manual: false, semester: id) }
+            requestedTerm = book.availableSemesters.first { $0.id == id }
+            requestTask = Task {
+                await model.refresh(manual: false, semester: id, onWait: { waitingUntil = $0 })
+            }
         }
     }
 }
@@ -550,5 +580,41 @@ struct MissingCalendarControl: View {
                     .borderedProminent)
             }
         }.disabled(model.loading).onChange(of: request) { _, _ in monday = Campus.monday(.now) }
+    }
+}
+
+private struct PrimarySemesterChoice: View {
+    @Environment(AppModel.self) private var model
+    let book: Notebook
+    @State private var pin = false
+    @State private var follow = false
+
+    var body: some View {
+        Group {
+            if !book.semesterPinned || book.selectedID != book.primaryID {
+                Button("固定为常用学期", systemImage: "pin") { pin = true }
+                    .accessibilityIdentifier("semester.pin")
+                    .confirmationDialog("固定「\(book.current.term.name)」？", isPresented: $pin, titleVisibility: .visible) {
+                        Button("确认固定") {
+                            guard model.notebook?.selectedID == book.selectedID, !model.loading else { return }
+                            if model.change({ $0.useSelectedSemester() }) {
+                                model.missingCalendar = nil
+                                model.syncMessage = nil
+                            }
+                        }
+                    } message: {
+                        Text("上课提醒、小组件、快捷指令和日历将使用这个学期。同步日历会替换原常用学期的未来课程。学校切换学期时，App 会保留你的选择。")
+                    }
+            }
+            if book.semesterPinned {
+                Button("恢复跟随教务当前学期", systemImage: "pin.slash") { follow = true }
+                    .accessibilityIdentifier("semester.follow")
+                    .confirmationDialog("恢复自动切换学期？", isPresented: $follow, titleVisibility: .visible) {
+                        Button("刷新并切换") { Task { await model.refresh(primaryOnly: true, followingSchool: true) } }
+                    } message: {
+                        Text("成功获取教务当前学期后再切换。小组件、上课提醒和系统日历会一同更新，各学期的个人编辑仍保留在本机。")
+                    }
+            }
+        }.disabled(model.loading)
     }
 }

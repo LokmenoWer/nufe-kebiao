@@ -36,7 +36,7 @@ struct MineView: View {
                     Spacer()
                     if model.loading || performing { ProgressView().controlSize(.small) }
                 }.padding(.vertical, 6).privacySensitive()
-                LabeledContent("当前学期", value: book.primary.term.name)
+                LabeledContent(book.semesterPinned ? "已固定常用学期" : "常用学期", value: book.primary.term.name)
                 if model.canSync {
                     LabeledContent("上次更新", value: Campus.stamp(book.primary.term.updated))
                     if let message = model.syncMessage { NoteBox(message: message, color: .orange) }
@@ -47,8 +47,9 @@ struct MineView: View {
                     } else {
                         Button("更换订阅地址") { model.modal = .connect }
                     }
-                    Button("刷新课表", systemImage: "arrow.clockwise") { Task { await model.refresh() } }.disabled(
-                        model.loading)
+                    Button("刷新常用课表", systemImage: "arrow.clockwise") { Task { await model.refresh(primaryOnly: true) } }
+                        .disabled(
+                            model.loading)
                 } else if model.demo {
                     Button("连接自己的课表", systemImage: "person.crop.circle.badge.plus") { model.modal = .connect }
                 }

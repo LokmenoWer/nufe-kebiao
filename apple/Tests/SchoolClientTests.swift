@@ -524,6 +524,23 @@ extension SchoolClientTests {
         await #expect(throws: CampusError.self) { _ = try await client.call("/api/login/sms/verify", body: [:]) }
     }
 
+    @Test func refreshMustConfirmSuccessAndLimitsOnlyApplyToTermRequest() async throws {
+        let client = ServiceClient(try ServiceAddress("https://example.invalid"), protocolClass: SchoolStub.self)
+        SchoolStub.respond { _, _ in .init(#"{"ok":false,"status":"cooldown","message":"学校限流","timetable":{}}"#) }
+        await #expect(throws: CampusError.invalid("学校限流")) { try await client.loadTerm(refresh: true) }
+        SchoolStub.respond { _, _ in .init(#"{"status":"device","ok":false,"message":"请在原设备刷新"}"#) }
+        await #expect(throws: CampusError.invalid("请在原设备刷新")) { try await client.loadTerm(refresh: true) }
+        SchoolStub.respond { _, _ in .init(status: 429, headers: ["Retry-After": "12"]) }
+        do {
+            _ = try await client.loadTerm(id: 77, refresh: true)
+            Issue.record("刷新应遵守站点冷却时间")
+        } catch let delay as SemesterCooldown {
+            #expect(delay.seconds == 12)
+        }
+        await #expect(throws: CampusError.self) { try await client.call("/api/test", body: [:]) }
+        #expect(SchoolStub.requests.count == 2)
+    }
+
     @Test func serviceAndDirectSearchPreservePlusSigns() throws {
         let query = ["text": "C++课程 A&B"]
         let service = try ServiceAddress("https://example.invalid/edu")

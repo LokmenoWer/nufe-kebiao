@@ -644,6 +644,26 @@ final class KebiaoUITests: XCTestCase {
         XCTAssertTrue(textContaining("已取消").waitForExistence(timeout: 8))
     }
 
+    func testOnlineSemesterPinAndFollow() throws {
+        // 演示服务从新会话加载历史学期时使用仓库样例中的固定账号。保留生产逻辑的账号一致性校验。
+        try enterDemoService(account: "2020000000")
+        open(textContaining("学期总览"))
+        open(app.buttons["semester.selector"])
+        open(app.buttons.matching(NSPredicate(format: "label BEGINSWITH '2025-2026-2'")).firstMatch)
+        if app.buttons["semester.cancelWait"].waitForExistence(timeout: 3) { evidence("semester-cooldown") }
+        XCTAssertTrue(textContaining("正在查看其他学期").waitForExistence(timeout: 30))
+        open(app.buttons["semester.pin"])
+        open(app.buttons["确认固定"])
+        XCTAssertTrue(app.buttons["semester.follow"].waitForExistence(timeout: 5))
+        XCTAssertFalse(textContaining("正在查看其他学期").exists)
+        evidence("semester-pinned")
+        open(app.buttons["semester.follow"])
+        open(app.buttons["刷新并切换"])
+        XCTAssertTrue(app.buttons["semester.follow"].waitForNonExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["semester.pin"].exists)
+        evidence("semester-current")
+    }
+
     func testSemesterCalendarAndSchoolTasks() throws {
         try enterDemoService()
         open(textContaining("学期总览"))

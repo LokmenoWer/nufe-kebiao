@@ -125,6 +125,8 @@ struct Notebook: Codable, Sendable {
     var connection: Connection
     var student: Student
     var primaryID: Int
+    /// 在线课表默认跟随学校。只有用户明确固定后，刷新常用学期才传入具体编号。
+    var fixedSemester: Bool?
     var selectedID: Int
     var semesters: [Semester]
     var books: [Int: TermBook]
@@ -145,6 +147,20 @@ struct Notebook: Codable, Sendable {
         set { books[selectedID] = newValue }
     }
     var primary: TermBook { books[primaryID]! }
+    var canPinSemester: Bool { kind == .school || kind == .web }
+    var semesterPinned: Bool { canPinSemester && fixedSemester == true }
+
+    func requestedSemester(_ id: Int, followingSchool: Bool = false) -> Int? {
+        if id != primaryID { return id }
+        return semesterPinned && !followingSchool ? id : nil
+    }
+
+    mutating func useSelectedSemester() {
+        guard canPinSemester, books[selectedID] != nil else { return }
+        primaryID = selectedID
+        fixedSemester = true
+        lastCheck = .distantPast
+    }
 
     func widgetSnapshot(expired: Bool, now: Date = .now) -> WidgetSnapshot {
         var snapshot = WidgetSnapshot(
@@ -178,9 +194,11 @@ struct Notebook: Codable, Sendable {
         try validateScheduleValues()
     }
 
-    mutating func merge(_ value: ImportedTerm, primary: Bool, now: Date) throws -> [ScheduleChange] {
+    mutating func merge(_ value: ImportedTerm, primary: Bool, now: Date, followingSchool: Bool = false) throws
+        -> [ScheduleChange]
+    {
         if !student.code.isEmpty && !value.student.code.isEmpty && student.code != value.student.code {
-            throw CampusError.invalid("登录账号与当前课表不一致，请先退出旧账号。")
+            throw CampusError.invalid("返回的课表与当前账号不一致，已保留本机数据。请核对账号或更新登录会话。")
         }
         let id = value.term.id
         var changes: [ScheduleChange] = []
@@ -195,8 +213,9 @@ struct Notebook: Codable, Sendable {
         for book in books.values where !semesters.contains(where: { $0.id == book.term.id }) {
             semesters.append(book.term.semester)
         }
-        if primary {
-            if selectedID == primaryID { selectedID = id }
+        if primary && (!semesterPinned || followingSchool || primaryID == id) {
+            if followingSchool { fixedSemester = nil }
+            if selectedID == primaryID || followingSchool { selectedID = id }
             primaryID = id
             lastCheck = now
         }
