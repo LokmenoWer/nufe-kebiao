@@ -52,7 +52,8 @@ struct WidgetBoardLayout {
             guard grid.hasExams else { return 1 }
             if column.isEmpty { return 0.78 }
             let lanes = column.map(\.lanes).max() ?? 1
-            if lanes > 1 { return 1 + CGFloat(lanes - 1) * (compact && usable < 285 ? 1 : 0.88) }
+            if lanes > 2 || (lanes == 2 && compact && usable < 285) { return CGFloat(lanes) }
+            if lanes == 2 { return 1.88 }
             return column.contains(where: \.exam) ? 1.14 : 1
         }
         let unit = usable / weights.reduce(0, +)

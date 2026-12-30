@@ -232,3 +232,36 @@ private func text(_ card: WidgetCard) -> String {
     let after = WidgetWeek(data, now: a.end, selection: monday)
     #expect(after.grid.columns[0].map(\.lanes) == [1] && !after.grid.hasExams)
 }
+
+@Test func shortExamCodesKeepTheirRoomNumberIntactInCrowdedColumns() throws {
+    let now = Campus.at(17 * 60, on: Campus.adding(2, to: monday))
+    var exams = SampleTerm.exams(now: now)
+    var manual = exams[0]
+    manual.id = "local-room"
+    manual.name = "IELTS"
+    manual.room = "德经楼 Z1-206"
+    manual.custom = true
+    exams.append(manual)
+    let data = WidgetSnapshot(agenda: Agenda(SampleTerm.make(now: now)), exams: exams, expired: false, now: now)
+    let week = WidgetWeek(data, now: now)
+    let sizes: [(CGFloat, CGFloat, Bool)] = [
+        (307, 116, true), (350, 134, true), (314, 290, false), (337, 337, false), (372, 355, false),
+    ]
+    for (width, height, compact) in sizes {
+        let board = WidgetBoardLayout(grid: week.grid, now: now, width: width, height: height, compact: compact)
+        let group = board.columns[5].filter { $0.block.lanes == 3 }
+        #expect(group.count == 3)
+        let cell = try #require(group.first { $0.block.items[0].name == "IELTS" })
+        #expect(cell.text.title.text.contains("IELTS"))
+        #expect(cell.text.height <= cell.height + 0.1)
+        if compact && width < 350 { continue }
+        let room = try #require(cell.text.room)
+        #expect(room.text.contains("206"))
+        #expect(room.text.replacingOccurrences(of: "\n", with: "").contains("Z1-206"))
+        if width >= 337 { #expect(room.text.contains("Z1-206")) }
+        if !compact {
+            let clock = try #require(cell.text.clock)
+            #expect(clock.text.contains("09:00") && clock.text.contains("11:00"))
+        }
+    }
+}

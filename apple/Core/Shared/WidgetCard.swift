@@ -222,13 +222,26 @@ struct WidgetCard {
                 let fit = width / measure.width(text)
                 if fit >= 6.8 { return Line(text: text, size: min(size, fit)) }
             }
-            let first = "\(examTag) \(from)"
-            return Line(text: first + "\n至 " + to, size: min(size, width / measure.width(first)))
+            // 同一时段多场考试并排时，先省空格，再按较宽的一行缩放。
+            let first = "\(examTag) \(from)", last = "至 \(to)"
+            let tight = max(measure.width(first), measure.width(last)) * 7 > width
+            let a = tight ? examTag + from : first
+            let b = tight ? "至" + to : last
+            let fit = width / max(measure.width(a), measure.width(b))
+            return Line(text: a + "\n" + b, size: min(size, fit))
         }
 
         private func splitTitle(_ base: CGFloat, prefix: String = "") -> Line {
             let name = prefix + self.name
             let em = measure.width(name)
+            // 英文考试简称尽量不从中间截开。极窄时将“考”字独立成行。
+            if row.exam, !self.name.isEmpty, self.name.allSatisfy(\.isASCII) {
+                let fit = width / max(1, measure.width(self.name))
+                if prefix.isEmpty, fit >= 8 { return Line(text: name, size: min(base, fit)) }
+                if !prefix.isEmpty, em * base * 0.9 > width, fit >= 7.5 {
+                    return Line(text: examTag + "\n" + self.name, size: min(base, fit))
+                }
+            }
             let count = max(1, ceil(em * base * 0.9 / width))
             let size = max(base * 0.90, min(base, width / max(1, ceil(em / count))))
             return Line(text: measure.wrap(name, em: width / size + 0.02).joined(separator: "\n"), size: size)
@@ -238,6 +251,17 @@ struct WidgetCard {
             guard !value.isEmpty else { return nil }
             let fit = width / max(1, measure.width(value))
             if fit >= 0.8 * size { return Line(text: value, size: min(size, fit)) }
+            if row.exam, value == row.roomCode, value.allSatisfy(\.isASCII), value.contains(where: \.isNumber) {
+                // 并排的场次先让楼号和房间号留在一行。再窄时只在分隔符处换行，避免把 206 拆成 2 和 06。
+                if fit >= 6.5 { return Line(text: value, size: min(size, fit)) }
+                if let mark = value.lastIndex(where: { $0 == "-" || $0 == "_" }), mark != value.startIndex {
+                    let building = String(value[...mark]), number = String(value[value.index(after: mark)...])
+                    let splitFit = width / max(1, measure.width(building), measure.width(number))
+                    if !number.isEmpty, splitFit >= 6.5 {
+                        return Line(text: building + "\n" + number, size: min(size, splitFit))
+                    }
+                }
+            }
             let lines = measure.wrap(value, em: width / size)
             return Line(text: lines.joined(separator: "\n"), size: size)
         }
@@ -276,7 +300,7 @@ struct WidgetCard {
                 }
                 return WidgetCard(title: Line(text: title, size: font))
             }
-            if !compact, let room = chosen.room, row.room != row.roomCode {
+            if !compact, let room = chosen.room, row.room != row.roomCode, !room.text.contains("\n") {
                 let building = String(row.room.dropLast(row.roomCode.count)).trimmed
                 let full = building + row.roomCode
                 let value = measure.width(full) * room.size <= width ? full : building + "\n" + row.roomCode
