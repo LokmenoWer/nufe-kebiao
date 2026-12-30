@@ -250,7 +250,7 @@ struct WidgetAgenda: View {
         .foregroundStyle(muted ? gray.text : Color.primary)
         .lineLimit(1).minimumScaleFactor(0.8)
         .background(
-            muted ? gray.background : selected ? tint.opacity(0.13) : Color.primary.opacity(0.035),
+            muted ? gray.background : selected || row.exam ? tint.opacity(0.13) : Color.primary.opacity(0.035),
             in: RoundedRectangle(cornerRadius: 8)
         )
         .accessibilityElement(children: .ignore)

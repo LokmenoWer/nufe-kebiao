@@ -28,18 +28,20 @@ private func sample(_ rows: [Course] = [], exams: [Exam] = [], at now: Date = mo
         let exams = [exam("早考", 540, 660, manual: manual), exam("午考", 840, 930)]
         let data = sample(classes, exams: exams)
         let beforeEnd = moment(660).addingTimeInterval(-1)
-        #expect(WidgetWeek(data, now: beforeEnd).reminders.map(\.name) == ["早考", "午考"])
+        #expect(WidgetWeek(data, now: beforeEnd).exams.map(\.name) == ["早考", "午考"])
+        #expect(WidgetWeek(data, now: beforeEnd).grid.columns[0].filter(\.exam).count == 2)
         for now in [moment(660), moment(680), moment(840)] {
-            #expect(WidgetWeek(data, now: now).reminders.map(\.name) == ["午考"])
+            #expect(WidgetWeek(data, now: now).exams.map(\.name) == ["午考"])
+            #expect(WidgetWeek(data, now: now).grid.columns[0].filter(\.exam).map { $0.items[0].name } == ["午考"])
             #expect(WidgetDay(data, from: now)?.items.map(\.name) == ["午考", "晚课"])
         }
-        #expect(WidgetWeek(data, now: moment(930), selection: monday).reminders.isEmpty)
+        #expect(WidgetWeek(data, now: moment(930), selection: monday).exams.isEmpty)
         #expect(WidgetDay(data, from: moment(930))?.items.map(\.name) == ["晚课"])
         #expect(sample(classes, exams: exams, at: moment(930)).entries.allSatisfy { !$0.exam })
         let saved = try JSONEncoder().encode(data)
         let decoded = try JSONDecoder().decode(WidgetSnapshot.self, from: saved)
-        #expect(WidgetWeek(decoded, now: moment(1080), selection: monday).reminders.isEmpty)
-        #expect(WidgetWeek(decoded, now: Campus.adding(1, to: monday), selection: monday).reminders.isEmpty)
+        #expect(WidgetWeek(decoded, now: moment(1080), selection: monday).exams.isEmpty)
+        #expect(WidgetWeek(decoded, now: Campus.adding(1, to: monday), selection: monday).exams.isEmpty)
     }
 }
 
@@ -72,11 +74,12 @@ private func sample(_ rows: [Course] = [], exams: [Exam] = [], at now: Date = mo
         #expect(week.progress.active?.name == "英语")
         #expect(week.progress.next?.name == "体育")
         #expect(week.live?.name == "考试")
-        #expect(week.grid.columns[0].count == (option == .hidden ? 3 : 4))
+        #expect(week.grid.columns[0].filter { !$0.exam }.count == (option == .hidden ? 3 : 4))
+        #expect(week.grid.columns[0].filter(\.exam).map { $0.items[0].name } == ["考试"])
         #expect(day.items.contains(first) == (option != .hidden))
         #expect(day.focus(at: now)?.name == "考试")
         #expect(day.remaining(at: now).map(\.name) == ["考试", "英语", "体育"])
-        #expect(WidgetWeek(data, now: moment(995), finished: option).reminders.isEmpty)
+        #expect(WidgetWeek(data, now: moment(995), finished: option).exams.isEmpty)
         #expect(WidgetWeek(data, now: moment(995), finished: option).progress.completed == 3)
     }
     #expect(WidgetWeek(data, now: moment(995), finished: .hidden).empty == "本周的课都上完了")
@@ -114,7 +117,7 @@ private func sample(_ rows: [Course] = [], exams: [Exam] = [], at now: Date = mo
     #expect(WidgetDay(data, from: moment(780)) == nil)
     #expect(WidgetDay(data, from: monday)?.visible(at: moment(780), limit: 4).isEmpty == true)
     #expect(data.next(moment(780)) == nil)
-    #expect(WidgetWeek(data, now: moment(780)).reminders.isEmpty)
+    #expect(WidgetWeek(data, now: moment(780)).exams.isEmpty)
 }
 
 @Test func examOverMidnightStaysVisibleOnlyUntilEnd() {
@@ -128,7 +131,7 @@ private func sample(_ rows: [Course] = [], exams: [Exam] = [], at now: Date = mo
     #expect(WidgetExamPlan(data, now: next).focus?.examTime == "23:30–次日 00:45")
     #expect(eve.shows(on: next, at: next))
     #expect(!eve.shows(on: next, at: moment(1485)))
-    #expect(WidgetWeek(data, now: moment(1485)).reminders.isEmpty)
+    #expect(WidgetWeek(data, now: moment(1485)).exams.isEmpty)
 }
 
 @Test func examOverlapsIgnoreCancellationsUnknownTimesAndFinishedRows() {
@@ -206,7 +209,7 @@ private func sample(_ rows: [Course] = [], exams: [Exam] = [], at now: Date = mo
     var old = sample(exams: [ended])
     old.entries[0].end = old.entries[0].start
     #expect(WidgetExamPlan(old, now: monday).focus == nil)
-    #expect(WidgetWeek(old, now: monday).reminders.isEmpty)
+    #expect(WidgetWeek(old, now: monday).exams.isEmpty)
     #expect(WidgetDay(old, from: monday) == nil)
 }
 
@@ -224,7 +227,7 @@ private func sample(_ rows: [Course] = [], exams: [Exam] = [], at now: Date = mo
         #expect(data.next(now)?.name == expected.name)
         #expect(WidgetDay(data, from: now)?.focus(at: now)?.name == expected.name)
         #expect(WidgetDay(data, from: now)?.remaining(at: now).first?.name == expected.name)
-        #expect(WidgetWeek(data, now: now).reminders.first?.name == expected.name)
+        #expect(WidgetWeek(data, now: now).exams.first?.name == expected.name)
         #expect(WidgetWeek(data, now: now).live?.name == expected.name)
         #expect(WidgetExamPlan(data, now: now).focus?.name == expected.name)
     }
@@ -262,7 +265,7 @@ private func sample(_ rows: [Course] = [], exams: [Exam] = [], at now: Date = mo
     let newWeek = WidgetWeek(data, now: nextMonday)
     #expect(newWeek.monday == nextMonday && newWeek.live?.name == overnight.name)
     #expect(WidgetDay(data, from: nextMonday)?.date == nextMonday)
-    #expect(WidgetWeek(data, now: overnight.end).reminders.isEmpty)
+    #expect(WidgetWeek(data, now: overnight.end).exams.isEmpty)
     #expect(WidgetDay(data, from: overnight.end) == nil)
     #expect(data.timeline(from: before, examsOnly: true).contains(overnight.end))
 }

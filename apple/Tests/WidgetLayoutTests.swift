@@ -181,27 +181,33 @@ private func unwrap(_ line: WidgetCard.Line?) -> String {
     let data = WidgetSnapshot(agenda: Agenda(term), exams: [exam], expired: false, now: monday)
     for mode in WidgetScale.allCases {
         let week = WidgetWeek(data, now: monday, selection: wednesday, scale: mode)
-        #expect(week.reminders.map(\.name) == ["线性代数"])
-        let board = WidgetBoardLayout(grid: week.grid, now: monday, width: 376 - 22, height: 170 - 39 - 18, compact: true)
+        #expect(week.reminders.isEmpty)
+        let board = WidgetBoardLayout(grid: week.grid, now: monday, width: 376 - 22, height: 170 - 39, compact: true)
         let cells = board.columns.joined()
-        #expect(cells.count == 14)
+        #expect(cells.filter { !$0.block.exam }.count == 14)
+        #expect(board.columns[2].filter { $0.block.exam }.count == 1)
         for cell in cells {
             let item = cell.block.primary(at: monday)
-            #expect(unwrap(cell.text.title) == item.name)
+            if item.exam {
+                #expect(unwrap(cell.text.title).hasSuffix("线性代数"))
+                #expect((unwrap(cell.text.clock) + unwrap(cell.text.title) + unwrap(cell.text.room)).contains("考"))
+            } else {
+                #expect(unwrap(cell.text.title) == item.name)
+            }
             #expect(unwrap(cell.text.room).hasSuffix(item.roomCode))
             #expect(cell.text.height <= cell.height + 0.1)
         }
     }
 }
 
-@Test func simultaneousStartsKeepExtraPeriodVisibleWithExamFooter() throws {
+@Test func simultaneousStartsKeepExtraPeriodVisibleWithExamInGrid() throws {
     let term = SampleTerm.make(now: monday)
     let data = WidgetSnapshot(agenda: Agenda(term), exams: SampleTerm.exams(now: monday), expired: false, now: monday)
     let week = WidgetWeek(data, now: monday)
     for available in [CGFloat(111), 116, 120, 123, 127] {
         let board = WidgetBoardLayout(grid: week.grid, now: monday, width: 356, height: available, compact: true)
-        let long = try #require(board.columns[0].first { $0.block.top == 3 })
-        let short = try #require(board.columns[1].first { $0.block.top == 3 })
+        let long = try #require(board.columns[0].first { $0.block.top == 600 })
+        let short = try #require(board.columns[1].first { $0.block.top == 600 })
         #expect(long.y == short.y)
         #expect(long.height > short.height * 1.4)
         for cell in board.columns.joined() {

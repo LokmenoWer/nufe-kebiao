@@ -126,13 +126,18 @@ private func render(_ grid: WidgetGrid, width: CGFloat = 350, height: CGFloat = 
             slot(1, 6...7, 810..<895),
         ], exams: [exam])
     let week = WidgetWeek(data, now: monday)
-    #expect(week.grid.columns[0].count == 2)
+    #expect(week.grid.columns[0].count == 3)
     let collision = try #require(week.grid.columns[0].first)
     #expect(collision.items.count == 3)
-    #expect(collision.top == 1 && collision.bottom == 6)
-    #expect(week.reminders.count == 1 && week.reminders.first?.link.host == "exams")
+    #expect(collision.top == 500 && collision.bottom == 735)
+    let paper = try #require(week.grid.columns[0].first { $0.exam })
+    #expect(paper.top == 540 && paper.bottom == 660)
+    #expect(collision.lanes == 2 && paper.lanes == 2 && collision.lane != paper.lane)
+    #expect(week.grid.columns[0].last?.lanes == 1)
+    #expect(week.reminders.isEmpty && paper.items.first?.link.host == "exams")
     #expect(collision.items.first?.link.host == "day")
-    #expect(WidgetWeek(snapshot([], exams: [exam]), now: monday).grid.bands.isEmpty)
+    let only = WidgetWeek(snapshot([], exams: [exam]), now: monday)
+    #expect(only.grid.bands.count == 1 && only.grid.columns[0].first?.exam == true)
 }
 
 @Test func widgetWeekFollowsChangesResetsAtMidnightAndLimitsPaging() {

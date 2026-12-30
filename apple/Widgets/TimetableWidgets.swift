@@ -56,11 +56,19 @@ struct Entry: TimelineEntry {
 }
 
 struct Provider<Intent: TimetableIntent>: AppIntentTimelineProvider {
-    func placeholder(in context: Context) -> Entry { .sample() }
+    private var example: Entry {
+        guard Intent.self == WeekOptions.self else { return .sample() }
+        var entry = Entry.sample(exams: true)
+        // 临近周末时示例考试可能落在下周，图库直接展示有考试的那一页。
+        entry.selection = entry.snapshot?.entries.first(where: \.exam)?.currentDate
+        return entry
+    }
+
+    func placeholder(in context: Context) -> Entry { example }
 
     func snapshot(for configuration: Intent, in context: Context) async -> Entry {
         if context.isPreview {
-            var entry = Entry.sample()
+            var entry = example
             entry.display = configuration.display
             return entry
         }
@@ -108,7 +116,7 @@ struct WeekWidget: Widget {
         }
         .contentMarginsDisabled()
         .configurationDisplayName("一周课表")
-        .description("支持自动、本周和下周，按节次或时长查看。已结束课程默认变灰，点箭头翻周。")
+        .description("课程和考试按日期排在同一张表里。点红色考试块看考场，点箭头翻周。")
         .supportedFamilies([.systemMedium, .systemLarge, .systemExtraLarge])
     }
 }

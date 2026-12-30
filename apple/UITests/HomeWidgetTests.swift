@@ -57,6 +57,75 @@ final class HomeWidgetTests: XCTestCase {
         try tap(target("完成"))
     }
 
+    // 从考试日期筛选页添加同一时间的手动考试，再从刚出现的红块返回并删除这条测试记录。
+    private func checkManualExam() throws {
+        try tap(app.buttons["添加考试"])
+        let title = app.textFields["考试科目"]
+        try tap(title)
+        title.typeText("IELTS")
+        let room = app.textFields["考场"]
+        try tap(room)
+        room.typeText("Z1-206")
+        try tap(app.buttons["保存"])
+        XCTAssertTrue(app.staticTexts["近期考试 · 2 场"].firstMatch.waitForExistence(timeout: 6))
+        try tap(app.buttons["完成"].firstMatch)
+        device.press(.home)
+        let paper = board.otherElements.matching(
+            NSPredicate(format: "label CONTAINS ' · 考试 · IELTS' AND label CONTAINS 'Z1-206'")
+        ).firstMatch
+        XCTAssertTrue(paper.waitForExistence(timeout: 20))
+        XCTAssertTrue(algebraExam.exists)
+        XCTAssertTrue(paper.frame.intersection(algebraExam.frame).isEmpty)
+        note("home-week-manual")
+        try tap(paper.buttons.firstMatch)
+        XCTAssertTrue(app.buttons["exams.clearDay"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["近期考试 · 2 场"].firstMatch.exists)
+        try tap(app.buttons["编辑"].firstMatch)
+        let remove = app.buttons["删除考试"]
+        if !remove.isHittable { app.swipeUp() }
+        try tap(remove)
+        try tap(app.buttons["删除"].firstMatch)
+        XCTAssertTrue(app.staticTexts["近期考试 · 1 场"].firstMatch.waitForExistence(timeout: 6))
+        try tap(app.buttons["完成"].firstMatch)
+        device.press(.home)
+        XCTAssertTrue(paper.waitForNonExistence(timeout: 20))
+        XCTAssertTrue(algebraExam.exists)
+    }
+
+    private var algebraExam: XCUIElement {
+        board.otherElements.matching(
+            NSPredicate(format: "label CONTAINS ' · 考试 · 线性代数 · ' AND label CONTAINS '09:00'")
+        ).firstMatch
+    }
+
+    // 示例考试总在三天后上午，与当天的第一门课部分重叠。WidgetKit 把完整朗读标签放在按钮的外层。
+    private func openExamAndNeighbor() throws {
+        let exam = algebraExam
+        XCTAssertTrue(exam.waitForExistence(timeout: 8))
+        let day = String(exam.label.prefix(2))
+        let course = board.otherElements.matching(NSPredicate(format: "label BEGINSWITH %@", day + " · 第 ")).firstMatch
+        XCTAssertTrue(course.waitForExistence(timeout: 6))
+        XCTAssertLessThan(exam.frame.minY, course.frame.maxY)
+        XCTAssertLessThan(course.frame.minY, exam.frame.maxY)
+        XCTAssertLessThanOrEqual(exam.frame.intersection(course.frame).width, 1)
+        try tap(exam.buttons.firstMatch)
+        XCTAssertTrue(app.buttons["exams.clearDay"].waitForExistence(timeout: 8))
+        let time = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", day + " 09:00–11:00")).firstMatch
+        XCTAssertTrue(time.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["线性代数"].firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["近期考试 · 1 场"].firstMatch.exists)
+        note("home-week-exam")
+        try checkManualExam()
+        app.terminate()
+        try tap(course.buttons.firstMatch)
+        let date = app.buttons["schedule.date"]
+        XCTAssertTrue(date.waitForExistence(timeout: 8))
+        XCTAssertTrue(date.label.contains(day), date.label)
+        XCTAssertFalse(app.buttons["exams.clearDay"].exists)
+        note("home-week-neighbor")
+        device.press(.home)
+    }
+
     private func week() throws {
         try install("一周课表", offset: 4)
         let current = board.staticTexts["第 8 周"].firstMatch
@@ -66,13 +135,17 @@ final class HomeWidgetTests: XCTestCase {
         if !current.exists { try tap(reset) }
         XCTAssertTrue(current.waitForExistence(timeout: 15))
         note("home-week")
+        let inCurrent = algebraExam.exists
+        if inCurrent { try openExamAndNeighbor() }
         try tap(board.buttons["下一周"].firstMatch)
         XCTAssertTrue(next.waitForExistence(timeout: 15))
         XCTAssertNotEqual(app.state, .runningForeground)
         note("home-following")
+        if !inCurrent { try openExamAndNeighbor() }
         try tap(reset)
         XCTAssertTrue(current.waitForExistence(timeout: 15))
-        try tap(board.buttons.matching(NSPredicate(format: "label CONTAINS '统计学'")).firstMatch)
+        let stats = board.otherElements.matching(NSPredicate(format: "label BEGINSWITH '周二 · 第 6–7 节 · 统计学'"))
+        try tap(stats.firstMatch.buttons.firstMatch)
         let date = app.buttons["schedule.date"]
         XCTAssertTrue(date.waitForExistence(timeout: 8))
         XCTAssertTrue(date.label.contains("周二"), date.label)
@@ -120,7 +193,7 @@ final class HomeWidgetTests: XCTestCase {
         let date = app.buttons["exams.clearDay"]
         XCTAssertTrue(date.waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["线性代数"].firstMatch.exists)
-        XCTAssertFalse(app.staticTexts["统计学"].firstMatch.exists)
+        XCTAssertTrue(app.staticTexts["近期考试 · 1 场"].firstMatch.waitForExistence(timeout: 5))
         note("home-exam-date")
         try tap(date)
         XCTAssertTrue(app.staticTexts["统计学"].firstMatch.waitForExistence(timeout: 5))
@@ -142,6 +215,9 @@ final class HomeWidgetTests: XCTestCase {
         try tap(day)
         XCTAssertTrue(app.buttons["schedule.date"].waitForExistence(timeout: 8))
         note("home-day-opened")
+        try install("一周课表", offset: 3)
+        XCTAssertTrue(board.buttons["回到本周"].firstMatch.waitForExistence(timeout: 15))
+        note("home-week-medium")
     }
 }
 #endif

@@ -78,6 +78,7 @@ struct WidgetCard {
     var extra: Line?
     var gap: CGFloat = 0
     var inline = false
+    var roomBadge = false
     var height: CGFloat {
         if inline { return max(title.height, room?.height ?? 0) }
         let lines = [clock, title, room, extra].compactMap { $0 }
@@ -125,11 +126,12 @@ struct WidgetCard {
         let padding: CGFloat
         let hasStart: Bool
         let hasEnd: Bool
+        let blockDay: Date
         private let measure: WidgetMeasure
 
         fileprivate init(
             row: WidgetItem, count: Int, width: CGFloat, compact: Bool,
-            start: Bool, end: Bool, measure: WidgetMeasure
+            start: Bool, end: Bool, day: Date, measure: WidgetMeasure
         ) {
             let tag = row.cancelled ? "停 " : (row.change == .added ? "新 " : row.change == .moved ? "调 " : "")
             let label = row.name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -142,6 +144,7 @@ struct WidgetCard {
             self.width = max(1, width - 2 * padding)
             hasStart = start
             hasEnd = end
+            blockDay = day
         }
 
         func candidates() -> Plans {
@@ -152,7 +155,30 @@ struct WidgetCard {
                 let size = title * scale
                 let small = max(7, detail * scale)
                 let line = splitTitle(size)
-                let code = roomLine(row.roomCode, size: small)
+                let code = roomLine(row.exam ? row.roomCode.or("考场待定") : row.roomCode, size: small)
+                if row.exam {
+                    let full = examClock(size: small, short: false)
+                    let short = hasStart ? examClock(size: small, short: true) : full
+                    let tagged = splitTitle(size, prefix: examTag + "·")
+                    plans.variants[.interval, default: []].append(WidgetCard(title: line, clock: full, room: code))
+                    plans.variants[.until, default: []].append(WidgetCard(title: line, clock: short, room: code))
+                    plans.variants[.axis, default: []].append(WidgetCard(title: tagged, room: code))
+                    let regular = WidgetCard(title: tagged, room: code)
+                    var brief = regular
+                    // 两行的小格优先保住完整科目名和考场。考字可以和短楼号共用一行。
+                    if compact, !row.roomCode.isEmpty {
+                        let full = examTag + " " + row.roomCode
+                        let label = measure.width(full) * 6.75 > width ? examTag + row.roomCode : full
+                        let fit = min(small, width / measure.width(label))
+                        if fit >= 6.5 {
+                            let badge = WidgetCard(title: line, room: Line(text: label, size: fit), roomBadge: true)
+                            if badge.height <= regular.height { brief = badge }
+                        }
+                    }
+                    plans.variants[.room, default: []].append(brief)
+                    plans.variants[.name, default: []].append(WidgetCard(title: tagged))
+                    continue
+                }
                 let time = timeLine(size: small, short: false)
                 let shortTime = hasStart ? timeLine(size: small, short: true) : time
                 let shared = hasStart && (compact || hasEnd) ? nil : shortTime
@@ -162,8 +188,8 @@ struct WidgetCard {
                 plans.variants[.room, default: []].append(WidgetCard(title: line, room: code))
                 plans.variants[.name, default: []].append(WidgetCard(title: line))
             }
-            if compact { plans.inline = inlineRoom() }
-            plans.prioritize(compact: compact)
+            if compact && !row.exam { plans.inline = inlineRoom() }
+            plans.prioritize(compact: compact && !row.exam)
             return plans
         }
 
@@ -178,7 +204,30 @@ struct WidgetCard {
                 room: Line(text: code, size: 8.8 * scale), gap: 2, inline: true)
         }
 
-        private func splitTitle(_ base: CGFloat) -> Line {
+        private var examTag: String { row.start < blockDay ? "续考" : "考" }
+
+        /// 标记和时间共用一行。窄列把起止时间分行，或让左侧刻度承担开考时间。
+        private func examClock(size: CGFloat, short: Bool) -> Line {
+            let from = row.start < blockDay ? "00:00" : Campus.clock(row.start)
+            let to = Campus.day(row.end) > blockDay ? "24:00" : Campus.clock(row.end)
+            let fullTag = examTag == "考" ? "考试" : examTag
+            let interval = short ? "至\(to)" : "\(from)–\(to)"
+            for tag in [fullTag, examTag] {
+                let text = "\(tag) \(interval)"
+                let fit = width / measure.width(text)
+                if fit >= min(7.5, size) { return Line(text: text, size: min(size, fit)) }
+            }
+            if short {
+                let text = "\(examTag) 至\(to)"
+                let fit = width / measure.width(text)
+                if fit >= 6.8 { return Line(text: text, size: min(size, fit)) }
+            }
+            let first = "\(examTag) \(from)"
+            return Line(text: first + "\n至 " + to, size: min(size, width / measure.width(first)))
+        }
+
+        private func splitTitle(_ base: CGFloat, prefix: String = "") -> Line {
+            let name = prefix + self.name
             let em = measure.width(name)
             let count = max(1, ceil(em * base * 0.9 / width))
             let size = max(base * 0.90, min(base, width / max(1, ceil(em / count))))
@@ -210,10 +259,19 @@ struct WidgetCard {
                 let limit = max(1, Int(height / (font * 1.40)))
                 // 极密的一行也要保留撞课数量，不能把尾部的 +1 随课名一起省略。
                 let short = overflow > 0 ? "+\(overflow) " + String(name.dropLast(" +\(overflow)".count)) : name
-                let lines = measure.wrap(short, em: width / font)
+                if overflow == 0 {
+                    // 并排位置极窄时，先尝试略缩一档保住科目名，再考虑省略。
+                    let label = row.exam ? examTag + short : short
+                    for size: CGFloat in [8.5, 8, 7.5, 7, 6.5] where size <= font + 0.5 {
+                        let value = measure.wrap(label, em: width / (size * 0.92)).joined(separator: "\n")
+                        let candidate = Line(text: value, size: size)
+                        if candidate.height <= height { return WidgetCard(title: candidate) }
+                    }
+                }
+                let lines = measure.wrap(row.exam ? examTag + short : short, em: width / font)
                 var title = lines.prefix(limit).joined(separator: "\n")
                 if lines.count > limit {
-                    if title.count > 1 { title.removeLast() }
+                    if title.count > (row.exam ? 2 : 1) { title.removeLast() }
                     title += "…"
                 }
                 return WidgetCard(title: Line(text: title, size: font))
@@ -228,7 +286,8 @@ struct WidgetCard {
                     if richer.height <= height { chosen = richer }
                 }
             }
-            if !compact, let more = row.former ?? row.teacher, !more.isEmpty {
+            let detail = row.exam ? (row.units == "考试" ? nil : row.units) : row.former ?? row.teacher
+            if !compact, let more = detail, !more.isEmpty {
                 var richer = chosen
                 richer.extra = roomLine(more, size: min(10, chosen.title.size * 0.86))
                 if richer.height <= height { chosen = richer }
@@ -242,6 +301,27 @@ struct WidgetCard {
 
     }
 
+    /// 密集的中号表格中，若别的日期还有余量，先借给只差几个点就能省下一行的长课名。
+    static func fittingTitles(grid: WidgetGrid, widths: [CGFloat], gap: CGFloat, now: Date) -> [CGFloat] {
+        let measure = WidgetMeasure()
+        let targets: [CGFloat] = zip(grid.columns, widths).map { column, width in
+            let required =
+                column.map { block in
+                    let label = block.primary(at: now).name
+                    let line = ceil(measure.width(label) * 10.5 * 0.76 * 0.9)
+                    let cell = line + (line < 38 ? 2 : 4)
+                    return (cell + gap) * CGFloat(block.lanes) - gap
+                }.max() ?? 0
+            return max(width * 0.85, required)
+        }
+        let spare = zip(widths, targets).reduce(CGFloat.zero) { $0 + max(0, $1.0 - $1.1) }
+        let need = zip(widths, targets).reduce(CGFloat.zero) { $0 + max(0, $1.1 - $1.0) }
+        guard need > 0, spare >= need else { return widths }
+        return zip(widths, targets).map { width, target in
+            target >= width ? target : width - (width - target) * need / spare
+        }
+    }
+
     struct Pair {
         let first: WidgetCard
         let second: WidgetCard
@@ -253,16 +333,18 @@ struct WidgetCard {
         let choices: [String: Plans]
         private let measure = WidgetMeasure()
 
-        init(grid: WidgetGrid, width: CGFloat, compact: Bool, now: Date) {
+        init(grid: WidgetGrid, widths: [CGFloat], gap: CGFloat, compact: Bool, now: Date) {
             var options: [String: Options] = [:]
             let start = Dictionary(uniqueKeysWithValues: grid.bands.map { ($0.id, $0.startClock) })
             let end = Dictionary(uniqueKeysWithValues: grid.bands.map { ($0.end, $0.endClock) })
-            for block in grid.columns.joined() {
-                let row = block.primary(at: now)
-                options[block.id] = Options(
-                    row: row, count: block.items.count, width: width, compact: compact,
-                    start: start[block.top] == Campus.clock(row.start),
-                    end: end[block.bottom] == Campus.clock(row.end), measure: measure)
+            for (width, column) in zip(widths, grid.columns) {
+                for block in column {
+                    let row = block.primary(at: now)
+                    options[block.id] = Options(
+                        row: row, count: block.items.count, width: block.width(in: width, gap: gap), compact: compact,
+                        start: start[block.top] == Campus.clock(row.start),
+                        end: end[block.bottom] == Campus.clock(row.end), day: block.day, measure: measure)
+                }
             }
             self.options = options
             choices = options.mapValues { $0.candidates() }
@@ -276,7 +358,8 @@ struct WidgetCard {
             let other = block.items[0].id == primary.id ? block.items[1] : block.items[0]
             func full(_ item: WidgetItem) -> [WidgetCard] {
                 let options = Options(
-                    row: item, count: 1, width: width, compact: false, start: false, end: false, measure: measure)
+                    row: item, count: 1, width: width, compact: false, start: false, end: false, day: block.day,
+                    measure: measure)
                 return options.candidates().variants[.interval] ?? []
             }
             for (first, second) in zip(full(primary), full(other)) where first.height + second.height + 26 <= height {

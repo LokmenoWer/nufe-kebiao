@@ -24,6 +24,13 @@ struct WidgetItem: Identifiable, Codable, Hashable, Sendable {
     var currentDate: Date { Campus.day(start) }
     var hasTime: Bool { end > start }
 
+    // 交卷时刻不属于考试，恰好在周一零点结束时不要额外展开下一周。
+    var lastDisplayDay: Date {
+        guard exam, hasTime else { return currentDate }
+        let day = Campus.day(end)
+        return end == day ? Campus.adding(-1, to: day) : day
+    }
+
     // 老版共享文件只有「第 1–2 节」这类展示文本。升级后首次打开主应用前仍能排课。
     var unitRange: ClosedRange<Int>? {
         guard !exam else { return nil }
@@ -191,7 +198,11 @@ struct WidgetSnapshot: Codable, Sendable {
         let start = monday ?? suggestedMonday(now)
         let range = start..<Campus.adding(7, to: start)
         return entries.filter {
-            range.contains($0.exam ? $0.displayDay(at: now) : $0.start) && $0.visible(at: now, finished: finished)
+            if $0.exam {
+                return $0.pending(at: now) && $0.start < range.upperBound && $0.end > start
+                    && now < range.upperBound
+            }
+            return range.contains($0.start) && $0.visible(at: now, finished: finished)
         }
     }
 

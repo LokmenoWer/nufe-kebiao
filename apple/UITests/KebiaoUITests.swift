@@ -28,6 +28,19 @@ final class KebiaoUITests: XCTestCase {
         if tab.exists { open(tab) } else { open(app.cells.containing(.staticText, identifier: name).firstMatch) }
     }
 
+    private func evidence(_ name: String) {
+        let value = XCTAttachment(screenshot: app.screenshot())
+        value.name = name
+        value.lifetime = .keepAlways
+        add(value)
+    }
+
+    private func studyItem(_ title: String) {
+        let item = app.cells.containing(.staticText, identifier: title).firstMatch
+        if !item.waitForExistence(timeout: 2) || !item.isHittable { app.swipeUp() }
+        open(item)
+    }
+
     private func newSchedule() {
         launch(["-UITestContainer", "-ResetUITestContainer"])
         open(app.buttons["setup.manual"])
@@ -301,6 +314,10 @@ final class KebiaoUITests: XCTestCase {
             XCTAssertGreaterThan(evening.minY, english.maxY)
             XCTAssertGreaterThan(evening.minX, algebra.maxX)
         }
+        let exams = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS ' · 考试 · 线性代数 · ' AND label CONTAINS '09:00–11:00'"))
+        let firstWeek = exams.count
+        evidence("widget-exam-week")
         page("按时长铺满")
         XCTAssertTrue(app.buttons["按时长铺满"].isSelected)
         XCTAssertEqual(lessons.count, 40)
@@ -308,6 +325,8 @@ final class KebiaoUITests: XCTestCase {
         page("按节次")
         page("下一周")
         XCTAssertTrue(app.staticTexts.matching(identifier: "第 9 周").firstMatch.waitForExistence(timeout: 4))
+        // 示例考试在三天后，随当前日期落到本周或下一周。两种尺寸各出现一次。
+        XCTAssertEqual(firstWeek + exams.count, 2)
         open(app.buttons["下一节课"])
         page("明天")
         XCTAssertTrue(app.buttons["明天"].isSelected)
@@ -315,6 +334,39 @@ final class KebiaoUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["中号、大号和小号"].waitForExistence(timeout: 4))
         navigate(to: "课表")
         XCTAssertTrue(app.buttons["schedule.date"].label.contains("第 8 周"))
+    }
+
+    func testManualExamAppearsInBothWeekSizesAfterRelaunch() {
+        newSchedule()
+        navigate(to: "学业")
+        studyItem("考试安排")
+        open(app.buttons["添加考试"])
+        let name = app.textFields["考试科目"]
+        open(name)
+        name.typeText("IELTS")
+        let room = app.textFields["考场"]
+        open(room)
+        room.typeText("Z3-201")
+        let seat = app.textFields["座位号"]
+        open(seat)
+        seat.typeText("SECRET")
+        open(app.buttons["保存"])
+        XCTAssertTrue(app.staticTexts["IELTS"].firstMatch.waitForExistence(timeout: 6))
+        app.terminate()
+        launch(["-UITestContainer"])
+        navigate(to: "我的")
+        let preview = app.buttons["widgets.preview"]
+        if !preview.isHittable { app.swipeUp() }
+        open(preview)
+        let exams = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS ' · 考试 · IELTS'"))
+        XCTAssertTrue(exams.firstMatch.waitForExistence(timeout: 6))
+        XCTAssertEqual(exams.count, 2)
+        for item in exams.allElementsBoundByIndex {
+            XCTAssertTrue(item.label.contains("Z3-201"), item.label)
+            XCTAssertFalse(item.label.contains("SECRET"))
+            XCTAssertGreaterThan(item.frame.height, 26)
+        }
+        evidence("widget-exam-manual")
     }
 
     func testExamPreviewAndFinishedLessonPreferences() {
@@ -395,21 +447,8 @@ final class KebiaoUITests: XCTestCase {
         open(app.buttons["service.login"])
     }
 
-    private func evidence(_ name: String) {
-        let value = XCTAttachment(screenshot: app.screenshot())
-        value.name = name
-        value.lifetime = .keepAlways
-        add(value)
-    }
-
     private func textContaining(_ fragment: String) -> XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", fragment)).firstMatch
-    }
-
-    private func studyItem(_ title: String) {
-        let item = app.cells.containing(.staticText, identifier: title).firstMatch
-        if !item.waitForExistence(timeout: 2) || !item.isHittable { app.swipeUp() }
-        open(item)
     }
 
     func testWidgetStyleAppliesToPreviewWithoutChangingTimetable() throws {

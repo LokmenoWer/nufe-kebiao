@@ -13,6 +13,7 @@ struct WidgetWeek {
     let current: Date
     let last: Date
     let grid: WidgetGrid
+    let exams: [WidgetItem]
     let reminders: [WidgetItem]
     let notice: String?
     let countdown: String?
@@ -31,7 +32,9 @@ struct WidgetWeek {
     ) {
         current = Campus.monday(now)
         let preferred = weekStart.monday(for: snapshot, now: now)
-        last = Campus.monday(max(snapshot.lastDay ?? now, snapshot.entries.last?.start ?? now, now, preferred))
+        let lastExam = snapshot.entries.lazy.filter { $0.exam && $0.pending(at: now) }.map(\.lastDisplayDay).max()
+        last = Campus.monday(
+            max(snapshot.lastDay ?? now, snapshot.entries.last?.start ?? now, lastExam ?? now, now, preferred))
         let requested = selection.map(Campus.monday) ?? preferred
         monday = min(max(current, requested), last)
         number = Campus.week(monday, since: snapshot.firstMonday)
@@ -50,16 +53,18 @@ struct WidgetWeek {
             empty = snapshot.emptyText(at: max(monday, now), weekly: true)
         }
         hasChanges = items.contains { $0.change != nil && $0.pending(at: now) }
-        live = items.activeExam(at: now) ?? progress.active
+        exams = items.filter(\.exam).sorted { $0.placedBefore($1, at: now) }
+        live = monday == current ? exams.activeExam(at: now) ?? progress.active : nil
         var courses = items.filter { !$0.exam && ($0.hasTime || $0.unitRange != nil) }
         if courses.contains(where: { $0.unitRange == nil }) { Self.fillUnits(&courses) }
-        // 课时缺失时不能按分钟臆测位置。反之，有准确时间且节次无法补齐时改用时间轴。
-        let byTime = courses.allSatisfy(\.hasTime) && (scale == .duration || Self.requiresClock(courses))
-        grid = WidgetGrid(courses, monday: monday, byTime: byTime, weekends: weekends)
+        // 考试可能从一节课中间开始。用真实钟点切分每一列，只有节次的课仍保留在独立的节次行。
+        let byTime =
+            !exams.isEmpty || (courses.allSatisfy(\.hasTime) && (scale == .duration || Self.requiresClock(courses)))
+        grid = WidgetGrid(
+            courses: courses, exams: exams, monday: monday, now: now, byTime: byTime,
+            scale: scale, weekends: weekends)
         let inGrid = Set(grid.columns.joined().flatMap { $0.items.map(\.id) })
-        reminders = items.filter { !inGrid.contains($0.id) }.sorted {
-            if $0.exam != $1.exam { return $0.exam }
-            if $0.exam { return $0.placedBefore($1, at: now) }
+        reminders = items.filter { !$0.exam && !inGrid.contains($0.id) }.sorted {
             if $0.pending(at: now) != $1.pending(at: now) { return $0.pending(at: now) }
             return $0.start < $1.start
         }
@@ -96,87 +101,6 @@ struct WidgetWeek {
             else { continue }
             rows[i].periods = start...end
         }
-    }
-}
-
-/// 各列共用一组分界，课程占据 [起点, 终点)。仅同一天、实际相交的安排合并。
-struct WidgetGrid {
-    struct Block: Identifiable {
-        var id: String { items[0].id }
-        let top: Int
-        var bottom: Int
-        var items: [WidgetItem]
-    }
-
-    struct Band: Identifiable {
-        let id: Int
-        let end: Int
-        let label: String
-        let startClock: String
-        let endClock: String
-        let empty: Bool
-    }
-
-    let days: [Date]
-    let byTime: Bool
-    let columns: [[Block]]
-    let bands: [Band]
-
-    init(_ courses: [WidgetItem], monday: Date, byTime: Bool, weekends: Bool = false) {
-        self.byTime = byTime
-        let week = Campus.days(of: monday)
-        let grouped = Dictionary(grouping: courses, by: \.currentDate)
-        days = Array(week.prefix(max(weekends ? 7 : 5, grouped.keys.map(Campus.weekday).max() ?? 0)))
-        var boundaries = Set<Int>()
-        var starts: [Int: Set<String>] = [:], ends: [Int: Set<String>] = [:]
-        var placed: [[Block]] = []
-        for day in days {
-            var spans: [Block] = []
-            for item in grouped[day] ?? [] {
-                let top: Int, bottom: Int
-                if byTime {
-                    top = Campus.minute(item.start)
-                    bottom = item.currentDate == Campus.day(item.end) ? Campus.minute(item.end) : 1440
-                } else if let units = item.unitRange {
-                    top = units.lowerBound
-                    bottom = units.upperBound + 1
-                } else {
-                    continue
-                }
-                guard bottom > top else { continue }
-                boundaries.insert(top)
-                boundaries.insert(bottom)
-                if item.hasTime {
-                    starts[top, default: []].insert(Campus.clock(item.start))
-                    ends[bottom, default: []].insert(Campus.clock(item.end))
-                }
-                spans.append(Block(top: top, bottom: bottom, items: [item]))
-            }
-            var blocks: [Block] = []
-            for span in spans.sorted(by: { ($0.top, $0.bottom) < ($1.top, $1.bottom) }) {
-                if let i = blocks.indices.last, span.top < blocks[i].bottom {
-                    blocks[i].bottom = max(blocks[i].bottom, span.bottom)
-                    blocks[i].items.append(contentsOf: span.items)
-                } else {
-                    blocks.append(span)
-                }
-            }
-            placed.append(blocks)
-        }
-        columns = placed
-        let edges = boundaries.sorted()
-        let blocks = placed.flatMap { $0 }
-        var rows: [Band] = []
-        for (a, b) in zip(edges, edges.dropFirst()) {
-            let empty = !blocks.contains { $0.top <= a && b <= $0.bottom }
-            let name = byTime ? Campus.clock(a) : (b == a + 1 ? "\(a)" : "\(a)–\(b - 1)")
-            rows.append(
-                Band(
-                    id: a, end: b, label: name,
-                    startClock: starts[a]?.count == 1 ? starts[a]?.first ?? "" : "",
-                    endClock: ends[b]?.count == 1 ? ends[b]?.first ?? "" : "", empty: empty))
-        }
-        bands = rows
     }
 }
 

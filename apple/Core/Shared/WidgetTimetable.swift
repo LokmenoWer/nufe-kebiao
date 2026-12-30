@@ -41,7 +41,7 @@ struct WidgetTimetable<Controls: View>: View {
                     dateRange; status
                 }.fixedSize()
                 if week.notice != nil || week.hasChanges || week.countdown != nil || week.live != nil
-                    || week.progress.total > 0
+                    || week.progress.total > 0 || !week.exams.isEmpty
                 {
                     status
                 } else {
@@ -90,6 +90,16 @@ struct WidgetTimetable<Controls: View>: View {
             }
             .foregroundStyle(active.exam ? Color.red : .blue)
             .font(.system(size: compact ? 10 : 11, weight: .semibold))
+        } else if let exam = week.exams.first, exam.start <= (week.progress.next?.start ?? .distantFuture) {
+            let count = week.exams.count
+            let weekday = Campus.weekdayText(exam.start)
+            let label =
+                exam.start < week.monday
+                ? "周一续考至 \(Campus.clock(exam.end))"
+                : count == 1 ? "考试 \(weekday) \(exam.examTime)" : "\(count) 场考试 · 首场\(weekday) \(Campus.clock(exam.start))"
+            Text(label)
+                .font(.system(size: compact ? 10 : 11, weight: .semibold, design: .rounded))
+                .foregroundStyle(exam.ink(scheme))
         } else if let countdown = week.countdown, !week.grid.bands.isEmpty || !week.reminders.isEmpty {
             Text(countdown).foregroundStyle(.secondary).font(.system(size: compact ? 10 : 11, weight: .medium))
         } else if week.progress.total > 0 {
@@ -125,18 +135,14 @@ struct WidgetTimetable<Controls: View>: View {
             ForEach(visible) { item in
                 let muted = item.muted(at: now, finished: week.finished)
                 let gray = CompletedPalette(scheme)
-                let tint = muted ? gray.text : (item.exam ? Color.red : .inkBlue)
+                let tint = muted ? gray.text : Color.inkBlue
                 Link(destination: item.link) {
                     HStack(spacing: compact ? 5 : 7) {
-                        Text(
-                            muted
-                                ? "已下课"
-                                : item.change?.rawValue ?? (item.exam ? (item.active(at: now) ? "考试中" : "考试") : "课程")
-                        )
-                        .fontWeight(.semibold)
-                        .foregroundStyle(tint)
-                        .padding(.vertical, 1).padding(.horizontal, 4)
-                        .background(tint.opacity(0.11), in: Capsule())
+                        Text(muted ? "已下课" : item.change?.rawValue ?? "课程")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(tint)
+                            .padding(.vertical, 1).padding(.horizontal, 4)
+                            .background(tint.opacity(0.11), in: Capsule())
                         Text(Campus.weekdayText(item.start))
                         Text(item.hasTime ? Campus.interval(item.start, item.end) : item.units).monospacedDigit()
                         Text(item.name).fontWeight(.semibold).layoutPriority(0.1)
@@ -190,6 +196,7 @@ private struct WeeklyBoard: View {
             let layout = WidgetBoardLayout(
                 grid: grid, now: now, width: geo.size.width, height: geo.size.height, compact: compact)
             let height = max(1, geo.size.height - layout.header)
+            let showDates = !compact && (layout.widths.min() ?? 0) >= 34
             HStack(alignment: .top, spacing: layout.gap) {
                 VStack(spacing: 0) {
                     Text("时间").font(.system(size: compact ? 9 : 10, weight: .medium))
@@ -204,30 +211,40 @@ private struct WeeklyBoard: View {
                 ForEach(grid.days.indices, id: \.self) { i in
                     let date = grid.days[i]
                     let today = date == Campus.day(now)
+                    let width = layout.widths[i]
                     VStack(spacing: 0) {
                         Link(destination: WidgetItem.dayLink(date)) {
-                            dateHeader(date, today: today, width: layout.width)
-                                .frame(width: layout.width, height: layout.header)
+                            dateHeader(date, today: today, width: width, showDate: showDates)
+                                .frame(width: width, height: layout.header)
                                 .contentShape(Rectangle())
                         }
                         ZStack(alignment: .topLeading) {
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(today ? Color.inkBlue.opacity(0.055) : Color.clear)
+                                .fill(
+                                    today
+                                        ? Color.inkBlue.opacity(0.055)
+                                        : grid.onlyExams ? Color.primary.opacity(0.022) : .clear)
+                            ForEach(layout.guides.indices, id: \.self) { line in
+                                Rectangle().fill(Color.primary.opacity(0.105)).frame(width: width, height: 0.5)
+                                    .offset(y: layout.guides[line])
+                            }
                             ForEach(layout.columns[i]) { cell in
                                 let row = cell.block.primary(at: now)
-                                Link(destination: row.link) {
+                                Link(destination: row.link(on: date)) {
                                     WidgetLessonBlock(
-                                        cell: cell, row: row, now: now, width: layout.width, finished: finished,
+                                        cell: cell, row: row, now: now, width: cell.width, finished: finished,
                                         next: row.id == nextID)
                                 }
                                 .accessibilityElement(children: .ignore)
-                                .accessibilityLabel(cell.block.items.map { $0.spoken(at: now) }.joinedNonempty("，同一时段，"))
-                                .offset(y: cell.y)
+                                .accessibilityLabel(
+                                    cell.block.items.map { $0.spoken(on: date, at: now) }.joinedNonempty("，同一时段，")
+                                )
+                                .offset(x: cell.x, y: cell.y)
                             }
                         }
-                        .frame(width: layout.width, height: height)
+                        .frame(width: width, height: height, alignment: .topLeading)
                     }
-                    .frame(width: layout.width)
+                    .frame(width: width)
                 }
             }
             .buttonStyle(.plain)
@@ -235,12 +252,11 @@ private struct WeeklyBoard: View {
         }
     }
 
-    private func dateHeader(_ day: Date, today: Bool, width: CGFloat) -> some View {
+    private func dateHeader(_ day: Date, today: Bool, width: CGFloat, showDate: Bool) -> some View {
         let number = Campus.calendar.component(.day, from: day)
-        let showDate = !compact && width >= 47
         let text = Campus.weekdayText(day) + (showDate ? " \(number)" : "")
         return Text(text)
-            .font(.system(size: compact ? 10 : 11.5, weight: today ? .bold : .medium))
+            .font(.system(size: compact ? 10 : showDate ? min(11.5, width / 3.9) : 11.5, weight: today ? .bold : .medium))
             .lineLimit(1).minimumScaleFactor(0.84)
             .foregroundStyle(today ? Color.white : Color.primary.opacity(0.72))
             .frame(width: width, height: compact ? 14 : 19)
@@ -252,8 +268,10 @@ private struct WeeklyBoard: View {
         let band = slot.band
         let height = slot.height
         let onlyEnd = band.startClock.isEmpty && !band.endClock.isEmpty
-        let first = !band.startClock.isEmpty ? band.startClock : grid.byTime || onlyEnd ? "" : band.label + "节"
-        let showEnd = !compact && !band.endClock.isEmpty && height >= (onlyEnd ? 12 : 26)
+        let first =
+            !band.startClock.isEmpty
+            ? band.startClock : (grid.byTime && !band.periodsOnly) || onlyEnd ? "" : band.label + "节"
+        let showEnd = (!compact || grid.onlyExams) && !band.endClock.isEmpty && height >= (onlyEnd ? 12 : 26)
         VStack(spacing: 1) {
             if height >= (compact ? 6.5 : 10), !first.isEmpty {
                 Text(first).font(.system(size: compact ? min(8.8, height) : 10.5, weight: .semibold, design: .rounded))
@@ -285,7 +303,7 @@ private struct WidgetLessonBlock: View {
     let next: Bool
 
     var body: some View {
-        let active = row.active(at: now)
+        let active = row.active(at: now) && (!row.exam || cell.block.day == Campus.day(now))
         let past = row.muted(at: now, finished: finished)
         let gray = CompletedPalette(scheme)
         let dark = scheme == .dark
@@ -318,6 +336,8 @@ private struct WidgetLessonBlock: View {
         .overlay {
             if active {
                 shape.strokeBorder(tint, lineWidth: cell.height < 38 ? 1 : 1.8)
+            } else if row.exam {
+                shape.strokeBorder(tint.opacity(0.8), lineWidth: 1)
             } else if row.pending(at: now) && (row.change != nil || cell.pair != nil) {
                 shape.strokeBorder(.orange, style: StrokeStyle(lineWidth: 1.1, dash: row.cancelled ? [3, 2] : []))
             } else if next {
@@ -333,8 +353,15 @@ private struct WidgetLessonBlock: View {
         let ink = muted ? gray.text : row.ink(scheme)
         let dark = scheme == .dark
         return VStack(alignment: .leading, spacing: card.gap) {
-            if let clock = card.clock {
-                line(clock, weight: .semibold, rounded: true).foregroundStyle(ink)
+            if let clock = card.clock ?? (card.roomBadge ? card.room : nil) {
+                if row.exam {
+                    line(clock, weight: .bold, rounded: true)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .background(Color(rgb: 0xab352a), in: RoundedRectangle(cornerRadius: 3))
+                } else {
+                    line(clock, weight: .semibold, rounded: true).foregroundStyle(ink)
+                }
             }
             if card.inline, let room = card.room {
                 HStack(spacing: card.gap) {
@@ -342,9 +369,10 @@ private struct WidgetLessonBlock: View {
                     line(room, weight: .medium).foregroundStyle(ink)
                 }
             } else {
-                line(card.title, weight: .semibold)
-                    .foregroundStyle(muted ? gray.text : row.cancelled ? Color.orange : Color.primary.opacity(0.93))
-                if let room = card.room {
+                line(card.title, weight: row.exam ? .bold : .semibold)
+                    .foregroundStyle(
+                        row.exam ? ink : muted ? gray.text : row.cancelled ? Color.orange : Color.primary.opacity(0.93))
+                if let room = card.room, !card.roomBadge {
                     line(room, weight: .medium).foregroundStyle(
                         muted ? gray.text : Color.primary.opacity(dark ? 0.82 : 0.73))
                 }
@@ -364,8 +392,20 @@ private struct WidgetLessonBlock: View {
 }
 
 extension WidgetItem {
+    func spoken(on day: Date, at now: Date) -> String {
+        guard exam, day > currentDate else { return spoken(at: now) }
+        return [
+            Campus.weekdayText(day), "跨日考试", name, "至 " + Campus.clock(end), room.or("考场待定"),
+            active(at: now) && day == Campus.day(now) ? "考试中" : "",
+        ].joinedNonempty()
+    }
+
     var spoken: String {
-        [
+        if exam {
+            return [Campus.weekdayText(start), "考试", name, units == "考试" ? "" : units, examTime, room.or("考场待定")]
+                .joinedNonempty()
+        }
+        return [
             Campus.weekdayText(start), units, name, hasTime ? Campus.interval(start, end) : "", room,
             teacher ?? "", change?.rawValue ?? "", former ?? "",
         ].joinedNonempty()
@@ -373,9 +413,11 @@ extension WidgetItem {
 
     static func dayLink(_ date: Date) -> URL { URL(string: "nufetimetable://day?date=\(Campus.ymd(date))")! }
 
-    var link: URL {
+    var link: URL { link(on: start) }
+
+    func link(on day: Date) -> URL {
         if cancelled { return URL(string: "nufetimetable://changes")! }
-        if exam { return URL(string: "nufetimetable://exams?date=\(Campus.ymd(start))")! }
+        if exam { return URL(string: "nufetimetable://exams?date=\(Campus.ymd(day))")! }
         return Self.dayLink(start)
     }
 
