@@ -28,8 +28,10 @@ final class HomeWidgetTests: XCTestCase {
         ).firstMatch
     }
 
-    private func tap(_ item: XCUIElement, file: StaticString = #filePath, line: UInt = #line) throws {
-        guard item.waitForExistence(timeout: 10) else {
+    private func tap(
+        _ item: XCUIElement, timeout: TimeInterval = 10, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        guard item.waitForExistence(timeout: timeout) else {
             note("unavailable")
             XCTFail("无法找到 \(item)", file: file, line: line)
             throw CocoaError(.fileReadUnknown)
@@ -48,7 +50,8 @@ final class HomeWidgetTests: XCTestCase {
         try tap(target("编辑主屏幕"))
         try tap(target("编辑"))
         try tap(target("添加小组件"))
-        try tap(board.cells["南财课表"].firstMatch)
+        // 全新的模拟器上，系统首次登记扩展可能比打开图库晚几十秒。只给这一步留出时间。
+        try tap(board.cells["南财课表"].firstMatch, timeout: 60)
         XCTAssertTrue(board.staticTexts["下一节课"].firstMatch.waitForExistence(timeout: 5))
         for _ in 0..<offset { board.swipeLeft() }
         XCTAssertTrue(board.staticTexts[title].firstMatch.waitForExistence(timeout: 5))
